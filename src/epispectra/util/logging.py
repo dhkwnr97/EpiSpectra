@@ -1,0 +1,63 @@
+r"""Project logger + append-only run-log writer for `manifests/run_log.md`.
+
+Every result-producing run appends one YAML block to `manifests/run_log.md` so
+that the manuscript can trace every number back to a seed, FLAML config, and
+P1-P5 sanity record.
+"""
+
+from __future__ import annotations
+
+import logging
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+import yaml
+
+from epispectra.util.paths import MANIFESTS_ROOT
+
+
+def get_logger(name: str) -> logging.Logger:
+    r"""Return a project-style logger.
+
+    The handler is attached only once per process; subsequent calls return the
+    cached logger. Format includes UTC timestamp and module path.
+    """
+    logger = logging.getLogger(name)
+    if logger.handlers:
+        return logger
+    handler = logging.StreamHandler()
+    handler.setFormatter(
+        logging.Formatter(
+            fmt="%(asctime)sZ | %(levelname)-7s | %(name)s | %(message)s",
+            datefmt="%Y-%m-%dT%H:%M:%S",
+        )
+    )
+    logger.addHandler(handler)
+    logger.setLevel(logging.INFO)
+    logger.propagate = False
+    return logger
+
+
+def append_run_log(
+    record: dict[str, Any],
+    path: Path = MANIFESTS_ROOT / "run_log.md",
+) -> None:
+    r"""Append one YAML-block row to `manifests/run_log.md`.
+
+    The block is prefixed with a `-` so the resulting file remains valid YAML
+    list syntax when parsed by `yaml.safe_load_all`.
+
+    `timestamp` is auto-populated (UTC, ISO 8601) if absent from `record`.
+    """
+    record = dict(record)  # shallow copy; do not mutate caller's dict
+    record.setdefault(
+        "timestamp",
+        datetime.now(tz=UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+    )
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    block = yaml.safe_dump([record], sort_keys=False, default_flow_style=False)
+
+    with path.open("a", encoding="utf-8") as fh:
+        fh.write(block)

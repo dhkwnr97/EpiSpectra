@@ -1,0 +1,138 @@
+{
+  "$schema": "https://json.schemastore.org/claude-code-settings.json",
+  "model": "sonnet",
+  "permissions": {
+    "allow": [
+      "Read",
+      "Glob",
+      "Grep",
+      "Edit(src/**)",
+      "Edit(tests/**)",
+      "Edit(intfiles/**)",
+      "Edit(notebooks/**)",
+      "Edit(scripts/**)",
+      "Edit(pyproject.toml)",
+      "Edit(uv.lock)",
+      "Edit(.claude/**)",
+      "Edit(CLAUDE.md)",
+      "Edit(CLAUDE.local.md)",
+      "Edit(README.md)",
+      "Edit(.gitignore)",
+      "Write(src/**)",
+      "Write(tests/**)",
+      "Write(intfiles/**)",
+      "Write(notebooks/**)",
+      "Write(scripts/**)",
+      "Write(manifests/**)",
+      "Write(README.md)",
+      "Bash(uv:*)",
+      "Bash(uv run:*)",
+      "Bash(uv sync)",
+      "Bash(uv pip list)",
+      "Bash(pytest:*)",
+      "Bash(ruff:*)",
+      "Bash(pyright:*)",
+      "Bash(python -m epispectra.smoke)",
+      "Bash(git status)",
+      "Bash(git diff:*)",
+      "Bash(git log:*)",
+      "Bash(git add:*)",
+      "Bash(git commit:*)",
+      "Bash(git branch:*)",
+      "Bash(git switch:*)",
+      "Bash(git stash:*)",
+      "Bash(git restore:*)",
+      "Bash(ls:*)",
+      "Bash(cat:*)",
+      "Bash(head:*)",
+      "Bash(tail:*)",
+      "Bash(wc:*)",
+      "Bash(grep:*)",
+      "Bash(rg:*)",
+      "Bash(find epispectra_data:*)",
+      "Bash(find src:*)",
+      "Bash(find tests:*)",
+      "Bash(find intfiles:*)",
+      "Bash(du -sh:*)",
+      "Bash(sha256sum:*)",
+      "Bash(jq:*)",
+      "Bash(.claude/hooks/*)",
+      "mcp__Context7__*",
+      "mcp__sequential-thinking__*",
+      "mcp__filesystem__*"
+    ],
+    "deny": [
+      "Read(.env)",
+      "Read(.env.*)",
+      "Read(**/secrets/**)",
+      "Read(**/credentials/**)",
+      "Read(epispectra_data/raw/methylation/rosmap/**)",
+      "Edit(docs/v2_*.md)",
+      "Edit(.git/**)",
+      "Edit(.env)",
+      "Edit(.env.*)",
+      "Edit(epispectra_data/raw/**)",
+      "Edit(epispectra_data/processed/**)",
+      "Edit(epispectra_data/artifacts/**)",
+      "Write(docs/v2_*.md)",
+      "Write(.git/**)",
+      "Write(epispectra_data/raw/**)",
+      "Write(epispectra_data/processed/**)",
+      "Write(epispectra_data/artifacts/**)",
+      "Bash(rm -rf:*)",
+      "Bash(rm -r:*)",
+      "Bash(sudo:*)",
+      "Bash(pip:*)",
+      "Bash(pip3:*)",
+      "Bash(conda:*)",
+      "Bash(mamba:*)",
+      "Bash(curl:*)",
+      "Bash(wget:*)",
+      "Bash(chmod 777:*)",
+      "Bash(git push --force:*)",
+      "Bash(git push -f:*)",
+      "Bash(git reset --hard:*)",
+      "Bash(git clean -fd:*)"
+    ],
+    "ask": [
+      "WebFetch",
+      "WebSearch",
+      "Bash(git push:*)",
+      "Bash(git merge:*)",
+      "Bash(git rebase:*)",
+      "Bash(git reset:*)",
+      "Bash(uv add:*)",
+      "Bash(uv remove:*)",
+      "Bash(uv sync --upgrade:*)",
+      "Bash(uv lock --upgrade:*)"
+    ],
+    "defaultMode": "acceptEdits"
+  },
+  "env": {},
+  "hooks": {
+    "PostToolUse": [
+      {
+        "matcher": "Write|Edit|MultiEdit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": ".claude/hooks/post-edit-format.sh"
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": ".claude/hooks/pre-bash-firewall.sh"
+          }
+        ]
+      }
+    ]
+  },
+  "includeCoAuthoredBy": true,
+  "cleanupPeriodDays": 30
+}

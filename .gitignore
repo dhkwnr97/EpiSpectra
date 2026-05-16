@@ -1,0 +1,61 @@
+# EpiSpectra — .gitignore
+
+# Per-machine Claude Code overrides (never commit)
+CLAUDE.local.md
+.claude/settings.local.json
+
+# Ephemeral scratchpad — regenerated on demand
+intfiles/
+
+# Per-run artifacts — local, regeneratable. Manifests that pin versions / log
+# reproducibility-relevant facts are whitelisted (and committed) so that every
+# manuscript number can be retraced from git history alone.
+manifests/
+!manifests/data_versions.yaml
+!manifests/checksums.sha256
+!manifests/run_log.md
+!manifests/failed_runs.md
+
+# Data (sizes too large for git; managed via data_versions.yaml + checksums)
+epispectra_data/
+
+# Python / uv
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+.uv/
+build/
+dist/
+.coverage
+.coverage.*
+htmlcov/
+.pytest_cache/
+.ruff_cache/
+.pyright/
+
+# R bridge
+.Rhistory
+.Rapp.history
+.RData
+.Ruserdata
+r-env/library/
+
+# OS / editor
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# Notebook outputs (commit cleaned versions only)
+notebooks/**/*.ipynb_checkpoints/
+
+# Secrets — defense in depth (settings.json already denies reads)
+.env
+.env.*
+secrets/
+credentials/
+*.pem
+*.key
