@@ -1,0 +1,30 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Knowledge MCP registry per docs/v2_05 §3.3. The PydanticAI agent attaches these as auxiliary toolsets for literature / pathway / PPI context. Entries are OPTIONAL — the scientific core does not depend on them. Install each MCP separately via the documented uvx command.",
+  "mcp_servers": {
+    "pubmed": {
+      "command": "uvx",
+      "args": ["pubmed-mcp"],
+      "description": "PubMed literature lookup via NCBI E-utilities. Per docs/v2_03 §8.5.",
+      "optional": true
+    },
+    "kegg": {
+      "command": "uvx",
+      "args": ["kegg-mcp"],
+      "description": "KEGG pathway lookup via REST. Per docs/v2_03 §8.1.",
+      "optional": true
+    },
+    "string": {
+      "command": "uvx",
+      "args": ["string-mcp"],
+      "description": "STRING protein-protein interaction graph. Per docs/v2_03 §8.3.",
+      "optional": true
+    },
+    "reactome": {
+      "command": "uvx",
+      "args": ["reactome-mcp"],
+      "description": "Reactome hand-curated pathway hierarchy. Per docs/v2_03 §8.2.",
+      "optional": true
+    }
+  }
+}

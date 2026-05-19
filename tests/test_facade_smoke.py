@@ -1,6 +1,9 @@
-"""`EpiSpectra()` instantiates with no raw data and `validate_data()` returns
-the expected report shape. Other methods raise `NotImplementedError` with a
-helpful message naming the phase that lands them.
+"""`EpiSpectra()` facade smoke tests, kept consistent across phases.
+
+M5 update: `cache_status()` now works without artifacts (it inspects file
+presence). `score`/`score_batch` raise `ArtifactsNotFoundError` rather than
+`NotImplementedError`. `find_credible_set` still raises `NotImplementedError`
+(M2 fSuSiE bridge requires R + per-locus (z, R), out of scope for M5).
 """
 
 from __future__ import annotations
@@ -10,6 +13,8 @@ from pathlib import Path
 import pytest
 
 from epispectra import EpiSpectra
+from epispectra.facade import ArtifactsNotFoundError
+from epispectra.shell.schemas import CacheStatus
 
 
 def test_facade_instantiation_no_raw_data(tmp_data_root: Path) -> None:
@@ -41,31 +46,65 @@ def test_validate_data_returns_report_shape(tmp_data_root: Path) -> None:
     assert isinstance(report["remediation"], list)
 
 
-def test_validate_data_no_required_files_yet_in_m0(tmp_data_root: Path) -> None:
-    """M0 ships an empty `REQUIRED_FILES`. M1 populates it; this test will be
-    extended there to enumerate the Week-1 starter set."""
+def test_validate_data_reports_m1_required_files(tmp_data_root: Path) -> None:
+    """M1 populates `REQUIRED_FILES` with the Week-1 starter set per
+    `docs/v2_03 §13`. On a fresh repo with no raw data placed, validate_data
+    must report every required file as missing and emit one remediation per
+    missing item."""
     es = EpiSpectra(data_root=tmp_data_root)
     report = es.validate_data()
-    assert report["missing"] == []
+
+    assert report["present"] == [], "no data placed; nothing should be present"
+    assert len(report["missing"]) > 0, "M1 declares at least one required file"
+    assert len(report["remediation"]) == len(report["missing"])
+
+    # Spot-check that the ClinVar entry is in the report (most basic Week-1 file).
+    assert any("clinvar.vcf.gz" in path for path in report["missing"]), (
+        "ClinVar VCF must appear in the M1 required-file manifest"
+    )
 
 
-@pytest.mark.parametrize(
-    "method_name, args, phase_tag",
-    [
-        ("score", ("chr1_12345_A_G", "cortex"), "M3"),
-        ("score_batch", (["chr1_12345_A_G"], "cortex"), "M3"),
-        ("find_credible_set", ("chr1:12000-13000", "cortex"), "M2"),
-        ("cache_status", (), "M1"),
-    ],
-)
-def test_stub_methods_raise_with_phase_tag(
-    tmp_data_root: Path,
-    method_name: str,
-    args: tuple[object, ...],
-    phase_tag: str,
-) -> None:
+def test_cache_status_works_without_artifacts(tmp_data_root: Path) -> None:
+    """M5: cache_status walks the filesystem and reports presence/absence."""
     es = EpiSpectra(data_root=tmp_data_root)
-    method = getattr(es, method_name)
+    status = es.cache_status()
+    assert isinstance(status, CacheStatus)
+    assert status.n_variants_cached == 0
+    assert status.n_tissues_cached == 0
+    # No artifacts on a fresh tmp_data_root
+    assert all(v is False for v in status.artifacts_present.values())
+
+
+def test_score_raises_artifacts_not_found_without_training(tmp_data_root: Path) -> None:
+    """M5: score now goes through the artifact-loader, which raises
+    `ArtifactsNotFoundError` (a FileNotFoundError subclass) when M3 has
+    not been run yet."""
+    es = EpiSpectra(data_root=tmp_data_root)
+    with pytest.raises(ArtifactsNotFoundError) as exc_info:
+        es.score("chr1_12345_A_G", tissue="cortex")
+    msg = str(exc_info.value)
+    assert "train_full_pipeline.py" in msg
+    assert "lightgbm_final.txt" in msg or "standardizer.json" in msg
+
+
+def test_score_batch_raises_artifacts_not_found_without_training(tmp_data_root: Path) -> None:
+    es = EpiSpectra(data_root=tmp_data_root)
+    with pytest.raises(ArtifactsNotFoundError):
+        es.score_batch(["chr1_12345_A_G"], tissue="cortex")
+
+
+def test_score_batch_empty_returns_empty(tmp_data_root: Path) -> None:
+    """Edge case: empty `variants` returns `[]` without touching artifacts."""
+    es = EpiSpectra(data_root=tmp_data_root)
+    out = es.score_batch([], tissue="cortex")
+    assert out == []
+
+
+def test_find_credible_set_still_deferred(tmp_data_root: Path) -> None:
+    """find_credible_set requires the R bridge + per-locus (z, R) extraction
+    (M2). The MCP surface exposes it but the facade currently raises with a
+    clear pointer per caveat M2.1."""
+    es = EpiSpectra(data_root=tmp_data_root)
     with pytest.raises(NotImplementedError) as exc_info:
-        method(*args)
-    assert phase_tag in str(exc_info.value)
+        es.find_credible_set("chr1:12000-13000", tissue="cortex")
+    assert "FSusieBridge" in str(exc_info.value)

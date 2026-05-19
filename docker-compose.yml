@@ -1,0 +1,38 @@
+# EpiSpectra MCP server — single-container Compose for local development.
+#
+# Run:
+#   docker compose up --build
+#
+# The biologist user can then point Claude Desktop at http://localhost:8765/mcp
+# (or via stdio against `docker exec`) and ask questions in plain English.
+
+services:
+  epispectra:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: epispectra:0.5.0
+    container_name: epispectra-mcp
+    ports:
+      - "8765:8765"
+    environment:
+      # Required when running an AlphaGenome inference; safe to omit if the
+      # Zarr cache is already populated for the variants you ask about.
+      ALPHAGENOME_API_KEY: ${ALPHAGENOME_API_KEY:-}
+      # Optional: override the agent's model. Default is anthropic Claude;
+      # set to openai:gpt-4o or google-gla:gemini-2.0-flash etc. as needed.
+      EPISPECTRA_AGENT_MODEL: ${EPISPECTRA_AGENT_MODEL:-anthropic:claude-opus-4-7}
+    volumes:
+      # Mount your epispectra_data tree so the container can read raw / interim /
+      # processed parquet + the M3 artifacts.
+      - ./epispectra_data:/app/epispectra_data
+      # Mount your local MCP-server registry so you can edit configs/mcp_servers.json
+      # without rebuilding the image.
+      - ./configs:/app/configs
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://127.0.0.1:8765/health', timeout=3)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    restart: unless-stopped

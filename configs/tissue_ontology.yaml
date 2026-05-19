@@ -1,0 +1,44 @@
+# Mapping from EpiSpectra tissue labels to AlphaGenome ontology terms.
+#
+# AlphaGenome's predict_variant() takes ontology_terms in CURIE form
+# (e.g. "UBERON:0001157", "CL:0002518"). Per the AlphaGenome docs accessed via
+# Context7, supported ontologies are UBERON (anatomical) and CL (Cell Ontology).
+#
+# This file is the single source of truth for the project's tissue panel
+# (docs/implementation_roadmap.md §2.4 D1.1). Extend it as you add tissues.
+#
+# Format: one entry per tissue, with:
+#   - ontology_terms: list of CURIEs that AlphaGenome should aggregate over
+#   - description: human-readable note
+#   - notes: any tissue-specific caveats (e.g., LCL is a cell line, not a tissue)
+#
+# Reference: docs/v2_03 §3 (ENCODE / Roadmap tissue coverage), AlphaGenome SDK
+# ontology mapping notebook.
+#
+# IMPORTANT: AlphaGenome's exact supported ontology-term list lives in the
+# SDK's model_metadata module. Before any AlphaGenome batch run, validate that
+# every term below appears in `dna_client.list_supported_ontology_terms()` (or
+# the equivalent function in your installed SDK version). The
+# `alphagenome/client.py::AlphaGenomeClient.validate_tissue` method does this
+# check automatically.
+
+cortex:
+  ontology_terms:
+    - "UBERON:0001870"   # frontal cortex
+    - "UBERON:0001950"   # neocortex
+  description: "Brain cortex — primary tissue for AD case study."
+  notes: "Match Bellenguez 2022 sumstats; cross-check ENCODE brain-cortex tracks."
+
+IMR-90:
+  ontology_terms:
+    - "EFO:0001196"      # IMR-90 fibroblast cell line (EFO; AlphaGenome accepts EFO if supported)
+  description: "Lung-derived fetal fibroblast cell line; the senescence reference (Sati 2020)."
+  notes: "GSE130306 paired proliferating vs. OIS data. Cell line, not a tissue."
+
+LCL:
+  ontology_terms:
+    - "CL:0000542"       # lymphoblastoid cell line
+  description: "Lymphoblastoid cell line — GoDMC mQTL match if ROSMAP T3 unavailable."
+  notes: "Tissue-mismatched with brain mQTL; document in manuscript limitations."
+
+# Add new tissues here as the variant universe grows.
