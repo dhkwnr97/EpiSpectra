@@ -82,3 +82,4 @@ credentials/
 docs/*
 !docs/alphagenome_v0.6.1_biosamples.csv
 !docs/LDmtx_stepbystep.txt
+results/
