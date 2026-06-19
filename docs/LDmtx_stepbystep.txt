@@ -1,0 +1,90 @@
+# 0. Conda env creation
+$conda env create -f environment.yaml
+$conda activate EpiSpectra_env
+$uv sync
+
+$which Rscript
+$Rscript -e 'library(susieR); packageVersion("susieR")'   # >= 0.12.35
+$which plink2
+
+# 1. 사이트 가이드에 맞게 파일 이름 변경
+
+$mv all_hg38_rs.pvar.zst all_hg38.pvar.zst
+$mv hg38_corrected.psam all_hg38.psam
+
+# 2. PLINK 2를 사용하여 .pgen.zst 압축 해제 (원본 데이터 준비 완료)
+
+$plink2 --zst-decompress all_hg38.pgen.zst all_hg38.pgen
+
+# 3. 대형 파일 열 헤더를 확인하고 EAS 샘플만 추출하는 명령어 (리눅스/맥용)
+- 보통 1000G psam 파일은 5번째 또는 특정 열에 EAS, EUR 같은 Super Population이 적혀있습니다.
+
+$awk 'NR==1 || $5=="EAS" {print $1}' all_hg38.psam > eas_samples.txt
+
+# 4. PLINK 2 Native Format으로 EAS 데이터 추출
+
+$plink2 --pfile all_hg38 vzs \
+       --keep eas_samples.txt \
+       --make-pgen \
+       --out 1000g_eas
+
+- 친족 제거 버전을 원하시면 --remove deg1_hg38.king.cutoff.out.id 옵션을 위 명령어 뒤에 추가하시면 됩니다.
+
+# 5. 원본 및 임시 파일 삭제 (용량 확보)
+
+$rm all_hg38* eas_samples.txt
+
+# 6. rsid가 아니라 plink2_id를 PLINK2 clump/LD extract key로(rsid는 중복된 정보 있음(e.g., grep -w "rs201620262" epispectra_data/raw/ld_reference/1000g_phase3/1000g_eas.pvar)). 
+* --chr 1-22 X Y MT; ALT/decoy/nonstandard contig 제거
+* --snps-only just-acgt; LD에 안전한 SNV만 유지(1. short indel; 별도 normalized pipeline에서 처리 가능, 2. long indel/SV; LD fine-mapping보다는 direct annotation/AlphaGenome/sequence model branch로 처리, 3. multiallelic; split + normalize + allele-specific QC 후 별도 처리.)
+
+$plink2 \
+  --pfile epispectra_data/raw/ld_reference/1000g_phase3/1000g_eas \
+  --chr 1-22 X Y MT \
+  --snps-only just-acgt \
+  --set-all-var-ids chr@_\#_\$r_\$a \
+  --make-pgen \
+  --out epispectra_data/raw/ld_reference/1000g_phase3/1000g_eas.snps
+
+# 7. GWAS harmonized parquet 생성
+dprocessing_gwasstat2gwasparquet.py 사용
+
+# 8. PLINK2 clump 준비 file 생성
+dprocessing_gwasparquet2plink2clump.py 사용
+
+# 9. PLINK2 clumping 실행
+- You should adjust threads and memory ciliing
+
+$plink2 \
+  --pfile epispectra_data/raw/ld_reference/1000g_phase3/1000g_eas.snps \
+  --clump epispectra_data/processed/loci/ibd_gwas_for_plink_clump.tsv \
+  --clump-id-field ID \
+  --clump-p-field P \
+  --clump-p1 5e-8 \
+  --clump-p2 1e-4 \
+  --clump-r2 0.1 \
+  --clump-kb 1500 \
+  --threads 8 \
+  --memory 12288 \
+  --out epispectra_data/processed/loci/plink_clump/ibd_eas
+
+# 10. clump lead 기반 locus_mapping.parquet 생성
+dprocessing_plink2clump2locusmapparquet.py 사용
+
+# 11. PLINK2로 per-locus LD matrix .npz 생성
+dprocessing_locusmapparquet2perlocus_ldmtx.py 사용
+
+$uv run python scripts/dprocessing_locusmapparquet2perlocus_ldmtx.py \
+  --out-dir epispectra_data/processed/ld_matrices_eas_mac5_cap10k \
+  --mac-min 5 \
+  --max-variants-per-locus 10000 \
+  --threads 8
+
+# 12. LD matrix QC
+check_ldmtx_QC.py 사용.
+
+$uv run python scripts/check_ldmtx_QC.py \
+  --ld-dir epispectra_data/processed/ld_matrices_eas_mac5_cap10k
+
+
+

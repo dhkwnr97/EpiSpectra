@@ -20,14 +20,16 @@ from epispectra.features.standardize import (
 
 def _toy_frame(seed: int = 0) -> pl.DataFrame:
     rng = np.random.default_rng(seed)
-    return pl.DataFrame({
-        "variant_id": [f"chr1_{i}_A_G" for i in range(100)],
-        "ag_rna__bin_0": rng.normal(loc=5.0, scale=2.0, size=100),
-        "ag_rna__bin_1": rng.normal(loc=-3.0, scale=4.0, size=100),
-        "ag_atac__bin_0": rng.normal(loc=0.0, scale=1.0, size=100),
-        "dft_atac__F_1": rng.standard_normal(100),    # non-AG → pass-through
-        "graph__dirichlet_energy": rng.uniform(0, 1, size=100),
-    })
+    return pl.DataFrame(
+        {
+            "variant_id": [f"chr1_{i}_A_G" for i in range(100)],
+            "ag_rna__bin_0": rng.normal(loc=5.0, scale=2.0, size=100),
+            "ag_rna__bin_1": rng.normal(loc=-3.0, scale=4.0, size=100),
+            "ag_atac__bin_0": rng.normal(loc=0.0, scale=1.0, size=100),
+            "dft_atac__F_1": rng.standard_normal(100),  # non-AG → pass-through
+            "graph__dirichlet_energy": rng.uniform(0, 1, size=100),
+        }
+    )
 
 
 @pytest.mark.math
@@ -103,9 +105,11 @@ def test_save_load_roundtrip_byte_identical(tmp_path: Path) -> None:
 def test_fit_rejects_zero_variance_column() -> None:
     """A zero-variance AG column would cause division-by-zero on transform.
     fit() must raise rather than silently produce inf/NaN downstream."""
-    df = pl.DataFrame({
-        "ag_rna__bin_0": [1.0] * 10,  # zero variance
-    })
+    df = pl.DataFrame(
+        {
+            "ag_rna__bin_0": [1.0] * 10,  # zero variance
+        }
+    )
     s = PerModalityStandardizer()
     with pytest.raises(ValueError, match="zero or non-finite standard deviation"):
         s.fit(df, fold_id=0)

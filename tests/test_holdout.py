@@ -70,13 +70,14 @@ def test_expanded_holdout_includes_chr18() -> None:
 def test_train_chromosomes_blueprint_match() -> None:
     """Sanity-check the canonical TRAIN_CHROMOSOMES list against the
     docs/v2_04 §3.4 split diagram."""
-    expected = set(f"chr{i}" for i in [1, 2, 3, 4, 5, 6, 7,
-                                       9, 10, 11, 12, 13, 14, 15,
-                                       16, 17, 18, 19, 20, 21]) | {"chrX", "chrY"}
+    expected = set(
+        f"chr{i}" for i in [1, 2, 3, 4, 5, 6, 7, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21]
+    ) | {"chrX", "chrY"}
     assert set(TRAIN_CHROMOSOMES) == expected
 
 
 # ----- Calibration / test split -----
+
 
 def test_split_holdout_tissue_stratified() -> None:
     df = _toy_variants()
@@ -95,13 +96,17 @@ def test_split_holdout_tissue_stratified() -> None:
 
 def test_split_holdout_undersized_tissue_flagged() -> None:
     """A tissue with too few holdout samples is reported, not silently passed."""
-    df = pl.DataFrame({
-        "chromosome": ["chr8"] * 100 + ["chr22"] * 100,
-        "position": list(range(200)),
-        "tissue": ["cortex"] * 50 + ["RareTissue"] * 50 + ["cortex"] * 50 + ["RareTissue"] * 50,
-    })
+    df = pl.DataFrame(
+        {
+            "chromosome": ["chr8"] * 100 + ["chr22"] * 100,
+            "position": list(range(200)),
+            "tissue": ["cortex"] * 50 + ["RareTissue"] * 50 + ["cortex"] * 50 + ["RareTissue"] * 50,
+        }
+    )
     result = split_holdout_for_calibration(df, n_cal_min_per_group=200)
-    assert "RareTissue" in result.tissues_with_undersize or "cortex" in result.tissues_with_undersize
+    assert (
+        "RareTissue" in result.tissues_with_undersize or "cortex" in result.tissues_with_undersize
+    )
 
 
 def test_split_holdout_deterministic_with_seed() -> None:

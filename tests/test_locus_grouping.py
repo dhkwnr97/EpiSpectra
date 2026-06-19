@@ -21,7 +21,9 @@ from epispectra.cv.locus_grouping import (
 
 
 def _reference_partition(
-    chroms: list[str], positions: list[int], window_bp: int,
+    chroms: list[str],
+    positions: list[int],
+    window_bp: int,
 ) -> np.ndarray:
     """Reference: build explicit overlap graph + scipy.connected_components."""
     n = len(chroms)
@@ -60,6 +62,7 @@ def _partitions_equivalent(a: np.ndarray, b: np.ndarray) -> bool:
 
 # ----- DSU primitive -----
 
+
 @pytest.mark.math
 def test_dsu_basic_operations() -> None:
     """Standard DSU contract: find returns roots; union joins two trees."""
@@ -85,6 +88,7 @@ def test_dsu_idempotent_union() -> None:
 
 
 # ----- Transitive closure correctness -----
+
 
 @pytest.mark.math
 def test_assign_locus_id_matches_scipy_connected_components() -> None:
@@ -112,10 +116,12 @@ def test_chain_overlap_forms_single_group() -> None:
     """A-B-C-D chain where each consecutive pair overlaps but A-D doesn't:
     transitive closure must collapse all four to one group."""
     # window=500kb → overlap iff |pos_i - pos_j| ≤ 1Mb
-    df = pl.DataFrame({
-        "chromosome": ["chr1"] * 4,
-        "position":   [1_000_000, 1_800_000, 2_600_000, 3_400_000],
-    })
+    df = pl.DataFrame(
+        {
+            "chromosome": ["chr1"] * 4,
+            "position": [1_000_000, 1_800_000, 2_600_000, 3_400_000],
+        }
+    )
     out = assign_locus_id(df, window_kb=500)
     assert out["locus_id"].n_unique() == 1, (
         f"chain should collapse to 1 group, got "
@@ -125,39 +131,47 @@ def test_chain_overlap_forms_single_group() -> None:
 
 @pytest.mark.math
 def test_far_apart_variants_separate_groups() -> None:
-    df = pl.DataFrame({
-        "chromosome": ["chr1", "chr1", "chr1"],
-        "position":   [1_000_000, 10_000_000, 20_000_000],
-    })
+    df = pl.DataFrame(
+        {
+            "chromosome": ["chr1", "chr1", "chr1"],
+            "position": [1_000_000, 10_000_000, 20_000_000],
+        }
+    )
     out = assign_locus_id(df, window_kb=500)
     assert out["locus_id"].n_unique() == 3
 
 
 @pytest.mark.math
 def test_cross_chromosome_never_grouped() -> None:
-    df = pl.DataFrame({
-        "chromosome": ["chr1", "chr2"],
-        "position":   [100, 100],
-    })
+    df = pl.DataFrame(
+        {
+            "chromosome": ["chr1", "chr2"],
+            "position": [100, 100],
+        }
+    )
     out = assign_locus_id(df, window_kb=500)
     assert out["locus_id"].n_unique() == 2
 
 
 def test_assign_locus_id_preserves_row_order() -> None:
-    df = pl.DataFrame({
-        "chromosome": ["chr1", "chr2", "chr1"],
-        "position":   [50, 50, 60],
-    })
+    df = pl.DataFrame(
+        {
+            "chromosome": ["chr1", "chr2", "chr1"],
+            "position": [50, 50, 60],
+        }
+    )
     out = assign_locus_id(df, window_kb=500)
     assert out["chromosome"].to_list() == ["chr1", "chr2", "chr1"]
     assert out["position"].to_list() == [50, 50, 60]
 
 
 def test_assign_locus_id_empty_df() -> None:
-    df = pl.DataFrame({
-        "chromosome": pl.Series([], dtype=pl.String),
-        "position": pl.Series([], dtype=pl.Int64),
-    })
+    df = pl.DataFrame(
+        {
+            "chromosome": pl.Series([], dtype=pl.String),
+            "position": pl.Series([], dtype=pl.Int64),
+        }
+    )
     out = assign_locus_id(df)
     assert out.height == 0
     assert "locus_id" in out.columns
@@ -171,16 +185,19 @@ def test_assign_locus_id_missing_columns_raises() -> None:
 
 # ----- GroupKFold integration -----
 
+
 def _make_grouped_frame(n_per_group: int = 10, n_groups: int = 10, seed: int = 1) -> pl.DataFrame:
     rng = np.random.default_rng(seed)
     rows: list[dict[str, int | str]] = []
     for g in range(n_groups):
         for _ in range(n_per_group):
-            rows.append({
-                "chromosome": f"chr{(g % 22) + 1}",
-                "position": int(rng.integers(g * 10_000_000, (g + 1) * 10_000_000)),
-                "locus_id": g,
-            })
+            rows.append(
+                {
+                    "chromosome": f"chr{(g % 22) + 1}",
+                    "position": int(rng.integers(g * 10_000_000, (g + 1) * 10_000_000)),
+                    "locus_id": g,
+                }
+            )
     return pl.DataFrame(rows)
 
 

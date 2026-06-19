@@ -50,9 +50,7 @@ def _per_config_table(
         name = cfg.name if cfg is not None else r.config_id
         lens = cfg.lens_summary() if cfg is not None else ""
         err = r.error or ""
-        lines.append(
-            f"| {r.config_id} | {name} | {mean_str} | {folds_str} | {lens} | {err} |"
-        )
+        lines.append(f"| {r.config_id} | {name} | {mean_str} | {folds_str} | {lens} | {err} |")
     return "\n".join(lines)
 
 
@@ -85,24 +83,25 @@ def _decisions_block(contrast_df: pl.DataFrame) -> str:
 
 def _spectral_trinity_verdict(contrast_df: pl.DataFrame) -> str:
     decisions = acceptance_decision(contrast_df)
-    lens_contrasts = ("A2", "A3", "A4")
+    lens_contrasts = ("A2a", "A2b", "A2c", "A3", "A4")
     if all(decisions.get(c) == "PASS (lens contributes)" for c in lens_contrasts):
         return (
-            "**Spectral-trinity claim SUPPORTED**: A2 (−fSuSiE), A3 (−DFT), "
-            "A4 (−heat) each show ΔAUPRC ≥ 1 pp with Bonferroni-corrected "
-            "p < 0.05. Per `docs/v2_06 §6`: proceed to manuscript."
+            "**Spectral-trinity claim SUPPORTED**: A2a (−GPW), A2b (−AGW), "
+            "A2c (−L1a SuSiE-RSS), A3 (−DFT), A4 (−heat) each show "
+            "ΔAUPRC ≥ 1 pp with Bonferroni-corrected p < 0.05. "
+            "Per `docs/v3_06 §6`: proceed to manuscript."
         )
     failing = [c for c in lens_contrasts if decisions.get(c) != "PASS (lens contributes)"]
     n_fail = len(failing)
     if n_fail == 1:
         return (
             f"**One lens did not clear the 1 pp threshold ({failing[0]})**. "
-            "Per `docs/v2_06 §6`: reframe in the manuscript as "
+            "Per `docs/v3_06 §6`: reframe in the manuscript as "
             "'spectral pair + complementary feature group'. Do NOT silently drop the lens."
         )
     return (
         f"**{n_fail} lenses below threshold ({', '.join(failing)})**. "
-        "Per `docs/v2_06 §6`: pause and run a design review before proceeding "
+        "Per `docs/v3_06 §6`: pause and run a design review before proceeding "
         "to the case-study writeups. Consider the branch suggestions in "
         "`docs/known_caveats.md`."
     )

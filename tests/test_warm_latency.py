@@ -23,12 +23,14 @@ from epispectra.util.paths import ARTIFACTS_ROOT
 
 
 def _artifacts_available() -> bool:
-    return all([
-        (ARTIFACTS_ROOT / ARTIFACT_LIGHTGBM).exists(),
-        (ARTIFACTS_ROOT / ARTIFACT_STANDARDIZER).exists(),
-        (ARTIFACTS_ROOT / ARTIFACT_MONDRIAN).exists(),
-        DEFAULT_FEATURES_PARQUET.exists(),
-    ])
+    return all(
+        [
+            (ARTIFACTS_ROOT / ARTIFACT_LIGHTGBM).exists(),
+            (ARTIFACTS_ROOT / ARTIFACT_STANDARDIZER).exists(),
+            (ARTIFACTS_ROOT / ARTIFACT_MONDRIAN).exists(),
+            DEFAULT_FEATURES_PARQUET.exists(),
+        ]
+    )
 
 
 @pytest.mark.slow
@@ -42,7 +44,7 @@ def test_warm_cache_latency_under_5s(tmp_path: Path) -> None:
     Picks the first (variant, tissue) row from the parquet so the test
     works on whatever real dataset is available.
     """
-    import polars as pl  # noqa: PLC0415
+    import polars as pl
 
     es = EpiSpectra()
     df = pl.read_parquet(DEFAULT_FEATURES_PARQUET).head(1)

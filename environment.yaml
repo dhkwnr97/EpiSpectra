@@ -1,0 +1,47 @@
+name: EpiSpectra_env
+# Channel order matters: bioconda must come before conda-forge for tools like plink2,
+# but conda-forge supplies R + most R packages. Strict channel priority avoids ABI mixups.
+channels:
+  - conda-forge
+  - bioconda
+  - nodefaults
+
+dependencies:
+  # ---- Python runtime ----
+  - python>=3.11,<3.13
+  - pip
+  - uv          # for project Python deps managed by pyproject.toml
+
+  # ---- R + susieR stack (L1a SuSiE-RSS fine-mapping bridge, v0.3.1) ----
+  - r-base>=4.4
+  - r-susier>=0.12.35     # conda-forge package; provides susieR + susie_rss
+  - r-jsonlite            # JSON I/O for fit_susie_rss.R
+  - r-matrix              # transitive but pin explicitly to avoid ABI surprises
+
+  # ---- Genomics CLI tools (bioconda) ----
+  - bioconda::plink2
+  - bioconda::bcftools
+  - bioconda::tabix
+  - bioconda::samtools
+  - bioconda::pysam>=0.22
+
+  # ---- Tabular / numeric heavy lifting (also installable via uv,
+  # but keeping here lets a fresh user create the env from this single file) ----
+  - numpy=1.26.*
+  - scipy=1.13.*
+  - polars>=1.0
+  - duckdb>=1.0
+  - pyarrow>=16
+  - zarr>=2.18
+  - psutil
+  - typer
+  - tqdm
+
+  # ---- ML / stats ----
+  - lightgbm=4.5.*
+  - shap>=0.46
+  - scikit-learn>=1.4
+
+  # ---- Optional: install remaining Python deps via uv after env creation ----
+  # Run after `conda activate EpiSpectra_env`:
+  #   uv sync       # installs flaml, mapie, fastmcp, pydantic-ai, etc. from pyproject.toml

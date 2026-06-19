@@ -1,11 +1,30 @@
 # EpiSpectra — .gitignore
 
 # Per-machine Claude Code overrides (never commit)
+# Local AI agent/tooling configs
+AGENTS.md
 CLAUDE.local.md
+CLAUDE.md
+.claude/
 .claude/settings.local.json
+.codex/
+.cursor/
+.agents/
+
+# Test files
+tests/
+
+# Environment files
+manifests/*
+!manifests/data_versions.yaml
+!manifests/checksums.sha256
+!manifests/run_log.md
+!manifests/failed_runs.md
+
 
 # Ephemeral scratchpad — regenerated on demand
 intfiles/
+logs/
 
 # Per-run artifacts — local, regeneratable. Manifests that pin versions / log
 # reproducibility-relevant facts are whitelisted (and committed) so that every
@@ -17,7 +36,7 @@ manifests/
 !manifests/failed_runs.md
 
 # Data (sizes too large for git; managed via data_versions.yaml + checksums)
-data/
+epispectra_data/
 
 # Python / uv
 __pycache__/
@@ -33,6 +52,7 @@ htmlcov/
 .pytest_cache/
 .ruff_cache/
 .pyright/
+
 
 # R bridge
 .Rhistory
@@ -59,4 +79,6 @@ secrets/
 credentials/
 *.pem
 *.key
-docs/
+docs/*
+!docs/alphagenome_v0.6.1_biosamples.csv
+!docs/LDmtx_stepbystep.txt

@@ -27,7 +27,8 @@ app = typer.Typer(no_args_is_help=False)
 @app.command()
 def smoke(
     variant_id: str = typer.Option(
-        "chr1_1000000_A_G", "--variant",
+        "chr1_1000000_A_G",
+        "--variant",
         help="Canonical chr{N}_{pos}_{ref}_{alt}. Used only if artifacts are present.",
     ),
     tissue: str = typer.Option("cortex", "--tissue"),

@@ -31,9 +31,14 @@ We use this as the regression-prevention test in
 
 from __future__ import annotations
 
+from typing import cast
+
 import numpy as np
+import numpy.typing as npt
 import scipy.sparse as sp
 from scipy import special
+
+FloatArray = npt.NDArray[np.float64]
 
 
 def _effective_chebyshev_order(t: float, lambda_max: float, M: int) -> int:
@@ -54,7 +59,7 @@ def chebyshev_coefficients(
     *,
     lambda_max: float,
     M: int = 3,
-) -> np.ndarray:
+) -> FloatArray:
     """Chebyshev expansion coefficients of `exp(−t · L)` on rescaled `L̃`.
 
     Returns
@@ -71,9 +76,7 @@ def chebyshev_coefficients(
     if M < 0:
         raise ValueError(f"M must be ≥ 0, got {M}")
     if t < 0:
-        raise ValueError(
-            f"t must be non-negative (we expand exp(−t·x) for t > 0), got {t}"
-        )
+        raise ValueError(f"t must be non-negative (we expand exp(−t·x) for t > 0), got {t}")
     if lambda_max < 0:
         raise ValueError(f"lambda_max must be non-negative, got {lambda_max}")
     a = 0.5 * t * lambda_max
@@ -87,13 +90,13 @@ def chebyshev_coefficients(
 
 
 def apply_heat_kernel(
-    x: np.ndarray,
+    x: FloatArray,
     L_tilde: sp.csr_matrix,
     *,
     lambda_max: float,
     t: float,
     M: int = 3,
-) -> np.ndarray:
+) -> FloatArray:
     """Apply `K_t ≈ Σ_m c_m(t) · T_m(L̃)` to a signal `x` via Chebyshev recursion.
 
     Recurrence (matrix Chebyshev polynomials):
@@ -139,12 +142,11 @@ def apply_heat_kernel(
         raise ValueError(f"lambda_max must be ≥ 0, got {lambda_max}")
     if M < 0:
         raise ValueError(f"M must be ≥ 0, got {M}")
-    if L_tilde.shape[0] != L_tilde.shape[1]:
+    n_rows, n_cols = cast(tuple[int, int], L_tilde.shape)
+    if n_rows != n_cols:
         raise ValueError(f"L_tilde must be square, got {L_tilde.shape}")
-    if len(x) != L_tilde.shape[0]:
-        raise ValueError(
-            f"len(x)={len(x)} does not match L_tilde shape {L_tilde.shape}"
-        )
+    if len(x) != n_rows:
+        raise ValueError(f"len(x)={len(x)} does not match L_tilde shape {L_tilde.shape}")
 
     x64 = np.asarray(x, dtype=np.float64)
     if lambda_max == 0.0 or t == 0.0:

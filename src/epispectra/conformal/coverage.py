@@ -15,15 +15,21 @@ group-mask bugs.
 
 from __future__ import annotations
 
+from typing import Any
+
 import numpy as np
+import numpy.typing as npt
 import polars as pl
 from scipy import stats
 
+IntArray = npt.NDArray[np.int64]
+ObjectArray = npt.NDArray[Any]
+
 
 def empirical_coverage_per_group(
-    y_true: np.ndarray,
+    y_true: IntArray,
     prediction_sets: list[set[int]],
-    groups: np.ndarray,
+    groups: ObjectArray,
 ) -> pl.DataFrame:
     """Per-group empirical coverage with binomial 95% CI.
 
@@ -58,7 +64,8 @@ def empirical_coverage_per_group(
 
     covered = np.fromiter(
         (int(y) in s for y, s in zip(y_true, prediction_sets, strict=True)),
-        dtype=bool, count=len(y_true),
+        dtype=bool,
+        count=len(y_true),
     )
 
     rows: list[dict[str, object]] = []
@@ -69,18 +76,21 @@ def empirical_coverage_per_group(
         coverage = float(k_g) / float(n_g) if n_g > 0 else float("nan")
         if n_g > 0:
             ci_low, ci_high = stats.binomtest(k=k_g, n=n_g).proportion_ci(
-                confidence_level=0.95, method="exact",
+                confidence_level=0.95,
+                method="exact",
             )
         else:
             ci_low, ci_high = float("nan"), float("nan")
-        rows.append({
-            "tissue": str(g),
-            "n_test": n_g,
-            "n_covered": k_g,
-            "coverage": coverage,
-            "coverage_ci_low_95": float(ci_low),
-            "coverage_ci_high_95": float(ci_high),
-        })
+        rows.append(
+            {
+                "tissue": str(g),
+                "n_test": n_g,
+                "n_covered": k_g,
+                "coverage": coverage,
+                "coverage_ci_low_95": float(ci_low),
+                "coverage_ci_high_95": float(ci_high),
+            }
+        )
 
     return pl.DataFrame(rows)
 

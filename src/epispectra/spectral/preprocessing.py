@@ -20,9 +20,12 @@ Symbol audit (per §0.5):
 from __future__ import annotations
 
 import numpy as np
+import numpy.typing as npt
+
+FloatArray = npt.NDArray[np.float64]
 
 
-def mask_boundary(x: np.ndarray, n_bins: int = 50) -> np.ndarray:
+def mask_boundary(x: FloatArray, n_bins: int = 50) -> FloatArray:
     """Zero out the first / last `n_bins` entries.
 
     Default `n_bins = 50` corresponds to 50 kb at the project's 1 kb bin
@@ -51,7 +54,7 @@ def mask_boundary(x: np.ndarray, n_bins: int = 50) -> np.ndarray:
     return out
 
 
-def mean_subtract(x: np.ndarray) -> np.ndarray:
+def mean_subtract(x: FloatArray) -> FloatArray:
     """Return `x − x.mean()`.
 
     After mean-subtraction the DC term `X_0` is analytically zero (the
@@ -63,7 +66,7 @@ def mean_subtract(x: np.ndarray) -> np.ndarray:
     return x64 - x64.mean()
 
 
-def hann_window(x: np.ndarray) -> np.ndarray:
+def hann_window(x: FloatArray) -> FloatArray:
     """Multiply by Hann window `w_n = 0.5 · (1 − cos(2π n / (N − 1)))`.
 
     Implementation note: `numpy.hanning(N)` matches this exact formula. We
@@ -79,7 +82,7 @@ def hann_window(x: np.ndarray) -> np.ndarray:
     return x.astype(np.float64, copy=False) * w
 
 
-def preprocess_for_dft(x: np.ndarray, boundary_bins: int = 50) -> np.ndarray:
+def preprocess_for_dft(x: FloatArray, boundary_bins: int = 50) -> FloatArray:
     """Apply `mask_boundary → mean_subtract → hann_window` in exactly this order.
 
     Reordering or skipping any step manufactures spurious high-frequency

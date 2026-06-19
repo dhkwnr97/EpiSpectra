@@ -12,14 +12,17 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
+from typing import Literal
 
 import polars as pl
+
+ParquetCompression = Literal["lz4", "uncompressed", "snappy", "gzip", "brotli", "zstd"]
 
 
 def write_parquet_atomic(
     df: pl.DataFrame | pl.LazyFrame,
     path: Path,
-    compression: str = "zstd",
+    compression: ParquetCompression = "zstd",
     statistics: bool = True,
     streaming: bool = False,
 ) -> Path:
@@ -66,15 +69,11 @@ def write_parquet_atomic(
                 compression=compression,
                 statistics=statistics,
             )
-    elif isinstance(df, pl.DataFrame):
+    else:
         df.write_parquet(
             tmp,
             compression=compression,
             statistics=statistics,
-        )
-    else:
-        raise TypeError(
-            f"write_parquet_atomic expects polars DataFrame or LazyFrame, got {type(df).__name__}"
         )
 
     os.replace(tmp, path)

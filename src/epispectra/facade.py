@@ -13,14 +13,17 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
+import numpy.typing as npt
 import polars as pl
 
+from epispectra.util.logging import get_logger
 from epispectra.util.paths import (
     ARTIFACTS_ROOT,
     DATA_ROOT,
@@ -45,13 +48,15 @@ ARTIFACT_LIGHTGBM: str = "lightgbm_final.txt"
 ARTIFACT_STANDARDIZER: str = "standardizer.json"
 ARTIFACT_MONDRIAN: str = "mondrian_calibrator.json"
 DEFAULT_FEATURES_PARQUET: Path = PROCESSED_ROOT / "features" / "all.parquet"
+FloatArray = npt.NDArray[np.float64]
+_LOG = get_logger(__name__)
 
 
 @dataclass(frozen=True)
 class _LoadedArtifacts:
     """Lazy-loaded M3 outputs + feature lookup table."""
 
-    booster: Any                                          # lightgbm.Booster
+    booster: Any  # lightgbm.Booster
     standardizer: PerModalityStandardizer
     mondrian: MondrianConformalClassifier
     features_df: pl.DataFrame
@@ -111,7 +116,7 @@ class EpiSpectra:
 
     def cache_status(self) -> CacheStatus:
         """Inspect filesystem for AG Zarr cache, DuckDB, and trained artifacts."""
-        from epispectra.shell.schemas import CacheStatus  # noqa: PLC0415
+        from epispectra.shell.schemas import CacheStatus
 
         zarr_root = self.data_root / "interim" / "zarr" / "alphagenome_cache"
         n_variants = 0
@@ -130,11 +135,10 @@ class EpiSpectra:
                             continue
                         tissue = tissue_dir.name
                         n_tissues_set.add(tissue)
-                        modalities = sum(
-                            1 for p in tissue_dir.iterdir() if p.suffix == ".zarr"
-                        )
+                        modalities = sum(1 for p in tissue_dir.iterdir() if p.suffix == ".zarr")
                         modalities_per_tissue[tissue] = max(
-                            modalities_per_tissue.get(tissue, 0), modalities,
+                            modalities_per_tissue.get(tissue, 0),
+                            modalities,
                         )
 
         artifacts_present = {
@@ -178,7 +182,7 @@ class EpiSpectra:
         disease: str | None = None,
     ) -> list[PredictionSet]:
         """Score many variants. Vectorized through a single LightGBM/Mondrian pass."""
-        from epispectra.shell.schemas import PredictionSet  # noqa: PLC0415
+        from epispectra.shell.schemas import PredictionSet
 
         if not variants:
             return []
@@ -211,7 +215,11 @@ class EpiSpectra:
         rows_df = pl.concat(ordered_rows, how="diagonal_relaxed")
 
         # Standardize → predict → Mondrian
-        X = art.standardizer.transform(rows_df.select(art.feature_columns)).to_numpy()
+        X = (
+            art.standardizer.transform(rows_df.select(art.feature_columns))
+            .cast(pl.Float64)
+            .to_numpy()
+        )
         probs_pos = _booster_predict_proba_positive(art.booster, X)
         probs = np.column_stack([1.0 - probs_pos, probs_pos])  # binary 2-column
         tissues_arr = rows_df["tissue"].to_numpy()
@@ -221,35 +229,37 @@ class EpiSpectra:
         for i, vid in enumerate(rows_df["variant_id"].to_list()):
             q_g = art.mondrian.quantiles_.get(str(tissues_arr[i]))
             labels_in_set = sorted(pred_sets[i])
-            out.append(PredictionSet(
-                variant_id=vid,
-                tissue=str(tissues_arr[i]),
-                disease=disease,
-                prediction_probability_pathogenic=float(probs_pos[i]),
-                labels_in_set=labels_in_set,
-                set_contains_pathogenic=(1 in pred_sets[i]),
-                alpha_mapie=float(art.mondrian.alpha),
-                per_group_quantile=float(q_g) if q_g is not None else None,
-                model_version=self.model_version,
-                run_log_timestamp=datetime.now(tz=UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
-            ))
+            out.append(
+                PredictionSet(
+                    variant_id=vid,
+                    tissue=str(tissues_arr[i]),
+                    disease=disease,
+                    prediction_probability_pathogenic=float(probs_pos[i]),
+                    labels_in_set=labels_in_set,
+                    set_contains_pathogenic=(1 in pred_sets[i]),
+                    alpha_mapie=float(art.mondrian.alpha),
+                    per_group_quantile=float(q_g) if q_g is not None else None,
+                    model_version=self.model_version,
+                    run_log_timestamp=datetime.now(tz=UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                )
+            )
         return out
 
-    # ----- find_credible_set (still M2-deferred; partial fSuSiE) -----
+    # ----- find_credible_set (L1a SuSiE-RSS bridge, v0.3.1) -----
 
     def find_credible_set(self, locus: str, tissue: str) -> CredibleSetResult:
-        """Return the fSuSiE credible set for a locus.
+        """Return the SuSiE-RSS credible set for a locus.
 
-        M2 ships the bridge but full Denault wavelet projection is partial
-        (caveat M2.1). Calling this from M5 requires R + susieR installed and
-        a pre-extracted (z, R) pair for the locus — not part of the default
-        M5 pipeline. Raises with a clear message pointing to the bridge.
+        v0.3.1 ships the R bridge (`SusieRssBridge`). Calling this from M5
+        requires R + susieR installed and a pre-extracted (z, R) pair for the
+        locus — not part of the default M5 pipeline. Raises with a clear
+        message pointing to the bridge.
         """
         raise NotImplementedError(
-            "find_credible_set requires the fSuSiE R bridge (M2). "
-            "Use `epispectra.fsusie.bridge.FSusieBridge.fit()` directly with "
+            "find_credible_set requires the SuSiE-RSS R bridge (M2, v0.3.1). "
+            "Use `epispectra.finemap.bridge.SusieRssBridge.fit()` directly with "
             "the locus's z-scores and LD matrix. See `docs/known_caveats.md "
-            "§M2.1` for the wavelet-projection caveat."
+            "§M2.1` for the LD-mismatch caveat."
         )
 
     # ----- artifact loading -----
@@ -281,26 +291,63 @@ class EpiSpectra:
                 "`scripts/compute_features_for_all_variants.py` to produce the feature parquet."
             )
 
-        import lightgbm as lgb  # noqa: PLC0415
+        import lightgbm as lgb
 
-        from epispectra.conformal.mondrian import MondrianConformalClassifier  # noqa: PLC0415
-        from epispectra.features.standardize import PerModalityStandardizer  # noqa: PLC0415
+        from epispectra.conformal.mondrian import MondrianConformalClassifier
+        from epispectra.features.standardize import PerModalityStandardizer
 
         booster = lgb.Booster(model_file=str(lgbm_path))
         standardizer = PerModalityStandardizer.load(std_path)
         mondrian = MondrianConformalClassifier.load(mondrian_path)
         features_df = pl.read_parquet(feat_path)
 
-        # Resolve the feature columns the standardizer was fit on.
-        # The standardizer's `means.keys()` is the AG columns; we want all
-        # non-meta columns present in features_df.
-        meta_cols = {"variant_id", "tissue", "label",
-                     "chromosome", "position", "locus_id"}
-        feature_columns = tuple(c for c in features_df.columns if c not in meta_cols)
+        # v2.1 defensive feature alignment.
+        # Authoritative column list = booster.feature_name() (the exact order
+        # the C-side predict expects).  Drift policy:
+        #   - parquet has columns the booster doesn't know: WARN once, drop.
+        #   - booster needs columns the parquet doesn't have: HARD FAIL.
+        # See _align_feature_columns docstring for the trade-off.
+        booster_features = tuple(booster.feature_name())
+        feature_columns = _align_feature_columns(
+            booster_features=booster_features,
+            parquet_columns=tuple(features_df.columns),
+            features_parquet=feat_path,
+        )
+
         if not feature_columns:
             raise ArtifactsNotFoundError(
-                f"features_parquet {feat_path} has no feature columns after "
-                f"excluding {meta_cols}"
+                f"booster artifact at {lgbm_path} reports zero trained features"
+            )
+
+        # Runtime schema guard:
+        # LightGBM Booster.predict() requires purely numeric matrices.
+        # Any stray string/object column (e.g. ref/alt alleles) must fail early
+        # with a clear error instead of crashing deep inside LightGBM.
+        bad_cols: list[str] = []
+
+        for col in feature_columns:
+            dtype = features_df.schema[col]
+
+            if dtype not in (
+                pl.Float32,
+                pl.Float64,
+                pl.Int8,
+                pl.Int16,
+                pl.Int32,
+                pl.Int64,
+                pl.UInt8,
+                pl.UInt16,
+                pl.UInt32,
+                pl.UInt64,
+                pl.Boolean,
+            ):
+                bad_cols.append(f"{col}:{dtype}")
+
+        if bad_cols:
+            raise ArtifactsNotFoundError(
+                "Non-numeric columns detected in features_parquet feature matrix: "
+                + ", ".join(bad_cols)
+                + ". Add them to meta_cols or encode them numerically before inference."
             )
 
         self._artifacts = _LoadedArtifacts(
@@ -310,10 +357,128 @@ class EpiSpectra:
             features_df=features_df,
             feature_columns=feature_columns,
         )
+        _LOG.debug("Artifact load audit: %s", _serialize_load_audit(self._artifacts))
         return self._artifacts
 
+    @property
+    def artifacts(self) -> _LoadedArtifacts:
+        """Public read-only access to lazily loaded model artifacts."""
+        return self._load_artifacts()
 
-def _booster_predict_proba_positive(booster: Any, X: np.ndarray) -> np.ndarray:
+
+_META_COLUMNS: frozenset[str] = frozenset(
+    {
+        "variant_id",
+        "tissue",
+        "label",
+        "chromosome",
+        "position",
+        "locus_id",
+        "ref",
+        "alt",
+        "ref_allele",
+        "alt_allele",
+    }
+)
+
+
+_GENERIC_NAME_PATTERN = re.compile(r"^Column_\d+$")
+
+
+def _booster_has_generic_names(booster_features: tuple[str, ...]) -> bool:
+    """``True`` iff every booster feature name is a default ``Column_<i>`` placeholder.
+
+    LightGBM assigns these defaults when training receives a numpy matrix
+    with no column-name metadata.  An artifact with generic names has lost
+    the provenance link between booster columns and parquet columns; alignment
+    by name becomes impossible and positional alignment is unsafe (column
+    order may have shifted between train and inference).  Such artifacts
+    must be retrained with the v2.1 ``lightgbm_train`` path that propagates
+    ``feature_name`` to the underlying LightGBM booster.
+    """
+    if not booster_features:
+        return False
+    return all(_GENERIC_NAME_PATTERN.match(name) is not None for name in booster_features)
+
+
+def _align_feature_columns(
+    booster_features: tuple[str, ...],
+    parquet_columns: tuple[str, ...],
+    features_parquet: Path,
+) -> tuple[str, ...]:
+    """Pick the inference feature list using booster.feature_name() as truth.
+
+    Drift policy (v2.1 §B11 — Option B "warn + drop extras / hard fail missing"):
+
+    * **parquet has columns the booster doesn't know** → drop them, emit one
+      ``_LOG.warning`` with the count + a small sample.  Inference proceeds
+      on the booster's known column subset.  This lets additive schema
+      changes (e.g. v2.1 ChromHMM / regulatory / conservation NaN
+      scaffolding, AG bin-count growth) ship without breaking existing
+      artifacts.
+
+    * **booster expects a column the parquet lacks** → ``ArtifactsNotFoundError``.
+      No defensible silent default exists for a truly missing input feature
+      — the artifact is incompatible with the parquet and the caller must
+      retrain or restore the original parquet.
+
+    Reproducibility note: the warning trail is persisted to the standard
+    logging sink so a stale-artifact prediction is always discoverable in
+    ``manifests/run_log.md`` post-hoc.  For final biological reports,
+    retrain (``scripts/train_full_pipeline.py``) so the model actually
+    learns from the new columns instead of ignoring them.
+    """
+    # Direction 0: artifact was trained without column-name metadata.
+    # The booster's feature_name() returns generic Column_0..Column_N
+    # placeholders.  We CANNOT silently positionally align — column order
+    # may have shifted between train and inference, which would silently
+    # corrupt predictions.  Force a retrain.
+    if _booster_has_generic_names(booster_features):
+        raise ArtifactsNotFoundError(
+            f"booster at {features_parquet.parent / 'artifacts' / 'lightgbm_final.txt'} "
+            "was trained without column-name metadata (feature names are "
+            f"'Column_0..Column_{len(booster_features) - 1}'). Positional "
+            "alignment is unsafe because parquet column order may have "
+            "changed.  Retrain with the v2.1 lightgbm_train (which now "
+            "propagates feature_name) via "
+            "`uv run python scripts/train_full_pipeline.py --features ... --labels ...`."
+        )
+
+    parquet_set = set(parquet_columns)
+    booster_set = set(booster_features)
+
+    # Direction 1: booster expects something the parquet doesn't have.  Hard fail.
+    missing = sorted(booster_set - parquet_set)
+    if missing:
+        sample = missing[:5]
+        raise ArtifactsNotFoundError(
+            f"booster expects {len(missing)} column(s) absent from "
+            f"{features_parquet}: e.g. {sample}{'…' if len(missing) > 5 else ''}. "
+            "The parquet is incompatible with this artifact — either restore the "
+            "parquet shape the model was trained on, or retrain via "
+            "scripts/train_full_pipeline.py against the current parquet."
+        )
+
+    # Direction 2: parquet has extras the booster doesn't know.  Warn + drop.
+    parquet_feature_set = parquet_set - _META_COLUMNS
+    extras = sorted(parquet_feature_set - booster_set)
+    if extras:
+        sample = extras[:5]
+        _LOG.warning(
+            "feature alignment: dropping %d parquet column(s) the booster was not "
+            "trained on (e.g. %s%s). Inference uses the booster's %d-column "
+            "subset. For biology-honest results on the new features, retrain via "
+            "scripts/train_full_pipeline.py.",
+            len(extras),
+            sample,
+            "…" if len(extras) > 5 else "",
+            len(booster_features),
+        )
+
+    return booster_features
+
+
+def _booster_predict_proba_positive(booster: Any, X: FloatArray) -> FloatArray:
     """LightGBM Booster.predict returns P(class=1) for binary by default.
 
     We make this explicit so the rest of the pipeline doesn't have to reason

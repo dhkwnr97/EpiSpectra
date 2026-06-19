@@ -38,12 +38,13 @@ class PerModalityStandardizer:
     """Per-modality z-score standardizer.
 
     Modality column naming convention: every AlphaGenome-derived column is
-    prefixed with `ag_<modality>__` (e.g. `ag_rna__bin_42`). We fit one
-    `(mean, std)` pair per `(modality, column)` and apply it identically at
-    train / cal / test time.
+    prefixed with `ag_` (v0.3.3 Tier S: e.g.
+    `ag__atac__<track>__center501__raw`). We fit one `(mean, std)` pair per
+    such `raw` column and apply it identically at train / cal / test time.
 
-    Non-AG columns (DFT features, fSuSiE outputs, graph features) are passed
-    through unchanged — those are scale-stable feature definitions and
+    `__quantile` Tier S columns are pass-through (already scale-invariant in
+    [-1, 1]), as are non-AG columns (DFT features, finemap__/gpw__/agw__
+    outputs, graph features) — those are scale-stable feature definitions and
     LightGBM is invariant to monotone transforms anyway.
 
     Attributes
@@ -70,7 +71,16 @@ class PerModalityStandardizer:
         return self.fit_fold_id is not None
 
     def _ag_columns(self, df: pl.DataFrame) -> list[str]:
-        return [c for c in df.columns if c.startswith(self.modality_col_prefix)]
+        # v0.3.3: standardize Tier S `raw` columns (modality-scale-dependent),
+        # but pass `quantile` columns through unchanged — they are already
+        # scale-invariant in [-1, 1] (GnomAD-background rank), so z-scoring them
+        # would destroy that calibrated meaning and is needless (and would also
+        # re-introduce a train-fold fit where none is required, P5).
+        return [
+            c
+            for c in df.columns
+            if c.startswith(self.modality_col_prefix) and not c.endswith("__quantile")
+        ]
 
     def fit(self, X_train: pl.DataFrame, fold_id: int) -> PerModalityStandardizer:
         """Compute per-column `(mean, std)` on the training fold.
@@ -109,7 +119,8 @@ class PerModalityStandardizer:
         self.fit_fold_id = int(fold_id)
         _LOG.info(
             "PerModalityStandardizer fit: %d AG columns, fold_id=%d",
-            len(self.means), self.fit_fold_id,
+            len(self.means),
+            self.fit_fold_id,
         )
         return self
 
@@ -132,7 +143,11 @@ class PerModalityStandardizer:
                 sd = self.stds[col]
                 exprs.append(((pl.col(col) - mu) / sd).alias(col))
             else:
-                if col.startswith(self.modality_col_prefix):
+                # `__quantile` Tier S columns are intentionally not fit (scale-
+                # invariant) — pass them through silently.  Any *other* ag_
+                # column missing from the fit is a genuine schema mismatch worth
+                # warning about.
+                if col.startswith(self.modality_col_prefix) and not col.endswith("__quantile"):
                     _LOG.warning(
                         "PerModalityStandardizer.transform: unseen column %r — passed through",
                         col,
@@ -159,9 +174,7 @@ class PerModalityStandardizer:
         obj = cls(modality_col_prefix=raw["modality_col_prefix"])
         obj.means = {k: float(v) for k, v in raw["means"].items()}
         obj.stds = {k: float(v) for k, v in raw["stds"].items()}
-        obj.fit_fold_id = (
-            int(raw["fit_fold_id"]) if raw["fit_fold_id"] is not None else None
-        )
+        obj.fit_fold_id = int(raw["fit_fold_id"]) if raw["fit_fold_id"] is not None else None
         return obj
 
     def __repr__(self) -> str:

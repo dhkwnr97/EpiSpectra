@@ -19,31 +19,37 @@ from epispectra.shell.schemas import (
 
 # ----- Fabrication attempts that MUST fail -----
 
+
 @pytest.mark.parametrize(
     "schema_cls, base, attempted_fake",
     [
         (
             PredictionSet,
             {
-                "variant_id": "chr1_1_A_G", "tissue": "cortex",
+                "variant_id": "chr1_1_A_G",
+                "tissue": "cortex",
                 "prediction_probability_pathogenic": 0.5,
-                "labels_in_set": [1], "set_contains_pathogenic": True,
+                "labels_in_set": [1],
+                "set_contains_pathogenic": True,
             },
-            {"p_value": 0.001},     # An LLM-fabricated p-value (P4 antipattern)
+            {"p_value": 0.001},  # An LLM-fabricated p-value (P4 antipattern)
         ),
         (
             PredictionSet,
             {
-                "variant_id": "chr1_1_A_G", "tissue": "cortex",
+                "variant_id": "chr1_1_A_G",
+                "tissue": "cortex",
                 "prediction_probability_pathogenic": 0.5,
-                "labels_in_set": [1], "set_contains_pathogenic": True,
+                "labels_in_set": [1],
+                "set_contains_pathogenic": True,
             },
-            {"significance": "high"},     # SHAP-as-significance P4 antipattern
+            {"significance": "high"},  # SHAP-as-significance P4 antipattern
         ),
         (
             ShapExplanation,
             {
-                "variant_id": "chr1_1_A_G", "tissue": "cortex",
+                "variant_id": "chr1_1_A_G",
+                "tissue": "cortex",
                 "per_group_abs_shap": {"alphagenome": 0.5},
             },
             {"shap_p_value": 0.001},  # explicit P4 antipattern
@@ -60,7 +66,9 @@ from epispectra.shell.schemas import (
     ],
 )
 def test_extra_fields_always_rejected(
-    schema_cls, base: dict[str, object], attempted_fake: dict[str, object],
+    schema_cls,
+    base: dict[str, object],
+    attempted_fake: dict[str, object],
 ) -> None:
     """Every shell schema must reject extra fields — this is the structural
     P4 enforcement (`docs/v2_04 §1 P4`) and the LLM-hallucination guard
@@ -72,18 +80,21 @@ def test_extra_fields_always_rejected(
 def test_strict_mode_rejects_string_for_numeric() -> None:
     """An LLM emitting JSON with a string-typed float must fail validation."""
     with pytest.raises(ValidationError):
-        PredictionSet(   # type: ignore[call-arg]
-            variant_id="x", tissue="t",
+        PredictionSet(  # type: ignore[call-arg]
+            variant_id="x",
+            tissue="t",
             prediction_probability_pathogenic="0.5",  # str
-            labels_in_set=[1], set_contains_pathogenic=True,
+            labels_in_set=[1],
+            set_contains_pathogenic=True,
         )
 
 
 def test_strict_mode_rejects_float_for_int() -> None:
     """`labels_in_set` is `list[int]`; floats must fail."""
     with pytest.raises(ValidationError):
-        PredictionSet(   # type: ignore[list-item]
-            variant_id="x", tissue="t",
+        PredictionSet(  # type: ignore[list-item]
+            variant_id="x",
+            tissue="t",
             prediction_probability_pathogenic=0.5,
             labels_in_set=[1.5],  # not int
             set_contains_pathogenic=True,
@@ -95,7 +106,8 @@ def test_p4_warning_present_in_shap_default_note() -> None:
     LLM cannot omit it (default is set) and cannot replace it with a
     different field (extra='forbid')."""
     exp = ShapExplanation(
-        variant_id="x", tissue="t",
+        variant_id="x",
+        tissue="t",
         per_group_abs_shap={"alphagenome": 0.1},
     )
     lowered = exp.note.lower()
@@ -106,9 +118,11 @@ def test_serialize_includes_only_declared_fields() -> None:
     """JSON serialization can only include declared fields — an agent can't
     leak a fabricated field through `model_dump_json()`."""
     exp = PredictionSet(
-        variant_id="x", tissue="t",
+        variant_id="x",
+        tissue="t",
         prediction_probability_pathogenic=0.5,
-        labels_in_set=[1], set_contains_pathogenic=True,
+        labels_in_set=[1],
+        set_contains_pathogenic=True,
     )
     payload = exp.model_dump()
     declared = set(PredictionSet.model_fields.keys())

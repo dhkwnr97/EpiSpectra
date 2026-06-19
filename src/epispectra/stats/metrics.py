@@ -25,9 +25,13 @@ defaults to 15 (`docs/v2_04 §4`).
 from __future__ import annotations
 
 import numpy as np
+import numpy.typing as npt
+
+FloatArray = npt.NDArray[np.float64]
+IntArray = npt.NDArray[np.int64]
 
 
-def auprc(y_true: np.ndarray, y_score: np.ndarray) -> float:
+def auprc(y_true: IntArray, y_score: FloatArray) -> float:
     """Average Precision (AUPRC).
 
     AP = Σ_n (R_n − R_{n−1}) · P_n, where the sum is over thresholds in
@@ -50,38 +54,34 @@ def auprc(y_true: np.ndarray, y_score: np.ndarray) -> float:
     float
         Average Precision in [0, 1].
     """
-    from sklearn.metrics import average_precision_score  # noqa: PLC0415
+    from sklearn.metrics import average_precision_score
 
     y_true = np.asarray(y_true, dtype=np.int64)
     y_score = np.asarray(y_score, dtype=np.float64)
     if y_true.shape != y_score.shape:
-        raise ValueError(
-            f"shape mismatch: y_true={y_true.shape}, y_score={y_score.shape}"
-        )
+        raise ValueError(f"shape mismatch: y_true={y_true.shape}, y_score={y_score.shape}")
     if len(np.unique(y_true)) < 2:
         # AP is undefined when all labels are one class
         return float("nan")
     return float(average_precision_score(y_true, y_score))
 
 
-def auroc(y_true: np.ndarray, y_score: np.ndarray) -> float:
+def auroc(y_true: IntArray, y_score: FloatArray) -> float:
     """Area Under the ROC Curve. Delegates to `sklearn.metrics.roc_auc_score`."""
-    from sklearn.metrics import roc_auc_score  # noqa: PLC0415
+    from sklearn.metrics import roc_auc_score
 
     y_true = np.asarray(y_true, dtype=np.int64)
     y_score = np.asarray(y_score, dtype=np.float64)
     if y_true.shape != y_score.shape:
-        raise ValueError(
-            f"shape mismatch: y_true={y_true.shape}, y_score={y_score.shape}"
-        )
+        raise ValueError(f"shape mismatch: y_true={y_true.shape}, y_score={y_score.shape}")
     if len(np.unique(y_true)) < 2:
         return float("nan")
     return float(roc_auc_score(y_true, y_score))
 
 
 def expected_calibration_error(
-    y_true: np.ndarray,
-    y_prob: np.ndarray,
+    y_true: IntArray,
+    y_prob: FloatArray,
     n_bins: int = 15,
 ) -> float:
     """Expected Calibration Error with equal-width confidence bins.
@@ -114,13 +114,13 @@ def expected_calibration_error(
       the fraction whose true label is 1 (NOT the fraction correctly classified;
       "correct" depends on a decision threshold, ECE is threshold-free).
     """
-    y_true = np.asarray(y_true, dtype=np.float64)
+    y_true_float = np.asarray(y_true, dtype=np.float64)
     y_prob = np.asarray(y_prob, dtype=np.float64)
-    if y_true.shape != y_prob.shape:
-        raise ValueError(f"shape mismatch: y_true={y_true.shape}, y_prob={y_prob.shape}")
+    if y_true_float.shape != y_prob.shape:
+        raise ValueError(f"shape mismatch: y_true={y_true_float.shape}, y_prob={y_prob.shape}")
     if n_bins < 1:
         raise ValueError(f"n_bins must be ≥ 1, got {n_bins}")
-    n = len(y_true)
+    n = len(y_true_float)
     if n == 0:
         return float("nan")
 
@@ -136,7 +136,7 @@ def expected_calibration_error(
         n_b = int(in_bin.sum())
         if n_b == 0:
             continue
-        acc_b = float(y_true[in_bin].mean())
+        acc_b = float(y_true_float[in_bin].mean())
         conf_b = float(y_prob[in_bin].mean())
         total += (n_b / n) * abs(acc_b - conf_b)
     return total

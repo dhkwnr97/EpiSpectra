@@ -24,15 +24,21 @@ parity test on a small synthetic dataset (`tests/test_stats_bootstrap.py`).
 from __future__ import annotations
 
 from collections.abc import Callable
+from typing import Any
 
 import numpy as np
+import numpy.typing as npt
 
 from epispectra.util.seeds import SEED
 
+FloatArray = npt.NDArray[np.float64]
+IntArray = npt.NDArray[np.int64]
+ObjectArray = npt.NDArray[Any]
+
 
 def paired_bootstrap_delta_perfold(
-    metric_a_per_fold: np.ndarray,
-    metric_b_per_fold: np.ndarray,
+    metric_a_per_fold: FloatArray,
+    metric_b_per_fold: FloatArray,
     n_boot: int = 1000,
     confidence_level: float = 0.95,
     seed: int = SEED,
@@ -98,10 +104,10 @@ def paired_bootstrap_delta_perfold(
 
 
 def stratified_paired_bootstrap(
-    y_true: np.ndarray,
-    y_score: np.ndarray,
-    strata: np.ndarray,
-    metric_fn: Callable[[np.ndarray, np.ndarray], float],
+    y_true: IntArray,
+    y_score: FloatArray,
+    strata: ObjectArray,
+    metric_fn: Callable[[IntArray, FloatArray], float],
     n_boot: int = 1000,
     confidence_level: float = 0.95,
     seed: int = SEED,
@@ -133,8 +139,7 @@ def stratified_paired_bootstrap(
     strata = np.asarray(strata)
     if not (len(y_true) == len(y_score) == len(strata)):
         raise ValueError(
-            f"length mismatch: y_true={len(y_true)}, y_score={len(y_score)}, "
-            f"strata={len(strata)}"
+            f"length mismatch: y_true={len(y_true)}, y_score={len(y_score)}, strata={len(strata)}"
         )
     if not (0.0 < confidence_level < 1.0):
         raise ValueError(f"confidence_level must be in (0, 1), got {confidence_level}")

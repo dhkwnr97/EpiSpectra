@@ -47,6 +47,7 @@ def _make_random_graph(n: int, seed: int) -> tuple[sp.csr_matrix, np.ndarray]:
 
 # ----- Chebyshev coefficients sanity -----
 
+
 @pytest.mark.math
 def test_chebyshev_coefficients_at_zero_is_identity() -> None:
     """exp(0·x) = 1 = T_0(x), so c_0=1 and c_{m≥1}=0."""
@@ -67,6 +68,7 @@ def test_chebyshev_coefficients_sign_pattern() -> None:
 
 
 # ----- Heat kernel: Chebyshev vs scipy.linalg.expm -----
+
 
 @pytest.mark.math
 @pytest.mark.parametrize("seed", [0, 1, 2, 3])
@@ -127,16 +129,19 @@ def test_heat_kernel_t_zero_is_identity() -> None:
 
 # ----- Laplacian cross-check vs scipy.sparse.csgraph.laplacian -----
 
+
 @pytest.mark.math
 def test_combinatorial_laplacian_matches_scipy_csgraph() -> None:
     """Our L = D − A must match `scipy.sparse.csgraph.laplacian` to machine precision."""
-    edges = pl.DataFrame({
-        "tissue": ["t"] * 4,
-        "node_a": ["a", "a", "b", "c"],
-        "node_b": ["b", "c", "c", "d"],
-        "weight": [1.0, 2.0, 3.0, 4.0],
-        "resolution_bp": [10_000] * 4,
-    })
+    edges = pl.DataFrame(
+        {
+            "tissue": ["t"] * 4,
+            "node_a": ["a", "a", "b", "c"],
+            "node_b": ["b", "c", "c", "d"],
+            "weight": [1.0, 2.0, 3.0, 4.0],
+            "resolution_bp": [10_000] * 4,
+        }
+    )
     graph = build_ep_graph(edges, tissue="t")
     L_ours = combinatorial_laplacian(graph).toarray()
     # scipy's csgraph.laplacian uses the same combinatorial form.
@@ -169,6 +174,7 @@ def test_rescaled_laplacian_spectrum_within_unit_interval() -> None:
 
 
 # ----- Dirichlet energy properties -----
+
 
 @pytest.mark.math
 def test_dirichlet_energy_nonneg() -> None:
@@ -236,16 +242,19 @@ def test_dirichlet_energy_edge_sum_formula() -> None:
 
 # ----- Graph construction -----
 
+
 def test_build_ep_graph_symmetrizes() -> None:
     """If the input edge list only contains upper-triangle entries, the output
     adjacency must be symmetric."""
-    edges = pl.DataFrame({
-        "tissue": ["t", "t"],
-        "node_a": ["a", "b"],
-        "node_b": ["b", "c"],
-        "weight": [2.5, 4.0],
-        "resolution_bp": [10_000, 10_000],
-    })
+    edges = pl.DataFrame(
+        {
+            "tissue": ["t", "t"],
+            "node_a": ["a", "b"],
+            "node_b": ["b", "c"],
+            "weight": [2.5, 4.0],
+            "resolution_bp": [10_000, 10_000],
+        }
+    )
     graph = build_ep_graph(edges, tissue="t")
     A = graph.adjacency.toarray()
     np.testing.assert_array_equal(A, A.T)
@@ -253,12 +262,14 @@ def test_build_ep_graph_symmetrizes() -> None:
 
 
 def test_build_ep_graph_raises_empty() -> None:
-    edges = pl.DataFrame({
-        "tissue": ["other"],
-        "node_a": ["a"],
-        "node_b": ["b"],
-        "weight": [1.0],
-        "resolution_bp": [10_000],
-    })
+    edges = pl.DataFrame(
+        {
+            "tissue": ["other"],
+            "node_a": ["a"],
+            "node_b": ["b"],
+            "weight": [1.0],
+            "resolution_bp": [10_000],
+        }
+    )
     with pytest.raises(ValueError, match="no edges for tissue"):
         build_ep_graph(edges, tissue="missing")

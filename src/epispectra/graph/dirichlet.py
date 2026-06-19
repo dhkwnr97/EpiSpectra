@@ -1,9 +1,9 @@
-"""Dirichlet energy on a graph.
+r"""Dirichlet energy on a graph.
 
 Authoritative formula (`docs/v2_02 §5.3`):
 
-    S(x) = xᵀ L x = (1/2) · Σ_{(i,j)∈E_ordered} A_ij · (x_i − x_j)²
-                  = Σ_{(i,j)∈E_undirected} A_ij · (x_i − x_j)²
+    S(x) = xᵀ L x = (1/2) · Σ_{(i,j)∈E_ordered} A_ij · (x_i - x_j)²
+                  = Σ_{(i,j)∈E_undirected} A_ij · (x_i - x_j)²
 
 Both equalities are mathematically equivalent; which gives the (1/2) prefactor
 depends on whether `E` enumerates ordered or unordered edges. We compute
@@ -20,12 +20,17 @@ Properties (exercised in `tests/test_dirichlet_relabel_invariance.py`):
 
 from __future__ import annotations
 
+from typing import cast
+
 import numpy as np
+import numpy.typing as npt
 import scipy.sparse as sp
 
+FloatArray = npt.NDArray[np.float64]
 
-def dirichlet_energy(x: np.ndarray, L: sp.csr_matrix) -> float:
-    """Return `S(x) = xᵀ L x`.
+
+def dirichlet_energy(x: FloatArray, L: sp.csr_matrix) -> float:
+    r"""Return `S(x) = xᵀ L x`.
 
     Parameters
     ----------
@@ -45,19 +50,21 @@ def dirichlet_energy(x: np.ndarray, L: sp.csr_matrix) -> float:
     For huge graphs, computing `Lx` then `xᵀ(Lx)` is `O(|E|)`, far cheaper
     than forming the dense `xᵀLx` product. We use this two-step form.
     """
-    if L.shape[0] != L.shape[1]:
+    n_rows, n_cols = cast(tuple[int, int], L.shape)
+    if n_rows != n_cols:
         raise ValueError(f"L must be square, got {L.shape}")
-    if len(x) != L.shape[0]:
-        raise ValueError(
-            f"len(x)={len(x)} does not match L shape {L.shape}"
-        )
+    if len(x) != n_rows:
+        raise ValueError(f"len(x)={len(x)} does not match L shape {L.shape}")
 
     x64 = np.asarray(x, dtype=np.float64)
-    L_coo = L.tocoo()
-    upper_offdiag = (L_coo.row < L_coo.col) & (L_coo.data != 0.0)
-    weights = -np.asarray(L_coo.data[upper_offdiag], dtype=np.float64)
-    diffs = x64[L_coo.row[upper_offdiag]] - x64[L_coo.col[upper_offdiag]]
-    s = float(np.sum(weights * diffs * diffs))
+    # S(x) = xᵀ L x  via one SpMV (L @ x) then a dot product — O(nnz(L)),
+    # and crucially NO `L.tocoo()`.  The previous edge-sum form rebuilt three
+    # ~58M-element COO arrays (~1.4 GB) on EVERY call; under the 28,920-variant
+    # loop that allocation churn was the dominant graph cost.  This is the
+    # two-step form already promised in the docstring, mathematically identical
+    # to xᵀLx up to float64 associativity.
+    Lx = L @ x64
+    s = float(x64 @ Lx)
     if s < 0.0 and abs(s) < 1e-10:
         # Float64 noise on a numerically-zero quadratic form.
         return 0.0

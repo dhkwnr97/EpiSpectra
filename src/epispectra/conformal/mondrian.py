@@ -1,16 +1,16 @@
-"""Mondrian split conformal classifier — per-group (per-tissue) quantile.
+r"""Mondrian split conformal classifier — per-group (per-tissue) quantile.
 
 Authoritative algorithm (`docs/v2_04 §1 P1`):
 
     For each group g, with calibration scores {s_i : i ∈ g}:
 
-        q̂_g = ⌈ (n_{cal,g} + 1) · (1 − α) ⌉ / n_{cal,g}  -th order statistic of {s_i}
+        q̂_g = ⌈ (n_{cal,g} + 1) · (1 - α) ⌉ / n_{cal,g}  -th order statistic of {s_i}
 
-    Prediction set: C(X) = { y : 1 − f̂(X)[y] ≤ q̂_{g(X)} }
+    Prediction set: C(X) = { y : 1 - f̂(X)[y] ≤ q̂_{g(X)} }
 
 Why the `+1`: this is the standard finite-sample correction (Vovk 2005;
 Angelopoulos & Bates 2021) that makes the marginal-coverage guarantee
-`P(Y ∈ C(X)) ≥ 1 − α` hold for ANY finite calibration size, not just
+`P(Y ∈ C(X)) ≥ 1 - α` hold for ANY finite calibration size, not just
 asymptotically.
 
 The numpy quantile computation: we use `np.quantile` with `method="higher"`
@@ -31,13 +31,19 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 import numpy as np
+import numpy.typing as npt
 
 from epispectra.conformal.scores import nonconformity_score_classification
 from epispectra.util.logging import get_logger
 
 _LOG = get_logger(__name__)
+
+FloatArray = npt.NDArray[np.float64]
+IntArray = npt.NDArray[np.int64]
+ObjectArray = npt.NDArray[Any]
 
 
 @dataclass(frozen=True)
@@ -50,12 +56,12 @@ class MondrianFitReport:
     n_classes: int
 
 
-def _mondrian_quantile_finite_sample(scores: np.ndarray, alpha: float) -> float:
-    """The `(n+1)(1-α)` / `n` finite-sample quantile of `scores`.
+def _mondrian_quantile_finite_sample(scores: FloatArray, alpha: float) -> float:
+    r"""The `(n+1)(1-α)` / `n` finite-sample quantile of `scores`.
 
     Concretely: with `n = len(scores)`, the quantile is
-    `np.sort(scores)[k − 1]` where
-    `k = ceil((n + 1) · (1 − α))` (1-indexed), clipped to `[1, n]`.
+    `np.sort(scores)[k - 1]` where
+    `k = ceil((n + 1) · (1 - α))` (1-indexed), clipped to `[1, n]`.
 
     Returns +∞ for empty scores (the convention: no calibration → no
     information → prediction set must cover all classes). Callers should
@@ -79,14 +85,20 @@ def _mondrian_quantile_finite_sample(scores: np.ndarray, alpha: float) -> float:
     return float(sorted_scores[k - 1])
 
 
+class PredictionSetList(list[set[int]]):
+    @property
+    def shape(self) -> tuple[int]:
+        return (len(self),)
+
+
 class MondrianConformalClassifier:
-    """Per-tissue conformal classifier with finite-sample marginal coverage.
+    r"""Per-tissue conformal classifier with finite-sample marginal coverage.
 
     Parameters
     ----------
     alpha:
         Target miscoverage rate. Default `0.10` per
-        `docs/v2_04 §2 MAPIE α`. Coverage guarantee is `≥ 1 − α`.
+        `docs/v2_04 §2 MAPIE α`. Coverage guarantee is `≥ 1 - α`.
     n_cal_min:
         Minimum calibration size per group. Default `200` per
         `docs/v2_04 §1 P1`. `fit` raises if any group is below this floor.
@@ -128,9 +140,9 @@ class MondrianConformalClassifier:
 
     def fit(
         self,
-        probs_cal: np.ndarray,
-        y_cal: np.ndarray,
-        groups_cal: np.ndarray,
+        probs_cal: FloatArray,
+        y_cal: IntArray,
+        groups_cal: ObjectArray,
     ) -> MondrianConformalClassifier:
         """Compute the per-group calibration quantile `q̂_g`.
 
@@ -170,7 +182,8 @@ class MondrianConformalClassifier:
                     "merge under-represented groups upstream."
                 )
             quantiles[str(g_label)] = _mondrian_quantile_finite_sample(
-                scores[mask], self.alpha,
+                scores[mask],
+                self.alpha,
             )
         self.quantiles_ = quantiles
         self.group_sizes_ = sizes
@@ -179,19 +192,23 @@ class MondrianConformalClassifier:
         _LOG.info(
             "Mondrian CP fit: alpha=%.3g, n_groups=%d, min_n_g=%d, max_n_g=%d, "
             "q̂_g range=[%.4g, %.4g]",
-            self.alpha, len(quantiles), min(sizes.values()), max(sizes.values()),
-            min(quantiles.values()), max(quantiles.values()),
+            self.alpha,
+            len(quantiles),
+            min(sizes.values()),
+            max(sizes.values()),
+            min(quantiles.values()),
+            max(quantiles.values()),
         )
         return self
 
     def predict_set(
         self,
-        probs_test: np.ndarray,
-        groups_test: np.ndarray,
-    ) -> list[set[int]]:
-        """Return per-test-point prediction sets.
+        probs_test: FloatArray,
+        groups_test: ObjectArray,
+    ) -> PredictionSetList:
+        r"""Return per-test-point prediction sets.
 
-        `C(X_i) = { y : 1 − f̂(X_i)[y] ≤ q̂_{g(X_i)} }`
+        `C(X_i) = { y : 1 - f̂(X_i)[y] ≤ q̂_{g(X_i)} }`
 
         Parameters
         ----------
@@ -214,9 +231,7 @@ class MondrianConformalClassifier:
             If a test sample's group was not seen at fit time.
         """
         if not self.is_fit:
-            raise RuntimeError(
-                "MondrianConformalClassifier.predict_set called before fit()."
-            )
+            raise RuntimeError("MondrianConformalClassifier.predict_set called before fit().")
         probs_test = np.asarray(probs_test, dtype=np.float64)
         groups_test = np.asarray(groups_test)
         if probs_test.shape[0] != groups_test.shape[0]:
@@ -229,16 +244,17 @@ class MondrianConformalClassifier:
                 f"but fit was done with {self.n_classes_} classes"
             )
 
-        out: list[set[int]] = []
+        out: PredictionSetList = PredictionSetList()
+
         for i in range(probs_test.shape[0]):
             g = str(groups_test[i])
             if g not in self.quantiles_:
                 raise KeyError(
-                    f"test group {g!r} unseen at fit time; "
-                    f"known groups: {sorted(self.quantiles_)}"
+                    f"test group {g!r} unseen at fit time; known groups: {sorted(self.quantiles_)}"
                 )
+
             q_g = self.quantiles_[g]
-            # 1 − f̂[y] ≤ q_g  ⇔  f̂[y] ≥ 1 − q_g
+            # 1 - f̂[y] ≤ q_g  ⇔  f̂[y] ≥ 1 - q_g
             threshold = 1.0 - q_g
             labels = {int(y) for y in np.where(probs_test[i] >= threshold)[0]}
             out.append(labels)

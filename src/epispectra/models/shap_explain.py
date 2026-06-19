@@ -7,12 +7,14 @@ Critical P4 guard (`docs/v2_04 §1 P4`):
     Mondrian prediction set, not per-feature p-values.
 
 This module aggregates `|SHAP|` per feature GROUP (alphagenome / dft / graph /
-fsusie) using the column-prefix convention from `features/assemble.py`:
+finemap / GPW / AGW) using the column-prefix convention from `features/assemble.py`:
 
     ag_*       → "alphagenome"
     dft_*      → "fourier"
     graph__*   → "graph"
-    fsusie__*  → "wavelet"
+    finemap__* → "fine-mapping"
+    gpw__*     → "wavelet/GPW"
+    agw__*     → "wavelet/AGW"
 
 Aggregation is the mean absolute SHAP within each group across samples;
 this is the natural "lens contribution" diagnostic and feeds the M4 ablation
@@ -28,10 +30,13 @@ from __future__ import annotations
 from typing import Any
 
 import numpy as np
+import numpy.typing as npt
 
 from epispectra.util.logging import get_logger
 
 _LOG = get_logger(__name__)
+
+FloatArray = npt.NDArray[np.float64]
 
 
 # Mapping prefix → friendly group name. Sorted by specificity so `graph__`
@@ -40,7 +45,9 @@ _PREFIX_TO_GROUP: tuple[tuple[str, str], ...] = (
     ("ag_", "alphagenome"),
     ("dft_", "fourier"),
     ("graph__", "graph"),
-    ("fsusie__", "wavelet"),
+    ("finemap__", "fine-mapping"),
+    ("gpw__", "wavelet/GPW"),
+    ("agw__", "wavelet/AGW"),
 )
 
 
@@ -53,8 +60,8 @@ def _group_for_column(col: str) -> str:
 
 def compute_shap_values(
     booster: Any,
-    X: np.ndarray,
-) -> np.ndarray:
+    X: FloatArray,
+) -> FloatArray:
     """Compute SHAP values for a LightGBM booster via TreeExplainer.
 
     Parameters
@@ -78,7 +85,7 @@ def compute_shap_values(
     `shap.TreeExplainer` returns an `Explanation` object in shap >= 0.43; we
     extract `.values` for shape-stable downstream code.
     """
-    import shap  # noqa: PLC0415
+    import shap
 
     explainer = shap.TreeExplainer(booster)
     output = explainer(X)
@@ -87,7 +94,7 @@ def compute_shap_values(
 
 
 def shap_per_feature_group(
-    shap_values: np.ndarray,
+    shap_values: FloatArray,
     feature_names: tuple[str, ...],
 ) -> dict[str, float]:
     """Mean `|SHAP|` aggregated per feature-group prefix.
@@ -121,13 +128,9 @@ def shap_per_feature_group(
         # Multiclass: collapse to positive class (column 1) for binary-equivalent.
         vals = vals[..., 1]
     if vals.ndim != 2:
-        raise ValueError(
-            f"shap_values must be 2-D (or 3-D for multiclass), got shape {vals.shape}"
-        )
+        raise ValueError(f"shap_values must be 2-D (or 3-D for multiclass), got shape {vals.shape}")
     if vals.shape[1] != len(feature_names):
-        raise ValueError(
-            f"feature_names length {len(feature_names)} != n_features {vals.shape[1]}"
-        )
+        raise ValueError(f"feature_names length {len(feature_names)} != n_features {vals.shape[1]}")
 
     abs_shap_per_col = np.mean(np.abs(vals), axis=0)  # shape (n_features,)
 
@@ -139,7 +142,7 @@ def shap_per_feature_group(
 
 
 def shap_per_feature(
-    shap_values: np.ndarray,
+    shap_values: FloatArray,
     feature_names: tuple[str, ...],
     top_k: int | None = None,
 ) -> list[tuple[str, float]]:
@@ -154,9 +157,7 @@ def shap_per_feature(
     if vals.ndim == 3:
         vals = vals[..., 1]
     if vals.shape[1] != len(feature_names):
-        raise ValueError(
-            f"feature_names length {len(feature_names)} != n_features {vals.shape[1]}"
-        )
+        raise ValueError(f"feature_names length {len(feature_names)} != n_features {vals.shape[1]}")
 
     abs_shap = np.mean(np.abs(vals), axis=0)
     pairs = sorted(

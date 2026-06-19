@@ -63,9 +63,12 @@ def _build_facade() -> EpiSpectra:
     return EpiSpectra(
         data_root=Path(os.environ.get("EPISPECTRA_DATA_ROOT", str(DATA_ROOT))),
         artifacts_dir=Path(os.environ.get("EPISPECTRA_ARTIFACTS_DIR", str(ARTIFACTS_ROOT))),
-        features_parquet=Path(os.environ.get(
-            "EPISPECTRA_FEATURES_PARQUET", str(DEFAULT_FEATURES_PARQUET),
-        )),
+        features_parquet=Path(
+            os.environ.get(
+                "EPISPECTRA_FEATURES_PARQUET",
+                str(DEFAULT_FEATURES_PARQUET),
+            )
+        ),
         model_version=os.environ.get("EPISPECTRA_MODEL_VERSION", "alphagenome-1.0.2"),
     )
 
@@ -97,11 +100,12 @@ def find_credible_set(
     locus: Annotated[str, Field(description="Locus identifier, e.g. 'chr1:12000000-13000000'.")],
     tissue: Annotated[str, Field(description="Tissue label.")],
 ) -> CredibleSetResult:
-    """Return the fSuSiE credible set for a locus.
+    """Return the L1a SuSiE-RSS credible set for a locus (v0.3.1).
 
     Currently raises NotImplementedError pending the M5-extension wiring of
-    the R bridge with pre-extracted (z, R) per locus. See
-    `docs/known_caveats.md §M2.1` for the wavelet-projection caveat.
+    the R bridge (`epispectra.finemap.bridge.SusieRssBridge`) with pre-
+    extracted (z, R) per locus. See `docs/known_caveats.md §M2.1` for the
+    LD-mismatch caveat.
     """
     return _FACADE.find_credible_set(locus, tissue=tissue)
 
@@ -122,25 +126,34 @@ def spectral_features(
     recompute on the fly. If the (variant, tissue, modality) tuple is absent,
     returns a SpectralFeatures with all-None features and a `k_star=0` sentinel.
     """
-    art = _FACADE._load_artifacts()
+    art = _FACADE.artifacts
     row = art.features_df.filter(
         (pl.col("variant_id") == variant_id) & (pl.col("tissue") == tissue)
     ).head(1)
     if row.height == 0:
         return SpectralFeatures(
-            variant_id=variant_id, tissue=tissue, modality=modality,
-            window_bp=window_bp, bin_size_bp=1000, k_star=0, f_bar=None,
+            variant_id=variant_id,
+            tissue=tissue,
+            modality=modality,
+            window_bp=window_bp,
+            bin_size_bp=1000,
+            k_star=0,
+            f_bar=None,
         )
 
     prefix = f"dft_{modality}__"
+
     def _get(col_suffix: str) -> object:
         col = f"{prefix}{col_suffix}"
         return row[col][0] if col in row.columns else None
 
     return SpectralFeatures(
-        variant_id=variant_id, tissue=tissue, modality=modality,
-        window_bp=window_bp, bin_size_bp=1000,
-        k_star=int(_get("k_star") or 0),
+        variant_id=variant_id,
+        tissue=tissue,
+        modality=modality,
+        window_bp=window_bp,
+        bin_size_bp=1000,
+        k_star=_optional_int(_get("k_star")) or 0,
         f_bar=_optional_float(_get("f_bar")),
         F_1=_optional_float(_get("F_1")),
         F_2=_optional_float(_get("F_2")),
@@ -165,27 +178,31 @@ def smooth_contact_graph(
     Like `spectral_features`, this reads from the parquet rather than
     recomputing — the heat kernel was applied during feature assembly.
     """
-    art = _FACADE._load_artifacts()
+    art = _FACADE.artifacts
     row = art.features_df.filter(
         (pl.col("variant_id") == variant_id) & (pl.col("tissue") == tissue)
     ).head(1)
     if row.height == 0:
         return GraphFeatures(
-            variant_id=variant_id, tissue=tissue,
+            variant_id=variant_id,
+            tissue=tissue,
             dirichlet_energy=float("nan"),
             smoothed_2hop=float("nan"),
             smoothed_3hop=float("nan"),
             local_clustering_coef=0.0,
-            chebyshev_order_M=M, diffusion_time_t=t,
+            chebyshev_order_M=M,
+            diffusion_time_t=t,
         )
 
     return GraphFeatures(
-        variant_id=variant_id, tissue=tissue,
+        variant_id=variant_id,
+        tissue=tissue,
         dirichlet_energy=float(row["graph__dirichlet_energy"][0]),
         smoothed_2hop=float(row["graph__smoothed_2hop"][0]),
         smoothed_3hop=float(row["graph__smoothed_3hop"][0]),
         local_clustering_coef=float(row["graph__local_clustering_coef"][0]),
-        chebyshev_order_M=M, diffusion_time_t=t,
+        chebyshev_order_M=M,
+        diffusion_time_t=t,
     )
 
 
@@ -200,7 +217,7 @@ def calibrate_predictions(
     Does NOT re-fit the calibrator; for that, run
     `scripts/train_full_pipeline.py`.
     """
-    art = _FACADE._load_artifacts()
+    art = _FACADE.artifacts
     mondrian = art.mondrian
     return CalibrationReport(
         alpha_mapie=float(mondrian.alpha),
@@ -224,13 +241,13 @@ def explain_features(
     aggregation. Per P4: the result is a CONTRIBUTION diagnostic, not a
     significance test. The `note` field is mandatory and surfaced verbatim.
     """
-    from epispectra.models.shap_explain import (  # noqa: PLC0415
+    from epispectra.models.shap_explain import (
         compute_shap_values,
         shap_per_feature,
         shap_per_feature_group,
     )
 
-    art = _FACADE._load_artifacts()
+    art = _FACADE.artifacts
     row = art.features_df.filter(
         (pl.col("variant_id") == variant_id) & (pl.col("tissue") == tissue)
     ).head(1)
@@ -259,6 +276,7 @@ def cache_status() -> CacheStatus:
 
 # ----- internal helpers -----
 
+
 def _optional_float(value: object) -> float | None:
     if value is None:
         return None
@@ -280,6 +298,7 @@ def _optional_int(value: object) -> int | None:
 
 
 # ----- entry points -----
+
 
 def main_stdio() -> None:
     """Run the MCP server over stdio (Claude Desktop, local stdio clients)."""

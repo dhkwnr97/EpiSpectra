@@ -24,9 +24,14 @@ from epispectra.ablation.runner import AblationResult, FoldOutcome
 def _fake_result(config_id: str, auprcs: list[float]) -> AblationResult:
     outcomes = tuple(
         FoldOutcome(
-            fold=i, auprc=v, auroc=0.5, ece_before_cp=0.0,
+            fold=i,
+            auprc=v,
+            auroc=0.5,
+            ece_before_cp=0.0,
             per_tissue_coverage_pass_fraction=1.0,
-            n_train=100, n_val=20, elapsed_s=0.1,
+            n_train=100,
+            n_val=20,
+            elapsed_s=0.1,
         )
         for i, v in enumerate(auprcs)
     )
@@ -34,6 +39,7 @@ def _fake_result(config_id: str, auprcs: list[float]) -> AblationResult:
 
 
 # ----- Bonferroni -----
+
 
 @pytest.mark.math
 def test_bonferroni_matches_statsmodels() -> None:
@@ -79,6 +85,7 @@ def test_bonferroni_rejects_bad_shape() -> None:
 
 # ----- Paired ΔAUPRC -----
 
+
 @pytest.mark.math
 def test_paired_delta_auprc_sign_convention() -> None:
     """delta = mean(A0 − A_k); positive → A0 beats A_k."""
@@ -110,20 +117,27 @@ def test_paired_delta_auprc_one_sided_p_value_smoothed() -> None:
 
 # ----- build_contrast_table -----
 
+
 @pytest.mark.math
 def test_build_contrast_table_columns() -> None:
     results = {
         "A0": _fake_result("A0", [0.85, 0.87, 0.86, 0.88, 0.84]),
-        "A1": _fake_result("A1", [0.85, 0.87, 0.86, 0.88, 0.84]),  # A1 has same point AUPRC; UQ contribution is via coverage
+        "A1": _fake_result(
+            "A1", [0.85, 0.87, 0.86, 0.88, 0.84]
+        ),  # A1 has same point AUPRC; UQ contribution is via coverage
         "A2": _fake_result("A2", [0.70, 0.72, 0.69, 0.73, 0.71]),  # uniformly worse
         "A3": _fake_result("A3", [0.78, 0.79, 0.78, 0.80, 0.77]),  # smaller hit
         "A4": _fake_result("A4", [0.84, 0.86, 0.85, 0.87, 0.83]),  # tiny hit
     }
     df = build_contrast_table(results, n_boot=300, seed=42)
     assert set(df.columns) == {
-        "contrast", "config_id", "delta_mean",
-        "ci_low_95", "ci_high_95",
-        "p_value_one_sided", "p_value_bonferroni",
+        "contrast",
+        "config_id",
+        "delta_mean",
+        "ci_low_95",
+        "ci_high_95",
+        "p_value_one_sided",
+        "p_value_bonferroni",
         "n_folds",
     }
     # Every contrast present
@@ -146,7 +160,8 @@ def test_build_contrast_table_skips_errored_configs() -> None:
     # Bonferroni n_contrasts = 1 (only A2 survived)
     # So A2's corrected p == its raw p
     assert a2_row["p_value_bonferroni"] == pytest.approx(
-        a2_row["p_value_one_sided"], rel=1e-9,
+        a2_row["p_value_one_sided"],
+        rel=1e-9,
     )
 
 
@@ -157,47 +172,54 @@ def test_build_contrast_table_requires_a0() -> None:
 
 # ----- acceptance_decision -----
 
+
 @pytest.mark.math
 def test_acceptance_decision_pass_when_significant_and_large_effect() -> None:
-    df = pl.DataFrame({
-        "contrast": ["A0 vs A2"],
-        "config_id": ["A2"],
-        "delta_mean": [0.05],
-        "ci_low_95": [0.04],
-        "ci_high_95": [0.06],
-        "p_value_one_sided": [0.001],
-        "p_value_bonferroni": [0.005],
-        "n_folds": [5],
-    })
+    df = pl.DataFrame(
+        {
+            "contrast": ["A0 vs A2"],
+            "config_id": ["A2"],
+            "delta_mean": [0.05],
+            "ci_low_95": [0.04],
+            "ci_high_95": [0.06],
+            "p_value_one_sided": [0.001],
+            "p_value_bonferroni": [0.005],
+            "n_folds": [5],
+        }
+    )
     d = acceptance_decision(df)
     assert d["A2"] == "PASS (lens contributes)"
 
 
 def test_acceptance_decision_reframe_when_small_but_significant() -> None:
-    df = pl.DataFrame({
-        "contrast": ["A0 vs A2"],
-        "config_id": ["A2"],
-        "delta_mean": [0.005],   # < 1 pp
-        "ci_low_95": [0.001],
-        "ci_high_95": [0.008],
-        "p_value_one_sided": [0.001],
-        "p_value_bonferroni": [0.005],
-        "n_folds": [5],
-    })
+    df = pl.DataFrame(
+        {
+            "contrast": ["A0 vs A2"],
+            "config_id": ["A2"],
+            "delta_mean": [0.005],  # < 1 pp
+            "ci_low_95": [0.001],
+            "ci_high_95": [0.008],
+            "p_value_one_sided": [0.001],
+            "p_value_bonferroni": [0.005],
+            "n_folds": [5],
+        }
+    )
     d = acceptance_decision(df)
     assert "REFRAME" in d["A2"]
 
 
 def test_acceptance_decision_fail_when_not_significant() -> None:
-    df = pl.DataFrame({
-        "contrast": ["A0 vs A2"],
-        "config_id": ["A2"],
-        "delta_mean": [0.05],
-        "ci_low_95": [-0.01],
-        "ci_high_95": [0.10],
-        "p_value_one_sided": [0.30],
-        "p_value_bonferroni": [1.0],
-        "n_folds": [5],
-    })
+    df = pl.DataFrame(
+        {
+            "contrast": ["A0 vs A2"],
+            "config_id": ["A2"],
+            "delta_mean": [0.05],
+            "ci_low_95": [-0.01],
+            "ci_high_95": [0.10],
+            "p_value_one_sided": [0.30],
+            "p_value_bonferroni": [1.0],
+            "n_folds": [5],
+        }
+    )
     d = acceptance_decision(df)
     assert "FAIL TO REJECT" in d["A2"]

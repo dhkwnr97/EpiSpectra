@@ -24,31 +24,34 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 import numpy as np
+import numpy.typing as npt
 import polars as pl
 
 from epispectra.ablation.matrix import CONTRAST_IDS
 from epispectra.ablation.runner import AblationResult
 from epispectra.stats.bootstrap import paired_bootstrap_delta_perfold
 
+FloatArray = npt.NDArray[np.float64]
+
 
 @dataclass(frozen=True)
 class ContrastRow:
     """One row of the contrast table."""
 
-    contrast: str                   # e.g. "A0 vs A2"
-    config_id: str                  # e.g. "A2"
-    delta_mean: float               # mean(A0_fold − A_k_fold)
+    contrast: str  # e.g. "A0 vs A2"
+    config_id: str  # e.g. "A2"
+    delta_mean: float  # mean(A0_fold − A_k_fold)
     ci_low_95: float
     ci_high_95: float
-    p_value_one_sided: float        # bootstrap H_1: delta > 0
-    p_value_bonferroni: float       # Bonferroni-corrected p-value
+    p_value_one_sided: float  # bootstrap H_1: delta > 0
+    p_value_bonferroni: float  # Bonferroni-corrected p-value
     n_folds: int
 
 
 def bonferroni_correct(
-    p_values: np.ndarray,
+    p_values: FloatArray,
     n_contrasts: int | None = None,
-) -> np.ndarray:
+) -> FloatArray:
     """Bonferroni multiple-testing correction.
 
     Formula (per `docs/v2_06 §2.2`, restated):
@@ -79,9 +82,7 @@ def bonferroni_correct(
     if p.ndim != 1:
         raise ValueError(f"p_values must be 1-D, got shape {p.shape}")
     if np.any((p < 0.0) | (p > 1.0)):
-        raise ValueError(
-            f"p_values must lie in [0, 1]; min={p.min()}, max={p.max()}"
-        )
+        raise ValueError(f"p_values must lie in [0, 1]; min={p.min()}, max={p.max()}")
     n = int(n_contrasts) if n_contrasts is not None else int(p.size)
     if n < 1:
         raise ValueError(f"n_contrasts must be ≥ 1, got {n}")
@@ -89,7 +90,7 @@ def bonferroni_correct(
 
 
 def _one_sided_bootstrap_p_value(
-    delta_per_fold: np.ndarray,
+    delta_per_fold: FloatArray,
     n_boot: int = 2000,
     seed: int = 42,
 ) -> float:
@@ -116,7 +117,7 @@ def _one_sided_bootstrap_p_value(
         idx = rng.integers(0, K, size=K)
         if float(d[idx].mean()) <= 0.0:
             le_zero += 1
-    p = (le_zero + 1) / (n_boot + 1)   # add-one smoothing (avoids p = 0)
+    p = (le_zero + 1) / (n_boot + 1)  # add-one smoothing (avoids p = 0)
     return float(p)
 
 
@@ -136,14 +137,16 @@ def paired_delta_auprc(
     a = a0.fold_auprc
     b = ak.fold_auprc
     if a.shape != b.shape:
-        raise ValueError(
-            f"fold count mismatch: A0={a.shape}, {ak.config_id}={b.shape}"
-        )
+        raise ValueError(f"fold count mismatch: A0={a.shape}, {ak.config_id}={b.shape}")
     if a.size < 2:
         raise ValueError("need at least 2 folds for paired bootstrap")
 
     delta, ci_lo, ci_hi = paired_bootstrap_delta_perfold(
-        a, b, n_boot=n_boot, confidence_level=confidence_level, seed=seed,
+        a,
+        b,
+        n_boot=n_boot,
+        confidence_level=confidence_level,
+        seed=seed,
     )
     p = _one_sided_bootstrap_p_value(a - b, n_boot=n_boot, seed=seed + 1)
     return delta, ci_lo, ci_hi, p
@@ -185,9 +188,7 @@ def build_contrast_table(
         raise KeyError("results must contain A0 (the reference configuration)")
     a0 = results["A0"]
     if a0.error is not None or a0.n_folds < 2:
-        raise ValueError(
-            f"A0 unusable: error={a0.error}, n_folds={a0.n_folds}"
-        )
+        raise ValueError(f"A0 unusable: error={a0.error}, n_folds={a0.n_folds}")
 
     raw_rows: list[ContrastRow] = []
     raw_pvalues: list[float] = []
@@ -198,30 +199,37 @@ def build_contrast_table(
             continue
         ak = results[k_id]
         if ak.error is not None or ak.n_folds != a0.n_folds:
-            raw_rows.append(ContrastRow(
-                contrast=f"A0 vs {k_id}",
-                config_id=k_id,
-                delta_mean=float("nan"),
-                ci_low_95=float("nan"),
-                ci_high_95=float("nan"),
-                p_value_one_sided=float("nan"),
-                p_value_bonferroni=float("nan"),
-                n_folds=ak.n_folds,
-            ))
+            raw_rows.append(
+                ContrastRow(
+                    contrast=f"A0 vs {k_id}",
+                    config_id=k_id,
+                    delta_mean=float("nan"),
+                    ci_low_95=float("nan"),
+                    ci_high_95=float("nan"),
+                    p_value_one_sided=float("nan"),
+                    p_value_bonferroni=float("nan"),
+                    n_folds=ak.n_folds,
+                )
+            )
             continue
         delta, lo, hi, p = paired_delta_auprc(
-            a0, ak, n_boot=n_boot, seed=seed,
+            a0,
+            ak,
+            n_boot=n_boot,
+            seed=seed,
         )
-        raw_rows.append(ContrastRow(
-            contrast=f"A0 vs {k_id}",
-            config_id=k_id,
-            delta_mean=delta,
-            ci_low_95=lo,
-            ci_high_95=hi,
-            p_value_one_sided=p,
-            p_value_bonferroni=float("nan"),  # filled below
-            n_folds=ak.n_folds,
-        ))
+        raw_rows.append(
+            ContrastRow(
+                contrast=f"A0 vs {k_id}",
+                config_id=k_id,
+                delta_mean=delta,
+                ci_low_95=lo,
+                ci_high_95=hi,
+                p_value_one_sided=p,
+                p_value_bonferroni=float("nan"),  # filled below
+                n_folds=ak.n_folds,
+            )
+        )
         raw_pvalues.append(p)
         raw_indices.append(len(raw_rows) - 1)
 
@@ -241,19 +249,21 @@ def build_contrast_table(
                 n_folds=r.n_folds,
             )
 
-    return pl.DataFrame([
-        {
-            "contrast": r.contrast,
-            "config_id": r.config_id,
-            "delta_mean": r.delta_mean,
-            "ci_low_95": r.ci_low_95,
-            "ci_high_95": r.ci_high_95,
-            "p_value_one_sided": r.p_value_one_sided,
-            "p_value_bonferroni": r.p_value_bonferroni,
-            "n_folds": r.n_folds,
-        }
-        for r in raw_rows
-    ])
+    return pl.DataFrame(
+        [
+            {
+                "contrast": r.contrast,
+                "config_id": r.config_id,
+                "delta_mean": r.delta_mean,
+                "ci_low_95": r.ci_low_95,
+                "ci_high_95": r.ci_high_95,
+                "p_value_one_sided": r.p_value_one_sided,
+                "p_value_bonferroni": r.p_value_bonferroni,
+                "n_folds": r.n_folds,
+            }
+            for r in raw_rows
+        ]
+    )
 
 
 def acceptance_decision(

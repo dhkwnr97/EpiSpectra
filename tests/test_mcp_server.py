@@ -43,7 +43,7 @@ def test_mcp_server_has_all_seven_tools() -> None:
         else:
             tools = {getattr(t, "name", "") for t in registry}
     elif hasattr(mcp, "_tools"):
-        tools = set(mcp._tools.keys())   # type: ignore[attr-defined]
+        tools = set(mcp._tools.keys())  # type: ignore[attr-defined]
 
     if not tools:
         pytest.skip(
@@ -51,9 +51,7 @@ def test_mcp_server_has_all_seven_tools() -> None:
             "Manual smoke: `uv run epispectra serve-mcp --help` should list tools."
         )
 
-    assert expected.issubset(tools), (
-        f"missing tools: {expected - tools}; got {tools}"
-    )
+    assert expected.issubset(tools), f"missing tools: {expected - tools}; got {tools}"
 
 
 def test_mcp_server_name_and_version() -> None:
@@ -64,7 +62,7 @@ def test_cache_status_tool_roundtrips(tmp_path: pytest.TempPathFactory) -> None:
     """`cache_status` is the one tool that works without M3 artifacts. Its
     output must validate as a `CacheStatus` and re-serialize to JSON."""
     # Direct facade call (bypassing FastMCP transport for the unit test)
-    from epispectra.facade import EpiSpectra  # noqa: PLC0415
+    from epispectra.facade import EpiSpectra
 
     es = EpiSpectra(data_root=tmp_path / "data")
     status = es.cache_status()
@@ -88,8 +86,9 @@ def test_prediction_set_strict_mode_rejects_string_for_float() -> None:
     it raises rather than silently coercing."""
     with pytest.raises(ValidationError):
         PredictionSet(  # type: ignore[call-arg]
-            variant_id="chr1_1_A_G", tissue="cortex",
-            prediction_probability_pathogenic="0.5",   # str, not float
+            variant_id="chr1_1_A_G",
+            tissue="cortex",
+            prediction_probability_pathogenic="0.5",  # str, not float
             labels_in_set=[0, 1],
             set_contains_pathogenic=True,
         )

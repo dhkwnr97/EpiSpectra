@@ -30,8 +30,14 @@ def test_provenance_readme_contains_all_template_fields(tmp_path: Path) -> None:
     assert written.exists()
     text = written.read_text(encoding="utf-8")
     for field in (
-        "2026-05-15", "clinvar", "abc", "VCF (bgzipped)",
-        "Public domain", "GRCh38", "T1", "clinvar.vcf.gz.tbi",
+        "2026-05-15",
+        "clinvar",
+        "abc",
+        "VCF (bgzipped)",
+        "Public domain",
+        "GRCh38",
+        "T1",
+        "clinvar.vcf.gz.tbi",
     ):
         assert field in text, f"README missing field {field!r}"
 
@@ -64,7 +70,9 @@ def test_compute_sha256_matches_hashlib(tmp_path: Path) -> None:
     assert compute_sha256(target) == expected
 
 
-def test_update_checksums_writes_and_dedupes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_update_checksums_writes_and_dedupes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     monkeypatch.chdir(tmp_path)
     a = tmp_path / "a.txt"
     a.write_text("hello", encoding="utf-8")

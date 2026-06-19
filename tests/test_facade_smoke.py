@@ -3,7 +3,7 @@
 M5 update: `cache_status()` now works without artifacts (it inspects file
 presence). `score`/`score_batch` raise `ArtifactsNotFoundError` rather than
 `NotImplementedError`. `find_credible_set` still raises `NotImplementedError`
-(M2 fSuSiE bridge requires R + per-locus (z, R), out of scope for M5).
+(M2 SuSiE-RSS bridge requires R + per-locus (z, R), out of scope for M5).
 """
 
 from __future__ import annotations
@@ -23,7 +23,9 @@ def test_facade_instantiation_no_raw_data(tmp_data_root: Path) -> None:
     assert es.model_version.startswith("alphagenome-")
 
 
-def test_facade_uses_env_var_for_api_key(monkeypatch: pytest.MonkeyPatch, tmp_data_root: Path) -> None:
+def test_facade_uses_env_var_for_api_key(
+    monkeypatch: pytest.MonkeyPatch, tmp_data_root: Path
+) -> None:
     monkeypatch.setenv("ALPHAGENOME_API_KEY", "test-key-abc")
     es = EpiSpectra(data_root=tmp_data_root)
     assert es.alphagenome_api_key == "test-key-abc"
@@ -107,4 +109,4 @@ def test_find_credible_set_still_deferred(tmp_data_root: Path) -> None:
     es = EpiSpectra(data_root=tmp_data_root)
     with pytest.raises(NotImplementedError) as exc_info:
         es.find_credible_set("chr1:12000-13000", tissue="cortex")
-    assert "FSusieBridge" in str(exc_info.value)
+    assert "SusieRssBridge" in str(exc_info.value)

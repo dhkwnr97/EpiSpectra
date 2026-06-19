@@ -20,12 +20,16 @@ must match `nonconformity_score_classification(probs, y)` to machine precision.
 from __future__ import annotations
 
 import numpy as np
+import numpy.typing as npt
+
+FloatArray = npt.NDArray[np.float64]
+IntArray = npt.NDArray[np.int64]
 
 
 def nonconformity_score_classification(
-    probs: np.ndarray,
-    y_true: np.ndarray,
-) -> np.ndarray:
+    probs: FloatArray,
+    y_true: IntArray,
+) -> FloatArray:
     """Per-sample non-conformity scores `s_i = 1 − f̂(X_i)[Y_i]`.
 
     Parameters
@@ -53,14 +57,10 @@ def nonconformity_score_classification(
     y_true = np.asarray(y_true, dtype=np.int64)
 
     if probs.ndim != 2:
-        raise ValueError(
-            f"probs must be 2-D (n_samples, n_classes), got shape {probs.shape}"
-        )
+        raise ValueError(f"probs must be 2-D (n_samples, n_classes), got shape {probs.shape}")
     n_samples, n_classes = probs.shape
     if y_true.shape != (n_samples,):
-        raise ValueError(
-            f"y_true must have shape ({n_samples},), got {y_true.shape}"
-        )
+        raise ValueError(f"y_true must have shape ({n_samples},), got {y_true.shape}")
     if y_true.min() < 0 or y_true.max() >= n_classes:
         raise ValueError(
             f"y_true contains class labels outside [0, {n_classes}); "

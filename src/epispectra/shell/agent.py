@@ -31,9 +31,7 @@ from epispectra.util.logging import get_logger
 
 _LOG = get_logger(__name__)
 
-
-SYSTEM_PROMPT: str = 
-r"""\
+SYSTEM_PROMPT: str = r"""\
 You are EpiSpectra's narration agent. Your job is to call the 7 typed MCP
 tools and present their outputs to a biologist user. Constraints:
 
@@ -106,37 +104,37 @@ def build_agent(config: AgentConfig | None = None) -> Any:
     """
     config = config if config is not None else AgentConfig()
     try:
-        from pydantic_ai import Agent  # noqa: PLC0415
+        from pydantic_ai import Agent
     except ImportError as exc:
         raise ImportError(
             "EpiSpectra agent requires `pydantic-ai`. "
             "Install via `uv sync` (already pinned in pyproject.toml)."
         ) from exc
 
-    # FastMCP toolset connection (pydantic-ai 0.0.14+). The toolset class may
-    # live in `pydantic_ai.mcp` or `pydantic_ai.toolsets.fastmcp` depending on
-    # the SDK version — try both, with a clear error if neither is available.
+    # Streamable HTTP MCP connection for the local FastMCP server.
     toolsets: list[Any] = []
     try:
-        from pydantic_ai.mcp import MCPToolset  # noqa: PLC0415
+        from pydantic_ai.mcp import MCPToolset
 
-        toolsets.append(MCPToolset(config.mcp_url))
-    except ImportError:
-        try:
-            from pydantic_ai.mcp import MCPServerHTTP  # noqa: PLC0415
-
-            toolsets.append(MCPServerHTTP(url=config.mcp_url))
-        except ImportError as exc:
-            raise ImportError(
-                "pydantic-ai installed but neither `pydantic_ai.mcp.MCPToolset` nor `MCPServerHTTP` "
-                "available. Upgrade to a newer pydantic-ai version that supports the "
-                "FastMCP transport."
-            ) from exc
+        toolsets.append(
+            MCPToolset(
+                config.mcp_url,
+                include_instructions=True,
+                # cache_tools=True,
+                # tool_error_behavior='retry',
+            )
+        )
+        _LOG.info("Using MCPToolset for FastMCP server connection")
+    except ImportError as exc:
+        raise ImportError(
+            "pydantic-ai installed but MCPToolset is not available. Try: uv sync"
+        ) from exc
 
     model_name = _resolve_model(config.model)
     _LOG.info(
         "Building PydanticAI agent: model=%s, mcp_url=%s",
-        model_name, config.mcp_url,
+        model_name,
+        config.mcp_url,
     )
 
     # Note: PydanticAI's Agent kwargs vary across versions. We pass the minimal

@@ -1,0 +1,717 @@
+ontology_curie,biosample_name,biosample_type,gtex_tissue,modality
+CL:0000047,neuronal stem cell,in_vitro_differentiated_cells,,rna_seq
+CL:0000062,osteoblast,primary_cell,,rna_seq
+CL:0000084,T-cell,primary_cell,,rna_seq
+CL:0000115,endothelial cell,in_vitro_differentiated_cells,,rna_seq
+CL:0000127,astrocyte,primary_cell,,rna_seq
+CL:0000134,mesenchymal stem cell,in_vitro_differentiated_cells,,rna_seq
+CL:0000137,osteocyte,in_vitro_differentiated_cells,,rna_seq
+CL:0000138,chondrocyte,in_vitro_differentiated_cells,,rna_seq
+CL:0000169,type B pancreatic cell,in_vitro_differentiated_cells,,rna_seq
+CL:0000182,hepatocyte,in_vitro_differentiated_cells,,rna_seq
+CL:0000187,myocyte,in_vitro_differentiated_cells,,rna_seq
+CL:0000192,smooth muscle cell,in_vitro_differentiated_cells,,rna_seq
+CL:0000221,ectodermal cell,in_vitro_differentiated_cells,,rna_seq
+CL:0000222,mesodermal cell,in_vitro_differentiated_cells,,rna_seq
+CL:0000223,endodermal cell,in_vitro_differentiated_cells,,rna_seq
+CL:0000236,B cell,primary_cell,,rna_seq
+CL:0000307,tracheal epithelial cell,primary_cell,,rna_seq
+CL:0000312,keratinocyte,primary_cell,,rna_seq
+CL:0000346,hair follicle dermal papilla cell,primary_cell,,rna_seq
+CL:0000351,trophoblast cell,in_vitro_differentiated_cells,,rna_seq
+CL:0000515,skeletal muscle myoblast,primary_cell,,rna_seq
+CL:0000594,skeletal muscle satellite cell,primary_cell,,rna_seq
+CL:0000623,natural killer cell,primary_cell,,rna_seq
+CL:0000624,"CD4-positive, alpha-beta T cell",primary_cell,,rna_seq
+CL:0000625,"CD8-positive, alpha-beta T cell",primary_cell,,rna_seq
+CL:0000650,mesangial cell,primary_cell,,rna_seq
+CL:0000679,glutamatergic neuron,in_vitro_differentiated_cells,,rna_seq
+CL:0000746,cardiac muscle cell,in_vitro_differentiated_cells,,rna_seq
+CL:0000792,"CD4-positive, CD25-positive, alpha-beta regulatory T cell",primary_cell,,rna_seq
+CL:0000837,hematopoietic multipotent progenitor cell,in_vitro_differentiated_cells,,rna_seq
+CL:0000842,mononuclear cell,primary_cell,,rna_seq
+CL:0000895,"naive thymus-derived CD4-positive, alpha-beta T cell",primary_cell,,rna_seq
+CL:0000897,"CD4-positive, alpha-beta memory T cell",primary_cell,,rna_seq
+CL:0000899,T-helper 17 cell,primary_cell,,rna_seq
+CL:0000900,"naive thymus-derived CD8-positive, alpha-beta T cell",primary_cell,,rna_seq
+CL:0000909,"CD8-positive, alpha-beta memory T cell",primary_cell,,rna_seq
+CL:0001054,CD14-positive monocyte,primary_cell,,rna_seq
+CL:0002098,regular cardiac myocyte,primary_cell,,rna_seq
+CL:0002188,glomerular endothelial cell,primary_cell,,rna_seq
+CL:0002306,epithelial cell of proximal tubule,primary_cell,,rna_seq
+CL:0002319,neural cell,in_vitro_differentiated_cells,,rna_seq
+CL:0002324,myoepithelial cell of mammary gland,primary_cell,,rna_seq
+CL:0002326,luminal epithelial cell of mammary gland,primary_cell,,rna_seq
+CL:0002327,mammary epithelial cell,primary_cell,,rna_seq
+CL:0002328,bronchial epithelial cell,primary_cell,,rna_seq
+CL:0002351,progenitor cell of endocrine pancreas,in_vitro_differentiated_cells,,rna_seq
+CL:0002366,myometrial cell,primary_cell,,rna_seq
+CL:0002368,airway epithelial cell,primary_cell,,rna_seq
+CL:0002372,myotube,in_vitro_differentiated_cells,,rna_seq
+CL:0002451,mammary stem cell,primary_cell,,rna_seq
+CL:0002518,kidney epithelial cell,primary_cell,,rna_seq
+CL:0002539,aortic smooth muscle cell,primary_cell,,rna_seq
+CL:0002540,mesenchymal stem cell of the bone marrow,primary_cell,,rna_seq
+CL:0002543,vein endothelial cell,primary_cell,,rna_seq
+CL:0002545,thoracic aorta endothelial cell,primary_cell,,rna_seq
+CL:0002547,fibroblast of the aortic adventitia,primary_cell,,rna_seq
+CL:0002551,fibroblast of dermis,primary_cell,,rna_seq
+CL:0002553,fibroblast of lung,primary_cell,,rna_seq
+CL:0002558,fibroblast of villous mesenchyme,primary_cell,,rna_seq
+CL:0002568,mesenchymal stem cell of Wharton's jelly,primary_cell,,rna_seq
+CL:0002570,mesenchymal stem cell of adipose,primary_cell,,rna_seq
+CL:0002577,placental epithelial cell,primary_cell,,rna_seq
+CL:0002583,subcutaneous preadipocyte,primary_cell,,rna_seq
+CL:0002584,renal cortical epithelial cell,primary_cell,,rna_seq
+CL:0002591,smooth muscle cell of the pulmonary artery,primary_cell,,rna_seq
+CL:0002592,smooth muscle cell of the coronary artery,primary_cell,,rna_seq
+CL:0002594,smooth muscle cell of the umbilical artery,primary_cell,,rna_seq
+CL:0002597,smooth muscle cell of bladder,primary_cell,,rna_seq
+CL:0002598,bronchial smooth muscle cell,primary_cell,,rna_seq
+CL:0002600,smooth muscle cell of trachea,primary_cell,,rna_seq
+CL:0002601,uterine smooth muscle cell,primary_cell,,rna_seq
+CL:0002618,endothelial cell of umbilical vein,primary_cell,,rna_seq
+CL:0010002,epithelial cell of umbilical artery,primary_cell,,rna_seq
+CL:0010003,epithelial cell of alveolus of lung,primary_cell,,rna_seq
+CL:0011012,neural crest cell,in_vitro_differentiated_cells,,rna_seq
+CL:0011019,mesothelial cell of epicardium,in_vitro_differentiated_cells,,rna_seq
+CL:0011020,neural progenitor cell,in_vitro_differentiated_cells,,rna_seq
+CL:1000458,melanocyte of skin,primary_cell,,rna_seq
+CL:1001568,pulmonary artery endothelial cell,primary_cell,,rna_seq
+CL:1001606,foreskin keratinocyte,primary_cell,,rna_seq
+CL:1001608,foreskin fibroblast,primary_cell,,rna_seq
+CL:2000001,peripheral blood mononuclear cell,primary_cell,,rna_seq
+CL:2000007,articular chondrocyte of knee joint,primary_cell,,rna_seq
+CL:2000010,dermis blood vessel endothelial cell,primary_cell,,rna_seq
+CL:2000011,dermis lymphatic vessel endothelial cell,primary_cell,,rna_seq
+CL:2000016,lung microvascular endothelial cell,primary_cell,,rna_seq
+CL:2000018,endothelial cell of coronary artery,primary_cell,,rna_seq
+CL:2000040,bladder microvascular endothelial cell,primary_cell,,rna_seq
+CL:2000041,dermis microvascular lymphatic vessel endothelial cell,primary_cell,,rna_seq
+CL:2000045,foreskin melanocyte,primary_cell,,rna_seq
+CL:2000066,cardiac ventricle fibroblast,primary_cell,,rna_seq
+CL:2000067,cardiac atrium fibroblast,primary_cell,,rna_seq
+CL:2000068,pericardium fibroblast,primary_cell,,rna_seq
+CL:2000071,mammary microvascular endothelial cell,primary_cell,,rna_seq
+CL:2000078,placental pericyte,primary_cell,,rna_seq
+CL:2000092,hair follicular keratinocyte,primary_cell,,rna_seq
+CL:2000093,bronchus fibroblast of lung,primary_cell,,rna_seq
+CL:2000094,nasal cavity respiratory epithelium epithelial cell of viscerocranial mucosa,primary_cell,,rna_seq
+EFO:0001086,A549,cell_line,,rna_seq
+EFO:0001099,Caco-2,cell_line,,rna_seq
+EFO:0001187,HepG2,cell_line,,rna_seq
+EFO:0001193,HT-29,cell_line,,rna_seq
+EFO:0001196,IMR-90,cell_line,,rna_seq
+EFO:0001200,MCF 10A,cell_line,,rna_seq
+EFO:0001203,MCF-7,cell_line,,rna_seq
+EFO:0002059,HT1080,cell_line,,rna_seq
+EFO:0002067,K562,cell_line,,rna_seq
+EFO:0002074,PC-3,cell_line,,rna_seq
+EFO:0002101,A172,cell_line,,rna_seq
+EFO:0002103,A375,cell_line,,rna_seq
+EFO:0002106,A673,cell_line,,rna_seq
+EFO:0002150,Caki2,cell_line,,rna_seq
+EFO:0002179,G401,cell_line,,rna_seq
+EFO:0002184,H4,cell_line,,rna_seq
+EFO:0002234,MG63,cell_line,,rna_seq
+EFO:0002330,SJSA1,cell_line,,rna_seq
+EFO:0002713,Panc1,cell_line,,rna_seq
+EFO:0002779,BJ,cell_line,,rna_seq
+EFO:0002784,GM12878,cell_line,,rna_seq
+EFO:0002791,HeLa-S3,cell_line,,rna_seq
+EFO:0002819,Calu3,cell_line,,rna_seq
+EFO:0002824,HCT116,cell_line,,rna_seq
+EFO:0002847,PC-9,cell_line,,rna_seq
+EFO:0003042,H1,cell_line,,rna_seq
+EFO:0003044,NCI-H460,cell_line,,rna_seq
+EFO:0003045,H9,cell_line,,rna_seq
+EFO:0003072,SK-N-SH,cell_line,,rna_seq
+EFO:0005697,M059J,cell_line,,rna_seq
+EFO:0005698,Daoy,cell_line,,rna_seq
+EFO:0005712,RPMI7951,cell_line,,rna_seq
+EFO:0005714,LHCN-M2,cell_line,,rna_seq
+EFO:0005719,Karpas-422,cell_line,,rna_seq
+EFO:0005720,SK-MEL-5,cell_line,,rna_seq
+EFO:0005721,SK-N-DZ,cell_line,,rna_seq
+EFO:0005722,SJCRH30,cell_line,,rna_seq
+EFO:0005723,GM23248,cell_line,,rna_seq
+EFO:0005904,H7,cell_line,,rna_seq
+EFO:0006270,AG04450,cell_line,,rna_seq
+EFO:0006711,OCI-LY7,cell_line,,rna_seq
+EFO:0007089,HUES64,cell_line,,rna_seq
+EFO:0007950,GM23338,cell_line,,rna_seq
+EFO:0009318,HFFc6,cell_line,,rna_seq
+EFO:0009747,WTC11,cell_line,,rna_seq
+EFO:0030018,BLaER1,cell_line,,rna_seq
+NTR:0000427,neurosphere,primary_cell,,rna_seq
+NTR:0000491,Right ventricle myocardium inferior,tissue,,rna_seq
+NTR:0000492,Right ventricle myocardium superior,tissue,,rna_seq
+NTR:0000493,left ventricle myocardium inferior,tissue,,rna_seq
+NTR:0000494,left ventricle myocardium superior,tissue,,rna_seq
+NTR:0000856,mesendoderm,in_vitro_differentiated_cells,,rna_seq
+NTR:0003013,placental basal plate,tissue,,rna_seq
+UBERON:0000016,endocrine pancreas,tissue,,rna_seq
+UBERON:0000019,camera-type eye,tissue,,rna_seq
+UBERON:0000056,ureter,tissue,,rna_seq
+UBERON:0000081,metanephros,tissue,,rna_seq
+UBERON:0000088,trophoblast,tissue,,rna_seq
+UBERON:0000305,amnion,tissue,,rna_seq
+UBERON:0000317,colonic mucosa,tissue,,rna_seq
+UBERON:0000473,testis,tissue,,rna_seq
+UBERON:0000945,stomach,tissue,,rna_seq
+UBERON:0000947,aorta,tissue,,rna_seq
+UBERON:0000948,heart,tissue,,rna_seq
+UBERON:0000955,brain,tissue,,rna_seq
+UBERON:0000992,ovary,tissue,,rna_seq
+UBERON:0000995,uterus,tissue,,rna_seq
+UBERON:0000996,vagina,tissue,,rna_seq
+UBERON:0001013,adipose tissue,tissue,,rna_seq
+UBERON:0001043,esophagus,tissue,,rna_seq
+UBERON:0001072,posterior vena cava,tissue,,rna_seq
+UBERON:0001114,right lobe of liver,tissue,,rna_seq
+UBERON:0001115,left lobe of liver,tissue,,rna_seq
+UBERON:0001134,skeletal muscle tissue,tissue,,rna_seq
+UBERON:0001150,body of pancreas,tissue,,rna_seq
+UBERON:0001157,transverse colon,tissue,,rna_seq
+UBERON:0001159,sigmoid colon,tissue,,rna_seq
+UBERON:0001211,Peyer's patch,tissue,,rna_seq
+UBERON:0001255,urinary bladder,tissue,,rna_seq
+UBERON:0001264,pancreas,tissue,,rna_seq
+UBERON:0001322,sciatic nerve,tissue,,rna_seq
+UBERON:0001323,tibial nerve,tissue,,rna_seq
+UBERON:0001383,muscle of leg,tissue,,rna_seq
+UBERON:0001496,ascending aorta,tissue,,rna_seq
+UBERON:0001515,thoracic aorta,tissue,,rna_seq
+UBERON:0001723,tongue,tissue,,rna_seq
+UBERON:0001870,frontal cortex,tissue,,rna_seq
+UBERON:0001871,temporal lobe,tissue,,rna_seq
+UBERON:0001872,parietal lobe,tissue,,rna_seq
+UBERON:0001894,diencephalon,tissue,,rna_seq
+UBERON:0001987,placenta,tissue,,rna_seq
+UBERON:0002021,occipital lobe,tissue,,rna_seq
+UBERON:0002037,cerebellum,tissue,,rna_seq
+UBERON:0002046,thyroid gland,tissue,,rna_seq
+UBERON:0002048,lung,tissue,,rna_seq
+UBERON:0002078,right cardiac atrium,tissue,,rna_seq
+UBERON:0002079,left cardiac atrium,tissue,,rna_seq
+UBERON:0002080,heart right ventricle,tissue,,rna_seq
+UBERON:0002084,heart left ventricle,tissue,,rna_seq
+UBERON:0002097,skin of body,tissue,,rna_seq
+UBERON:0002099,cardiac septum,tissue,,rna_seq
+UBERON:0002106,spleen,tissue,,rna_seq
+UBERON:0002107,liver,tissue,,rna_seq
+UBERON:0002108,small intestine,tissue,,rna_seq
+UBERON:0002113,kidney,tissue,,rna_seq
+UBERON:0002168,left lung,tissue,,rna_seq
+UBERON:0002170,upper lobe of right lung,tissue,,rna_seq
+UBERON:0002171,lower lobe of right lung,tissue,,rna_seq
+UBERON:0002190,subcutaneous adipose tissue,tissue,,rna_seq
+UBERON:0002240,spinal cord,tissue,,rna_seq
+UBERON:0002331,umbilical cord,tissue,,rna_seq
+UBERON:0002367,prostate gland,tissue,,rna_seq
+UBERON:0002369,adrenal gland,tissue,,rna_seq
+UBERON:0002370,thymus,tissue,,rna_seq
+UBERON:0002469,esophagus mucosa,tissue,,rna_seq
+UBERON:0003124,chorion,tissue,,rna_seq
+UBERON:0004264,lower leg skin,tissue,,rna_seq
+UBERON:0004550,gastroesophageal sphincter,tissue,,rna_seq
+UBERON:0004648,esophagus muscularis mucosa,tissue,,rna_seq
+UBERON:0004992,mucosa of descending colon,tissue,,rna_seq
+UBERON:0005033,mucosa of gallbladder,tissue,,rna_seq
+UBERON:0006631,right atrium auricular region,tissue,,rna_seq
+UBERON:0006920,esophagus squamous epithelium,tissue,,rna_seq
+UBERON:0007106,chorionic villus,tissue,,rna_seq
+UBERON:0008367,breast epithelium,tissue,,rna_seq
+UBERON:0008450,psoas muscle,tissue,,rna_seq
+UBERON:0008952,upper lobe of left lung,tissue,,rna_seq
+UBERON:0008953,lower lobe of left lung,tissue,,rna_seq
+UBERON:0008971,left colon,tissue,,rna_seq
+UBERON:0009834,dorsolateral prefrontal cortex,tissue,,rna_seq
+UBERON:0010414,omental fat pad,tissue,,rna_seq
+UBERON:0011907,gastrocnemius medialis,tissue,,rna_seq
+UBERON:0015143,mesenteric fat pad,tissue,,rna_seq
+UBERON:0036149,suprapubic skin,tissue,,rna_seq
+UBERON:1000010,mole,tissue,,rna_seq
+CL:0000100,motor neuron,in_vitro_differentiated_cells,,rna_seq
+CL:0000121,Purkinje cell,primary_cell,,rna_seq
+CL:0000788,naive B cell,primary_cell,,rna_seq
+CL:0000823,immature natural killer cell,primary_cell,,rna_seq
+CL:0001053,IgD-negative memory B cell,primary_cell,,rna_seq
+CL:0001059,"common myeloid progenitor, CD34-positive",primary_cell,,rna_seq
+CL:0011022,fibroblast of skin of back,primary_cell,,rna_seq
+CL:2000013,fibroblast of skin of abdomen,primary_cell,,rna_seq
+CLO:0007045,"Jurkat, Clone E6-1",cell_line,,rna_seq
+EFO:0000572,lymphoblast,tissue,Cells_EBV-transformed_lymphocytes,rna_seq
+EFO:0002009,fibroblast derived cell line,tissue,Cells_Cultured_fibroblasts,rna_seq
+EFO:0002785,GM12891,cell_line,,rna_seq
+EFO:0002786,GM12892,cell_line,,rna_seq
+EFO:0005234,PFSK-1,cell_line,,rna_seq
+EFO:0005237,U-87 MG,cell_line,,rna_seq
+EFO:0005725,BE2C,cell_line,,rna_seq
+NTR:0000524,fibroblast of skin of scalp,primary_cell,,rna_seq
+UBERON:0000007,pituitary gland,tissue,Pituitary,rna_seq
+UBERON:0000059,large intestine,tissue,,rna_seq
+UBERON:0000458,endocervix,tissue,Cervix_Endocervix,rna_seq
+UBERON:0000473,testis,tissue,Testis,rna_seq
+UBERON:0000945,stomach,tissue,Stomach,rna_seq
+UBERON:0000992,ovary,tissue,Ovary,rna_seq
+UBERON:0000995,uterus,tissue,Uterus,rna_seq
+UBERON:0000996,vagina,tissue,Vagina,rna_seq
+UBERON:0001114,right lobe of liver,tissue,Liver,rna_seq
+UBERON:0001150,body of pancreas,tissue,Pancreas,rna_seq
+UBERON:0001157,transverse colon,tissue,Colon_Transverse,rna_seq
+UBERON:0001159,sigmoid colon,tissue,Colon_Sigmoid,rna_seq
+UBERON:0001211,Peyer's patch,tissue,Small_Intestine_Terminal_Ileum,rna_seq
+UBERON:0001224,renal pelvis,tissue,,rna_seq
+UBERON:0001225,cortex of kidney,tissue,Kidney_Cortex,rna_seq
+UBERON:0001255,urinary bladder,tissue,Bladder,rna_seq
+UBERON:0001293,outer medulla of kidney,tissue,Kidney_Medulla,rna_seq
+UBERON:0001323,tibial nerve,tissue,Nerve_Tibial,rna_seq
+UBERON:0001496,ascending aorta,tissue,Artery_Aorta,rna_seq
+UBERON:0001499,muscle of arm,tissue,,rna_seq
+UBERON:0001621,coronary artery,tissue,Artery_Coronary,rna_seq
+UBERON:0001774,muscle of trunk,tissue,,rna_seq
+UBERON:0001870,frontal cortex,tissue,Brain_Cortex,rna_seq
+UBERON:0001873,caudate nucleus,tissue,Brain_Caudate_basal_ganglia,rna_seq
+UBERON:0001874,putamen,tissue,Brain_Putamen_basal_ganglia,rna_seq
+UBERON:0001876,amygdala,tissue,Brain_Amygdala,rna_seq
+UBERON:0001882,nucleus accumbens,tissue,Brain_Nucleus_accumbens_basal_ganglia,rna_seq
+UBERON:0001898,hypothalamus,tissue,Brain_Hypothalamus,rna_seq
+UBERON:0001954,Ammon's horn,tissue,Brain_Hippocampus,rna_seq
+UBERON:0002037,cerebellum,tissue,Brain_Cerebellum,rna_seq
+UBERON:0002038,substantia nigra,tissue,Brain_Substantia_nigra,rna_seq
+UBERON:0002046,thyroid gland,tissue,Thyroid,rna_seq
+UBERON:0002106,spleen,tissue,Spleen,rna_seq
+UBERON:0002167,right lung,tissue,,rna_seq
+UBERON:0002190,subcutaneous adipose tissue,tissue,Adipose_Subcutaneous,rna_seq
+UBERON:0002245,cerebellar hemisphere,tissue,Brain_Cerebellar_Hemisphere,rna_seq
+UBERON:0002324,muscle of back,tissue,,rna_seq
+UBERON:0002367,prostate gland,tissue,Prostate,rna_seq
+UBERON:0002369,adrenal gland,tissue,Adrenal_Gland,rna_seq
+UBERON:0003662,forelimb muscle,tissue,,rna_seq
+UBERON:0003663,hindlimb muscle,tissue,,rna_seq
+UBERON:0003889,fallopian tube,tissue,Fallopian_Tube,rna_seq
+UBERON:0004264,lower leg skin,tissue,Skin_Sun_Exposed_Lower_leg,rna_seq
+UBERON:0004538,left kidney,tissue,,rna_seq
+UBERON:0004550,gastroesophageal sphincter,tissue,Esophagus_Gastroesophageal_Junction,rna_seq
+UBERON:0004648,esophagus muscularis mucosa,tissue,Esophagus_Muscularis,rna_seq
+UBERON:0005270,renal cortex interstitium,tissue,,rna_seq
+UBERON:0006330,anterior lingual gland,tissue,Minor_Salivary_Gland,rna_seq
+UBERON:0006469,C1 segment of cervical spinal cord,tissue,Brain_Spinal_cord_cervical_c-1,rna_seq
+UBERON:0006566,left ventricle myocardium,tissue,Heart_Left_Ventricle,rna_seq
+UBERON:0006631,right atrium auricular region,tissue,Heart_Atrial_Appendage,rna_seq
+UBERON:0006920,esophagus squamous epithelium,tissue,Esophagus_Mucosa,rna_seq
+UBERON:0007610,tibial artery,tissue,Artery_Tibial,rna_seq
+UBERON:0008367,breast epithelium,tissue,Breast_Mammary_Tissue,rna_seq
+UBERON:0008952,upper lobe of left lung,tissue,Lung,rna_seq
+UBERON:0009834,dorsolateral prefrontal cortex,tissue,Brain_Frontal_Cortex_BA9,rna_seq
+UBERON:0009835,anterior cingulate cortex,tissue,Brain_Anterior_cingulate_cortex_BA24,rna_seq
+UBERON:0010414,omental fat pad,tissue,Adipose_Visceral_Omentum,rna_seq
+UBERON:0011907,gastrocnemius medialis,tissue,Muscle_Skeletal,rna_seq
+UBERON:0012249,ectocervix,tissue,Cervix_Ectocervix,rna_seq
+UBERON:0013756,venous blood,tissue,Whole_Blood,rna_seq
+UBERON:0018115,left renal pelvis,tissue,,rna_seq
+UBERON:0018116,right renal pelvis,tissue,,rna_seq
+UBERON:0018117,left renal cortex interstitium,tissue,,rna_seq
+UBERON:0018118,right renal cortex interstitium,tissue,,rna_seq
+UBERON:0036149,suprapubic skin,tissue,Skin_Not_Sun_Exposed_Suprapubic,rna_seq
+CL:0000084,T-cell,primary_cell,,atac
+CL:0000100,motor neuron,in_vitro_differentiated_cells,,atac
+CL:0000236,B cell,primary_cell,,atac
+CL:0000623,natural killer cell,primary_cell,,atac
+CL:0000624,"CD4-positive, alpha-beta T cell",primary_cell,,atac
+CL:0000625,"CD8-positive, alpha-beta T cell",primary_cell,,atac
+CL:0000787,memory B cell,primary_cell,,atac
+CL:0000788,naive B cell,primary_cell,,atac
+CL:0000792,"CD4-positive, CD25-positive, alpha-beta regulatory T cell",primary_cell,,atac
+CL:0000895,"naive thymus-derived CD4-positive, alpha-beta T cell",primary_cell,,atac
+CL:0000899,T-helper 17 cell,primary_cell,,atac
+CL:0000900,"naive thymus-derived CD8-positive, alpha-beta T cell",primary_cell,,atac
+CL:0000907,"central memory CD8-positive, alpha-beta T cell",primary_cell,,atac
+CL:0000913,"effector memory CD8-positive, alpha-beta T cell",primary_cell,,atac
+CL:1001606,foreskin keratinocyte,primary_cell,,atac
+CLO:0013950,GM21619,cell_line,,atac
+CLO:0014043,GM21717,cell_line,,atac
+CLO:0014078,GM21529,cell_line,,atac
+CLO:0014080,GM21528,cell_line,,atac
+CLO:0014083,GM21526,cell_line,,atac
+CLO:0014097,GM21576,cell_line,,atac
+CLO:0014163,GM21447,cell_line,,atac
+CLO:0014886,GM21723,cell_line,,atac
+CLO:0014941,GM21825,cell_line,,atac
+CLO:0015884,GM21390,cell_line,,atac
+CLO:0015895,GM21381,cell_line,,atac
+CLO:0015900,GM21367,cell_line,,atac
+CLO:0015908,GM21360,cell_line,,atac
+CLO:0015947,GM21423,cell_line,,atac
+CLO:0024877,GM18511,cell_line,,atac
+CLO:0024886,GM18519,cell_line,,atac
+CLO:0024890,GM18517,cell_line,,atac
+CLO:0024898,GM18520,cell_line,,atac
+CLO:0024919,GM18508,cell_line,,atac
+CLO:0024933,GM18499,cell_line,,atac
+CLO:0024937,GM18498,cell_line,,atac
+CLO:0025816,GM19035,cell_line,,atac
+CLO:0026238,GM18907,cell_line,,atac
+CLO:0026245,GM18873,cell_line,,atac
+CLO:0026249,GM18870,cell_line,,atac
+CLO:0026250,GM18867,cell_line,,atac
+CLO:0026253,GM18868,cell_line,,atac
+CLO:0026256,GM18861,cell_line,,atac
+CLO:0026258,GM18858,cell_line,,atac
+CLO:0026782,GM19397,cell_line,,atac
+CLO:0026790,GM19395,cell_line,,atac
+CLO:0026824,GM19438,cell_line,,atac
+CLO:0026846,GM19452,cell_line,,atac
+CLO:0026863,GM19455,cell_line,,atac
+CLO:0026874,GM19463,cell_line,,atac
+CLO:0026877,GM19467,cell_line,,atac
+CLO:0027429,GM19372,cell_line,,atac
+CLO:0027432,GM19351,cell_line,,atac
+CLO:0027443,GM19324,cell_line,,atac
+CLO:0027445,GM19328,cell_line,,atac
+EFO:0001086,A549,cell_line,,atac
+EFO:0001187,HepG2,cell_line,,atac
+EFO:0001196,IMR-90,cell_line,,atac
+EFO:0001203,MCF-7,cell_line,,atac
+EFO:0001221,NCI-H929,cell_line,,atac
+EFO:0002067,K562,cell_line,,atac
+EFO:0002074,PC-3,cell_line,,atac
+EFO:0002713,Panc1,cell_line,,atac
+EFO:0002784,GM12878,cell_line,,atac
+EFO:0002824,HCT116,cell_line,,atac
+EFO:0005332,GM18505,cell_line,,atac
+EFO:0007074,DND-41,cell_line,,atac
+EFO:0007610,RWPE2,cell_line,,atac
+EFO:0007950,GM23338,cell_line,,atac
+EFO:0009747,WTC11,cell_line,,atac
+EFO:0010835,GM19023,cell_line,,atac
+EFO:0010836,GM19025,cell_line,,atac
+EFO:0010837,GM19043,cell_line,,atac
+EFO:0010838,GM21515,cell_line,,atac
+EFO:0010839,GM21737,cell_line,,atac
+EFO:0010840,GM21786,cell_line,,atac
+EFO:0010841,HG02571,cell_line,,atac
+EFO:0010842,HG02588,cell_line,,atac
+EFO:0010843,HG02610,cell_line,,atac
+EFO:0010844,HG02623,cell_line,,atac
+EFO:0010846,HG02678,cell_line,,atac
+EFO:0010847,HG02759,cell_line,,atac
+EFO:0010848,HG02763,cell_line,,atac
+EFO:0010850,HG02840,cell_line,,atac
+EFO:0010851,HG02852,cell_line,,atac
+EFO:0010852,HG02870,cell_line,,atac
+EFO:0010853,HG02884,cell_line,,atac
+EFO:0010855,HG02938,cell_line,,atac
+EFO:0010856,HG02943,cell_line,,atac
+EFO:0010857,HG02970,cell_line,,atac
+EFO:0010858,HG02973,cell_line,,atac
+EFO:0010859,HG02981,cell_line,,atac
+EFO:0010860,HG03025,cell_line,,atac
+EFO:0010861,HG03039,cell_line,,atac
+EFO:0010862,HG03045,cell_line,,atac
+EFO:0010863,HG03060,cell_line,,atac
+EFO:0010864,HG03064,cell_line,,atac
+EFO:0010865,HG03066,cell_line,,atac
+EFO:0010866,HG03095,cell_line,,atac
+EFO:0010867,HG03097,cell_line,,atac
+EFO:0010868,HG03103,cell_line,,atac
+EFO:0010869,HG03108,cell_line,,atac
+EFO:0010870,HG03135,cell_line,,atac
+EFO:0010871,HG03139,cell_line,,atac
+EFO:0010872,HG03159,cell_line,,atac
+EFO:0010873,HG03175,cell_line,,atac
+EFO:0010874,HG03196,cell_line,,atac
+EFO:0010875,HG03280,cell_line,,atac
+EFO:0010876,HG03342,cell_line,,atac
+EFO:0010878,HG03378,cell_line,,atac
+EFO:0010879,HG03432,cell_line,,atac
+EFO:0010880,HG03439,cell_line,,atac
+EFO:0010881,HG03442,cell_line,,atac
+EFO:0010882,HG03457,cell_line,,atac
+EFO:0010883,HG03460,cell_line,,atac
+EFO:0010884,HG03469,cell_line,,atac
+EFO:0010885,HG03520,cell_line,,atac
+EFO:0010886,HG03521,cell_line,,atac
+EFO:0010888,HG03565,cell_line,,atac
+EFO:0010889,HG03571,cell_line,,atac
+NTR:0000491,Right ventricle myocardium inferior,tissue,,atac
+NTR:0000492,Right ventricle myocardium superior,tissue,,atac
+NTR:0000494,left ventricle myocardium superior,tissue,,atac
+UBERON:0000056,ureter,tissue,,atac
+UBERON:0000317,colonic mucosa,tissue,,atac
+UBERON:0000945,stomach,tissue,,atac
+UBERON:0000992,ovary,tissue,,atac
+UBERON:0000995,uterus,tissue,,atac
+UBERON:0001072,posterior vena cava,tissue,,atac
+UBERON:0001114,right lobe of liver,tissue,,atac
+UBERON:0001115,left lobe of liver,tissue,,atac
+UBERON:0001150,body of pancreas,tissue,,atac
+UBERON:0001157,transverse colon,tissue,,atac
+UBERON:0001159,sigmoid colon,tissue,,atac
+UBERON:0001259,mucosa of urinary bladder,tissue,,atac
+UBERON:0001264,pancreas,tissue,,atac
+UBERON:0001322,sciatic nerve,tissue,,atac
+UBERON:0002046,thyroid gland,tissue,,atac
+UBERON:0002048,lung,tissue,,atac
+UBERON:0002078,right cardiac atrium,tissue,,atac
+UBERON:0002079,left cardiac atrium,tissue,,atac
+UBERON:0002080,heart right ventricle,tissue,,atac
+UBERON:0002084,heart left ventricle,tissue,,atac
+UBERON:0002099,cardiac septum,tissue,,atac
+UBERON:0002106,spleen,tissue,,atac
+UBERON:0002107,liver,tissue,,atac
+UBERON:0002113,kidney,tissue,,atac
+UBERON:0002168,left lung,tissue,,atac
+UBERON:0002170,upper lobe of right lung,tissue,,atac
+UBERON:0002171,lower lobe of right lung,tissue,,atac
+UBERON:0002190,subcutaneous adipose tissue,tissue,,atac
+UBERON:0002369,adrenal gland,tissue,,atac
+UBERON:0002394,bile duct,tissue,,atac
+UBERON:0002469,esophagus mucosa,tissue,,atac
+UBERON:0003889,fallopian tube,tissue,,atac
+UBERON:0004550,gastroesophageal sphincter,tissue,,atac
+UBERON:0004992,mucosa of descending colon,tissue,,atac
+UBERON:0005033,mucosa of gallbladder,tissue,,atac
+UBERON:0007610,tibial artery,tissue,,atac
+UBERON:0008367,breast epithelium,tissue,,atac
+UBERON:0008450,psoas muscle,tissue,,atac
+UBERON:0008952,upper lobe of left lung,tissue,,atac
+UBERON:0008953,lower lobe of left lung,tissue,,atac
+UBERON:0008971,left colon,tissue,,atac
+UBERON:0010414,omental fat pad,tissue,,atac
+UBERON:0011907,gastrocnemius medialis,tissue,,atac
+UBERON:0015143,mesenteric fat pad,tissue,,atac
+CL:0000047,neuronal stem cell,in_vitro_differentiated_cells,,chip_histone
+CL:0000062,osteoblast,primary_cell,,chip_histone
+CL:0000084,T-cell,primary_cell,,chip_histone
+CL:0000100,motor neuron,in_vitro_differentiated_cells,,chip_histone
+CL:0000127,astrocyte,primary_cell,,chip_histone
+CL:0000134,mesenchymal stem cell,in_vitro_differentiated_cells,,chip_histone
+CL:0000134,mesenchymal stem cell,primary_cell,,chip_histone
+CL:0000136,adipocyte,in_vitro_differentiated_cells,,chip_histone
+CL:0000182,hepatocyte,in_vitro_differentiated_cells,,chip_histone
+CL:0000188,skeletal muscle cell,primary_cell,,chip_histone
+CL:0000192,smooth muscle cell,in_vitro_differentiated_cells,,chip_histone
+CL:0000221,ectodermal cell,in_vitro_differentiated_cells,,chip_histone
+CL:0000222,mesodermal cell,in_vitro_differentiated_cells,,chip_histone
+CL:0000223,endodermal cell,in_vitro_differentiated_cells,,chip_histone
+CL:0000236,B cell,primary_cell,,chip_histone
+CL:0000312,keratinocyte,primary_cell,,chip_histone
+CL:0000351,trophoblast cell,in_vitro_differentiated_cells,,chip_histone
+CL:0000515,skeletal muscle myoblast,primary_cell,,chip_histone
+CL:0000540,neuron,in_vitro_differentiated_cells,,chip_histone
+CL:0000594,skeletal muscle satellite cell,primary_cell,,chip_histone
+CL:0000623,natural killer cell,primary_cell,,chip_histone
+CL:0000624,"CD4-positive, alpha-beta T cell",primary_cell,,chip_histone
+CL:0000625,"CD8-positive, alpha-beta T cell",primary_cell,,chip_histone
+CL:0000706,choroid plexus epithelial cell,primary_cell,,chip_histone
+CL:0000746,cardiac muscle cell,in_vitro_differentiated_cells,,chip_histone
+CL:0000746,cardiac muscle cell,primary_cell,,chip_histone
+CL:0000775,neutrophil,primary_cell,,chip_histone
+CL:0000792,"CD4-positive, CD25-positive, alpha-beta regulatory T cell",primary_cell,,chip_histone
+CL:0000842,mononuclear cell,primary_cell,,chip_histone
+CL:0000895,"naive thymus-derived CD4-positive, alpha-beta T cell",primary_cell,,chip_histone
+CL:0000897,"CD4-positive, alpha-beta memory T cell",primary_cell,,chip_histone
+CL:0000905,"effector memory CD4-positive, alpha-beta T cell",primary_cell,,chip_histone
+CL:0000909,"CD8-positive, alpha-beta memory T cell",primary_cell,,chip_histone
+CL:0001054,CD14-positive monocyte,primary_cell,,chip_histone
+CL:0001059,"common myeloid progenitor, CD34-positive",primary_cell,,chip_histone
+CL:0002231,epithelial cell of prostate,primary_cell,,chip_histone
+CL:0002252,epithelial cell of esophagus,primary_cell,,chip_histone
+CL:0002306,epithelial cell of proximal tubule,primary_cell,,chip_histone
+CL:0002319,neural cell,in_vitro_differentiated_cells,,chip_histone
+CL:0002324,myoepithelial cell of mammary gland,primary_cell,,chip_histone
+CL:0002326,luminal epithelial cell of mammary gland,primary_cell,,chip_histone
+CL:0002327,mammary epithelial cell,primary_cell,,chip_histone
+CL:0002328,bronchial epithelial cell,primary_cell,,chip_histone
+CL:0002372,myotube,in_vitro_differentiated_cells,,chip_histone
+CL:0002518,kidney epithelial cell,primary_cell,,chip_histone
+CL:0002547,fibroblast of the aortic adventitia,primary_cell,,chip_histone
+CL:0002548,cardiac fibroblast,primary_cell,,chip_histone
+CL:0002551,fibroblast of dermis,primary_cell,,chip_histone
+CL:0002553,fibroblast of lung,primary_cell,,chip_histone
+CL:0002555,fibroblast of mammary gland,primary_cell,,chip_histone
+CL:0002557,fibroblast of pulmonary artery,primary_cell,,chip_histone
+CL:0002558,fibroblast of villous mesenchyme,primary_cell,,chip_histone
+CL:0002586,retinal pigment epithelial cell,primary_cell,,chip_histone
+CL:0002603,astrocyte of the cerebellum,primary_cell,,chip_histone
+CL:0002606,astrocyte of the spinal cord,primary_cell,,chip_histone
+CL:0002618,endothelial cell of umbilical vein,primary_cell,,chip_histone
+CL:0011020,neural progenitor cell,in_vitro_differentiated_cells,,chip_histone
+CL:1001606,foreskin keratinocyte,primary_cell,,chip_histone
+CL:1001608,foreskin fibroblast,primary_cell,,chip_histone
+CL:2000001,peripheral blood mononuclear cell,primary_cell,,chip_histone
+CL:2000044,brain microvascular endothelial cell,primary_cell,,chip_histone
+CL:2000045,foreskin melanocyte,primary_cell,,chip_histone
+CLO:0007045,"Jurkat, Clone E6-1",cell_line,,chip_histone
+CLO:0021511,AG10803,cell_line,,chip_histone
+CLO:0021752,AG09309,cell_line,,chip_histone
+CLO:0021754,AG09319,cell_line,,chip_histone
+CLO:0034837,AG04449,cell_line,,chip_histone
+EFO:0001086,A549,cell_line,,chip_histone
+EFO:0001099,Caco-2,cell_line,,chip_histone
+EFO:0001162,GM12875,cell_line,,chip_histone
+EFO:0001182,HEK293,cell_line,,chip_histone
+EFO:0001187,HepG2,cell_line,,chip_histone
+EFO:0001196,IMR-90,cell_line,,chip_histone
+EFO:0001203,MCF-7,cell_line,,chip_histone
+EFO:0001221,NCI-H929,cell_line,,chip_histone
+EFO:0001260,WI38,cell_line,,chip_histone
+EFO:0002067,K562,cell_line,,chip_histone
+EFO:0002074,PC-3,cell_line,,chip_histone
+EFO:0002095,22Rv1,cell_line,,chip_histone
+EFO:0002106,A673,cell_line,,chip_histone
+EFO:0002167,DOHH2,cell_line,,chip_histone
+EFO:0002234,MG63,cell_line,,chip_histone
+EFO:0002323,RWPE1,cell_line,,chip_histone
+EFO:0002330,SJSA1,cell_line,,chip_histone
+EFO:0002357,SU-DHL-6,cell_line,,chip_histone
+EFO:0002713,Panc1,cell_line,,chip_histone
+EFO:0002779,BJ,cell_line,,chip_histone
+EFO:0002783,GM06990,cell_line,,chip_histone
+EFO:0002784,GM12878,cell_line,,chip_histone
+EFO:0002791,HeLa-S3,cell_line,,chip_histone
+EFO:0002793,HL-60,cell_line,,chip_histone
+EFO:0002798,NB4,cell_line,,chip_histone
+EFO:0002824,HCT116,cell_line,,chip_histone
+EFO:0002847,PC-9,cell_line,,chip_histone
+EFO:0002860,SK-N-MC,cell_line,,chip_histone
+EFO:0003042,H1,cell_line,,chip_histone
+EFO:0003045,H9,cell_line,,chip_histone
+EFO:0003072,SK-N-SH,cell_line,,chip_histone
+EFO:0005236,NT2/D1,cell_line,,chip_histone
+EFO:0005333,GM08714,cell_line,,chip_histone
+EFO:0005337,GM12864,cell_line,,chip_histone
+EFO:0005338,GM12865,cell_line,,chip_histone
+EFO:0005694,KMS-11,cell_line,,chip_histone
+EFO:0005710,HFF-Myc,cell_line,,chip_histone
+EFO:0005715,WERI-Rb-1,cell_line,,chip_histone
+EFO:0005719,Karpas-422,cell_line,,chip_histone
+EFO:0005722,SJCRH30,cell_line,,chip_histone
+EFO:0005723,GM23248,cell_line,,chip_histone
+EFO:0005724,MM.1S,cell_line,,chip_histone
+EFO:0005725,BE2C,cell_line,,chip_histone
+EFO:0005726,LNCaP clone FGC,cell_line,,chip_histone
+EFO:0005904,H7,cell_line,,chip_histone
+EFO:0005907,OCI-LY1,cell_line,,chip_histone
+EFO:0006270,AG04450,cell_line,,chip_histone
+EFO:0006283,KOPT-K1,cell_line,,chip_histone
+EFO:0006365,C4-2B,cell_line,,chip_histone
+EFO:0006710,OCI-LY3,cell_line,,chip_histone
+EFO:0006711,OCI-LY7,cell_line,,chip_histone
+EFO:0007070,ACC112,cell_line,,chip_histone
+EFO:0007074,DND-41,cell_line,,chip_histone
+EFO:0007076,ES-I3,cell_line,,chip_histone
+EFO:0007083,HUES48,cell_line,,chip_histone
+EFO:0007086,HUES6,cell_line,,chip_histone
+EFO:0007089,HUES64,cell_line,,chip_histone
+EFO:0007096,iPS DF 19.11,cell_line,,chip_histone
+EFO:0007098,iPS DF 6.9,cell_line,,chip_histone
+EFO:0007099,iPS-11a,cell_line,,chip_histone
+EFO:0007102,iPS-15b,cell_line,,chip_histone
+EFO:0007105,iPS-18a,cell_line,,chip_histone
+EFO:0007107,iPS-18c,cell_line,,chip_histone
+EFO:0007108,iPS-20b,cell_line,,chip_histone
+EFO:0007112,Loucy,cell_line,,chip_histone
+EFO:0007116,UCSF-4,cell_line,,chip_histone
+EFO:0007598,HAP-1,cell_line,,chip_histone
+EFO:0007610,RWPE2,cell_line,,chip_histone
+EFO:0007752,VCaP,cell_line,,chip_histone
+EFO:0007950,GM23338,cell_line,,chip_histone
+EFO:0030018,BLaER1,cell_line,,chip_histone
+NTR:0000427,neurosphere,primary_cell,,chip_histone
+NTR:0000493,left ventricle myocardium inferior,tissue,,chip_histone
+NTR:0000856,mesendoderm,in_vitro_differentiated_cells,,chip_histone
+NTR:0001226,parathyroid adenoma,tissue,,chip_histone
+NTR:0001407,germinal matrix,tissue,,chip_histone
+NTR:0003013,placental basal plate,tissue,,chip_histone
+NTR:0003079,fibroblast of breast,primary_cell,,chip_histone
+UBERON:0000016,endocrine pancreas,tissue,,chip_histone
+UBERON:0000059,large intestine,tissue,,chip_histone
+UBERON:0000088,trophoblast,tissue,,chip_histone
+UBERON:0000305,amnion,tissue,,chip_histone
+UBERON:0000317,colonic mucosa,tissue,,chip_histone
+UBERON:0000320,duodenal mucosa,tissue,,chip_histone
+UBERON:0000473,testis,tissue,,chip_histone
+UBERON:0000945,stomach,tissue,,chip_histone
+UBERON:0000947,aorta,tissue,,chip_histone
+UBERON:0000948,heart,tissue,,chip_histone
+UBERON:0000955,brain,tissue,,chip_histone
+UBERON:0000992,ovary,tissue,,chip_histone
+UBERON:0000995,uterus,tissue,,chip_histone
+UBERON:0000996,vagina,tissue,,chip_histone
+UBERON:0001003,skin epidermis,tissue,,chip_histone
+UBERON:0001043,esophagus,tissue,,chip_histone
+UBERON:0001114,right lobe of liver,tissue,,chip_histone
+UBERON:0001134,skeletal muscle tissue,tissue,,chip_histone
+UBERON:0001150,body of pancreas,tissue,,chip_histone
+UBERON:0001157,transverse colon,tissue,,chip_histone
+UBERON:0001159,sigmoid colon,tissue,,chip_histone
+UBERON:0001199,mucosa of stomach,tissue,,chip_histone
+UBERON:0001211,Peyer's patch,tissue,,chip_histone
+UBERON:0001255,urinary bladder,tissue,,chip_histone
+UBERON:0001264,pancreas,tissue,,chip_histone
+UBERON:0001323,tibial nerve,tissue,,chip_histone
+UBERON:0001383,muscle of leg,tissue,,chip_histone
+UBERON:0001496,ascending aorta,tissue,,chip_histone
+UBERON:0001515,thoracic aorta,tissue,,chip_histone
+UBERON:0001621,coronary artery,tissue,,chip_histone
+UBERON:0001774,muscle of trunk,tissue,,chip_histone
+UBERON:0001871,temporal lobe,tissue,,chip_histone
+UBERON:0001873,caudate nucleus,tissue,,chip_histone
+UBERON:0001987,placenta,tissue,,chip_histone
+UBERON:0002037,cerebellum,tissue,,chip_histone
+UBERON:0002038,substantia nigra,tissue,,chip_histone
+UBERON:0002046,thyroid gland,tissue,,chip_histone
+UBERON:0002048,lung,tissue,,chip_histone
+UBERON:0002078,right cardiac atrium,tissue,,chip_histone
+UBERON:0002080,heart right ventricle,tissue,,chip_histone
+UBERON:0002084,heart left ventricle,tissue,,chip_histone
+UBERON:0002106,spleen,tissue,,chip_histone
+UBERON:0002107,liver,tissue,,chip_histone
+UBERON:0002108,small intestine,tissue,,chip_histone
+UBERON:0002113,kidney,tissue,,chip_histone
+UBERON:0002168,left lung,tissue,,chip_histone
+UBERON:0002170,upper lobe of right lung,tissue,,chip_histone
+UBERON:0002171,lower lobe of right lung,tissue,,chip_histone
+UBERON:0002240,spinal cord,tissue,,chip_histone
+UBERON:0002305,layer of hippocampus,tissue,,chip_histone
+UBERON:0002367,prostate gland,tissue,,chip_histone
+UBERON:0002369,adrenal gland,tissue,,chip_histone
+UBERON:0002370,thymus,tissue,,chip_histone
+UBERON:0002686,angular gyrus,tissue,,chip_histone
+UBERON:0002967,cingulate gyrus,tissue,,chip_histone
+UBERON:0003124,chorion,tissue,,chip_histone
+UBERON:0003346,mucosa of rectum,tissue,,chip_histone
+UBERON:0004222,stomach smooth muscle,tissue,,chip_histone
+UBERON:0004550,gastroesophageal sphincter,tissue,,chip_histone
+UBERON:0004648,esophagus muscularis mucosa,tissue,,chip_histone
+UBERON:0004992,mucosa of descending colon,tissue,,chip_histone
+UBERON:0006631,right atrium auricular region,tissue,,chip_histone
+UBERON:0006920,esophagus squamous epithelium,tissue,,chip_histone
+UBERON:0007106,chorionic villus,tissue,,chip_histone
+UBERON:0007610,tibial artery,tissue,,chip_histone
+UBERON:0008367,breast epithelium,tissue,,chip_histone
+UBERON:0008450,psoas muscle,tissue,,chip_histone
+UBERON:0008952,upper lobe of left lung,tissue,,chip_histone
+UBERON:0008953,lower lobe of left lung,tissue,,chip_histone
+UBERON:0009834,dorsolateral prefrontal cortex,tissue,,chip_histone
+UBERON:0011907,gastrocnemius medialis,tissue,,chip_histone
+UBERON:0012488,muscle layer of duodenum,tissue,,chip_histone
+UBERON:0012489,muscle layer of colon,tissue,,chip_histone
+UBERON:0014455,subcutaneous abdominal adipose tissue,tissue,,chip_histone
+UBERON:0018112,rectal smooth muscle tissue,tissue,,chip_histone
+UBERON:0036149,suprapubic skin,tissue,,chip_histone
+EFO:0003042,H1-hESC,cell_line,,contact_maps
+EFO:0009318,HFFc6,cell_line,,contact_maps
+EFO:0002824,HCT116,cell_line,,contact_maps
+EFO:0001196,IMR-90,cell_line,,contact_maps
+EFO:0002784,GM12878,cell_line,,contact_maps
+EFO:0007073,CyT49,cell_line,,contact_maps
+EFO:0003045,H9,cell_line,,contact_maps
+EFO:0005903,KBM-7,cell_line,,contact_maps
+EFO:0002791,HeLa-S3,cell_line,,contact_maps
+CL:0002620,skin fibroblast,cell_line,,contact_maps
+EFO:0001187,HepG2,cell_line,,contact_maps
+EFO:0009747,GM25256,in_vitro_differentiated_cells,,contact_maps

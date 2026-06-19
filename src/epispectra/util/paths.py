@@ -16,7 +16,21 @@ ARTIFACTS_ROOT: Path = DATA_ROOT / "artifacts"
 MANIFESTS_ROOT: Path = Path("manifests")
 
 ALPHAGENOME_CACHE_ROOT: Path = INTERIM_ROOT / "zarr" / "alphagenome_cache"
+# v0.3.3 "Tier S": cache of AlphaGenome score_variant() scalar outputs
+# (raw_score + quantile_score per track), distinct from the ref/alt/delta Zarr
+# cache above (which AGW still consumes).
+AG_SCORES_CACHE_ROOT: Path = INTERIM_ROOT / "ag_scores_cache"
 DUCKDB_PATH: Path = INTERIM_ROOT / "duckdb" / "epispectra.duckdb"
+
+CHROM_BASELINE_PARQUET: Path = INTERIM_ROOT / "boundary" / "chrom_baseline.parquet"
+BOUNDARY_AUDIT_DIR: Path = MANIFESTS_ROOT / "boundary_audit"
+SIGNAL_CACHE_ROOT: Path = INTERIM_ROOT / "signal_cache"
+FINEMAP_FITS_PARQUET: Path = PROCESSED_ROOT / "finemap" / "fits.parquet"
+FINEMAP_LD_DIR: Path = PROCESSED_ROOT / "finemap" / "ld"
+GPW_FEATURES_PARQUET: Path = PROCESSED_ROOT / "wavelet" / "gpw.parquet"
+AGW_FEATURES_PARQUET: Path = PROCESSED_ROOT / "wavelet" / "agw.parquet"
+RESULTS_ROOT: Path = Path("results")
+REPORTS_ROOT: Path = Path("reports")
 
 _ALLOWED_MODALITIES: frozenset[str] = frozenset({"rna", "atac", "h3k27ac", "contact"})
 
@@ -51,7 +65,5 @@ def zarr_path_for(
         If `modality` is not in the allowed set.
     """
     if modality not in _ALLOWED_MODALITIES:
-        raise ValueError(
-            f"modality must be one of {sorted(_ALLOWED_MODALITIES)}, got {modality!r}"
-        )
+        raise ValueError(f"modality must be one of {sorted(_ALLOWED_MODALITIES)}, got {modality!r}")
     return root / model_version / variant_id / tissue / f"{modality}.zarr"

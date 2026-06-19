@@ -23,9 +23,11 @@ from __future__ import annotations
 
 import time
 from dataclasses import dataclass
+from importlib import import_module
 from typing import Any, Protocol
 
 import numpy as np
+import numpy.typing as npt
 import polars as pl
 
 from epispectra.ablation.configs import AblationConfig
@@ -37,19 +39,22 @@ from epispectra.conformal.coverage import (
 from epispectra.conformal.mondrian import MondrianConformalClassifier
 from epispectra.cv.locus_grouping import group_kfold_splits
 from epispectra.features.standardize import PerModalityStandardizer
-from epispectra.models.lightgbm_train import train_with_flaml
+from epispectra.models.train import train_model
 from epispectra.stats.metrics import auprc, auroc, expected_calibration_error
 from epispectra.util.logging import get_logger
 from epispectra.util.seeds import SEED, set_global_seed
 
 _LOG = get_logger(__name__)
 
+FloatArray = npt.NDArray[np.float64]
+IntArray = npt.NDArray[np.int64]
+
 
 class _SupportsFitPredictProba(Protocol):
     """Minimal classifier surface our ablation runner needs."""
 
-    def fit(self, X: np.ndarray, y: np.ndarray) -> Any: ...
-    def predict_proba(self, X: np.ndarray) -> np.ndarray: ...
+    def fit(self, X: FloatArray, y: IntArray) -> Any: ...
+    def predict_proba(self, X: FloatArray) -> FloatArray: ...
 
 
 @dataclass(frozen=True)
@@ -79,15 +84,15 @@ class AblationResult:
         return len(self.fold_outcomes)
 
     @property
-    def fold_auprc(self) -> np.ndarray:
+    def fold_auprc(self) -> FloatArray:
         return np.asarray([f.auprc for f in self.fold_outcomes], dtype=np.float64)
 
     @property
-    def fold_auroc(self) -> np.ndarray:
+    def fold_auroc(self) -> FloatArray:
         return np.asarray([f.auroc for f in self.fold_outcomes], dtype=np.float64)
 
     @property
-    def fold_coverage_pass(self) -> np.ndarray:
+    def fold_coverage_pass(self) -> FloatArray:
         return np.asarray(
             [f.per_tissue_coverage_pass_fraction for f in self.fold_outcomes],
             dtype=np.float64,
@@ -111,10 +116,16 @@ class AblationResult:
 def select_feature_columns(
     df: pl.DataFrame,
     disabled_prefixes: tuple[str, ...],
-    non_feature_cols: frozenset[str] = frozenset({
-        "variant_id", "tissue", "label",
-        "chromosome", "position", "locus_id",
-    }),
+    non_feature_cols: frozenset[str] = frozenset(
+        {
+            "variant_id",
+            "tissue",
+            "label",
+            "chromosome",
+            "position",
+            "locus_id",
+        }
+    ),
 ) -> tuple[str, ...]:
     """Return the column subset for a config, after applying lens masks.
 
@@ -147,8 +158,9 @@ def _instantiate_classifier(
         return _LightGBMMarker()
     if config.classifier == "tabpfn_wide":
         try:
-            from tabpfn import TabPFNClassifier  # noqa: PLC0415
-        except ImportError:
+            tabpfn = import_module("tabpfn")
+            TabPFNClassifier = tabpfn.TabPFNClassifier
+        except (ImportError, AttributeError):
             _LOG.warning(
                 "A5 (TabPFN-Wide) skipped: `tabpfn` not installed. "
                 "Run `uv add tabpfn` to enable, or accept the manuscript caveat "
@@ -166,18 +178,18 @@ class _LightGBMMarker:
     """Sentinel that the runner should call FLAML+LightGBM rather than a
     plug-in classifier. Implements the Protocol trivially (never called)."""
 
-    def fit(self, X: np.ndarray, y: np.ndarray) -> _LightGBMMarker:
+    def fit(self, X: FloatArray, y: IntArray) -> _LightGBMMarker:
         return self
 
-    def predict_proba(self, X: np.ndarray) -> np.ndarray:
+    def predict_proba(self, X: FloatArray) -> FloatArray:
         raise RuntimeError("_LightGBMMarker.predict_proba should never be called")
 
 
 def _run_one_fold(
     config: AblationConfig,
     fold_idx: int,
-    train_idx: np.ndarray,
-    val_idx: np.ndarray,
+    train_idx: IntArray,
+    val_idx: IntArray,
     df: pl.DataFrame,
     feature_cols: tuple[str, ...],
     label_col: str,
@@ -207,13 +219,28 @@ def _run_one_fold(
     groups_train = train_df[locus_col].to_numpy().astype(np.int64)
     tissues_val = val_df[tissue_col].to_numpy()
 
-    # Train
-    if config.classifier == "lightgbm":
-        automl, _ = train_with_flaml(
-            X_train=X_train, y_train=y_train, groups_train=groups_train,
-            feature_names=feature_cols, time_budget_s=time_budget_s, seed=seed,
+    # Train.  The L5 backends share a ``train_model`` dispatcher (v2.1 §2.5):
+    # lightgbm -> flaml_lgbm (default), flaml_catboost (A6), autogluon (A7).
+    # Non-backend classifiers (e.g. tabpfn_wide for A5) go through the
+    # _instantiate_classifier fallback.
+    _BACKEND_MAP = {
+        "lightgbm": "flaml_lgbm",
+        "flaml_lgbm": "flaml_lgbm",
+        "flaml_catboost": "flaml_catboost",
+        "autogluon": "autogluon",
+    }
+    if config.classifier in _BACKEND_MAP:
+        backend = _BACKEND_MAP[config.classifier]
+        model, _ = train_model(
+            backend=backend,  # type: ignore[arg-type]
+            X_train=X_train,
+            y_train=y_train,
+            groups_train=groups_train,
+            feature_names=feature_cols,
+            time_budget_s=time_budget_s,
+            seed=seed,
         )
-        val_probs = automl.predict_proba(X_val)
+        val_probs = model.predict_proba(X_val)
     else:
         clf = _instantiate_classifier(config, seed=seed)
         if clf is None:
@@ -245,13 +272,18 @@ def _run_one_fold(
             _LOG.debug(
                 "Fold %d: in-fold cal half has tissues with < %d samples (%s); "
                 "skipping coverage check for those.",
-                fold_idx, n_cal_min, dict(zip(unique_t, counts, strict=True)),
+                fold_idx,
+                n_cal_min,
+                dict(zip(unique_t, counts, strict=True)),
             )
             # Relax: only run on tissues with enough samples.
             keep_t = set(t for t, c in zip(unique_t, counts, strict=True) if c >= n_cal_min)
             if not keep_t:
-                _LOG.debug("Fold %d: no tissue has ≥ %d cal samples; coverage check skipped.",
-                           fold_idx, n_cal_min)
+                _LOG.debug(
+                    "Fold %d: no tissue has ≥ %d cal samples; coverage check skipped.",
+                    fold_idx,
+                    n_cal_min,
+                )
                 coverage_pass_frac = float("nan")
             else:
                 cal_mask = np.array([t in keep_t for t in tissues_cal])
@@ -278,10 +310,13 @@ def _run_one_fold(
             mondrian = MondrianConformalClassifier(alpha=alpha_mapie, n_cal_min=n_cal_min)
             mondrian.fit(val_probs[cal_local], y_val[cal_local], tissues_cal)
             pred_sets = mondrian.predict_set(
-                val_probs[test_local], tissues_val[test_local],
+                val_probs[test_local],
+                tissues_val[test_local],
             )
             cov_df = empirical_coverage_per_group(
-                y_val[test_local], pred_sets, tissues_val[test_local],
+                y_val[test_local],
+                pred_sets,
+                tissues_val[test_local],
             )
             audit = coverage_audit(cov_df, alpha=alpha_mapie, floor_factor=0.85)
             coverage_pass_frac = fraction_groups_passing(audit)
@@ -289,7 +324,13 @@ def _run_one_fold(
     elapsed = time.time() - t0
     _LOG.info(
         "ablation %s fold=%d AUPRC=%.4f AUROC=%.4f ECE=%.4f cov_pass=%.3f (%.1fs)",
-        config.id, fold_idx, fold_auprc, fold_auroc, fold_ece, coverage_pass_frac, elapsed,
+        config.id,
+        fold_idx,
+        fold_auprc,
+        fold_auroc,
+        fold_ece,
+        coverage_pass_frac,
+        elapsed,
     )
     return FoldOutcome(
         fold=fold_idx,
@@ -324,21 +365,23 @@ def run_ablation(
     whatever DataFrame is passed.
     """
     if locus_col not in df.columns:
-        raise KeyError(
-            f"df missing {locus_col!r}; call cv.locus_grouping.assign_locus_id first"
-        )
+        raise KeyError(f"df missing {locus_col!r}; call cv.locus_grouping.assign_locus_id first")
 
     feature_cols = select_feature_columns(df, config.disabled_prefixes)
     _LOG.info(
         "running ablation %s: %d features after %s mask",
-        config.id, len(feature_cols), config.disabled_prefixes or "no",
+        config.id,
+        len(feature_cols),
+        config.disabled_prefixes or "no",
     )
 
     try:
         folds = group_kfold_splits(df, n_splits=n_splits, group_col=locus_col, seed=seed)
     except ValueError as exc:
         return AblationResult(
-            config_id=config.id, fold_outcomes=(), error=f"GroupKFold failed: {exc}",
+            config_id=config.id,
+            fold_outcomes=(),
+            error=f"GroupKFold failed: {exc}",
         )
 
     outcomes: list[FoldOutcome] = []
@@ -363,7 +406,8 @@ def run_ablation(
         except Exception as exc:
             _LOG.error("ablation %s fold=%d failed: %s", config.id, k, exc)
             return AblationResult(
-                config_id=config.id, fold_outcomes=tuple(outcomes),
+                config_id=config.id,
+                fold_outcomes=tuple(outcomes),
                 error=f"fold {k} failed: {exc}",
             )
 
@@ -392,9 +436,15 @@ def run_full_matrix(
     for cid, config in configs.items():
         _LOG.info("→ Starting ablation %s (%s)", cid, config.name)
         out[cid] = run_ablation(
-            config, df,
-            label_col=label_col, tissue_col=tissue_col, locus_col=locus_col,
-            n_splits=n_splits, time_budget_s=time_budget_s, seed=seed,
-            alpha_mapie=alpha_mapie, n_cal_min=n_cal_min,
+            config,
+            df,
+            label_col=label_col,
+            tissue_col=tissue_col,
+            locus_col=locus_col,
+            n_splits=n_splits,
+            time_budget_s=time_budget_s,
+            seed=seed,
+            alpha_mapie=alpha_mapie,
+            n_cal_min=n_cal_min,
         )
     return out

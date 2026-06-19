@@ -18,8 +18,10 @@ function; we never re-derive it.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import Any, cast
 
 import numpy as np
+import numpy.typing as npt
 from scipy import stats
 
 from epispectra.spectral.features import compute_all_dft_features
@@ -27,6 +29,8 @@ from epispectra.util.logging import get_logger
 from epispectra.util.seeds import SEED
 
 _LOG = get_logger(__name__)
+
+FloatArray = npt.NDArray[np.float64]
 
 
 @dataclass(frozen=True)
@@ -38,11 +42,11 @@ class PermutationResult:
     n_permutations: int
     median_observed_F1: float
     median_permuted_F1: float
-    decision: str       # "PASS" or "DROP_F1"
+    decision: str  # "PASS" or "DROP_F1"
 
 
 def permutation_test_f1(
-    signals: list[np.ndarray],
+    signals: list[FloatArray],
     n_permutations: int = 1000,
     k_star: int | None = None,
     boundary_bins: int = 50,
@@ -94,9 +98,9 @@ def permutation_test_f1(
     # Observed F_1 per variant
     observed_F1 = np.empty(n_variants, dtype=np.float64)
     for i, x in enumerate(signals):
-        observed_F1[i] = compute_all_dft_features(
-            x, k_star=k_star, boundary_bins=boundary_bins
-        )["F_1"]
+        observed_F1[i] = compute_all_dft_features(x, k_star=k_star, boundary_bins=boundary_bins)[
+            "F_1"
+        ]
 
     # Permuted F_1: average across n_permutations for stability
     permuted_F1 = np.zeros(n_variants, dtype=np.float64)
@@ -118,10 +122,14 @@ def permutation_test_f1(
         if not np.any(np.isfinite(diffs) & (diffs != 0.0)):
             p_value = 1.0
         else:
-            result = stats.wilcoxon(
-                observed_F1, permuted_F1,
-                alternative="greater",
-                zero_method="zsplit",
+            result = cast(
+                Any,
+                stats.wilcoxon(
+                    observed_F1,
+                    permuted_F1,
+                    alternative="greater",
+                    zero_method="zsplit",
+                ),
             )
             p_value = float(result.pvalue)
 
@@ -138,7 +146,11 @@ def permutation_test_f1(
     _LOG.info(
         "DFT F1 permutation test: n=%d, perms=%d, p=%.4g, decision=%s "
         "(median observed=%.4g, median permuted=%.4g)",
-        out.n_variants, out.n_permutations, out.p_value, out.decision,
-        out.median_observed_F1, out.median_permuted_F1,
+        out.n_variants,
+        out.n_permutations,
+        out.p_value,
+        out.decision,
+        out.median_observed_F1,
+        out.median_permuted_F1,
     )
     return out

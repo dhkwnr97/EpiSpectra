@@ -33,6 +33,7 @@ def synthetic_binary() -> tuple[np.ndarray, np.ndarray]:
 
 # ----- AUPRC -----
 
+
 @pytest.mark.math
 def test_auprc_matches_sklearn(synthetic_binary: tuple[np.ndarray, np.ndarray]) -> None:
     y, s = synthetic_binary
@@ -66,6 +67,7 @@ def test_auprc_single_class_returns_nan() -> None:
 
 # ----- AUROC -----
 
+
 @pytest.mark.math
 def test_auroc_matches_sklearn(synthetic_binary: tuple[np.ndarray, np.ndarray]) -> None:
     y, s = synthetic_binary
@@ -80,6 +82,7 @@ def test_auroc_perfect_predictor_is_one() -> None:
 
 
 # ----- ECE -----
+
 
 def _hand_rolled_ece(y_true: np.ndarray, y_prob: np.ndarray, n_bins: int) -> float:
     """Hand-rolled reference: bin → weighted-mean |acc - conf|."""

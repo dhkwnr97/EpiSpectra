@@ -30,6 +30,7 @@ from epispectra.conformal.scores import nonconformity_score_classification
 
 # ----- Non-conformity score -----
 
+
 @pytest.mark.math
 def test_nonconformity_score_formula() -> None:
     """s_i = 1 − f̂(X_i)[Y_i]."""
@@ -53,6 +54,7 @@ def test_nonconformity_rejects_bad_label() -> None:
 
 
 # ----- Mondrian quantile -----
+
 
 @pytest.mark.math
 def test_quantile_finite_sample_formula() -> None:
@@ -89,8 +91,10 @@ def test_quantile_rejects_bad_alpha() -> None:
 
 # ----- MondrianConformalClassifier fit / predict -----
 
+
 def _make_calibration_data(
-    n_per_group: int = 500, seed: int = 0,
+    n_per_group: int = 500,
+    seed: int = 0,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Synthetic 2-class binary problem with 3 tissue groups."""
     rng = np.random.default_rng(seed)
@@ -98,10 +102,12 @@ def _make_calibration_data(
     # True labels uniformly 0/1
     y = rng.integers(0, 2, size=n_total)
     # Predicted probs: well-calibrated for class 1
-    probs = np.column_stack([
-        rng.beta(2, 5, size=n_total),  # p0 placeholder
-        rng.beta(2, 5, size=n_total),  # p1
-    ])
+    probs = np.column_stack(
+        [
+            rng.beta(2, 5, size=n_total),  # p0 placeholder
+            rng.beta(2, 5, size=n_total),  # p1
+        ]
+    )
     # Normalize
     probs = probs / probs.sum(axis=1, keepdims=True)
     groups = np.array(["A"] * n_per_group + ["B"] * n_per_group + ["C"] * n_per_group)
@@ -156,6 +162,7 @@ def test_mondrian_save_load_roundtrip(tmp_path: Path) -> None:
 
 # ----- Coverage guarantee (the headline test) -----
 
+
 @pytest.mark.math
 @pytest.mark.slow
 def test_marginal_coverage_holds_on_average() -> None:
@@ -189,7 +196,9 @@ def test_marginal_coverage_holds_on_average() -> None:
         groups_test = np.array(["A"] * n_test)
 
         clf = MondrianConformalClassifier(alpha=alpha, n_cal_min=10).fit(
-            probs_cal, y_cal, groups_cal,
+            probs_cal,
+            y_cal,
+            groups_cal,
         )
         sets = clf.predict_set(probs_test, groups_test)
         covered = sum(int(y_test[i]) in sets[i] for i in range(n_test))
@@ -199,27 +208,30 @@ def test_marginal_coverage_holds_on_average() -> None:
     # 2-sigma slack on a Bernoulli mean of size 100 trials × n_test=200
     se = math.sqrt(0.9 * 0.1 / (100 * n_test))
     assert mean_coverage >= 1.0 - alpha - 3.0 * se, (
-        f"mean coverage {mean_coverage:.4f} below 1-α={1-alpha:.4f} target "
-        f"(slack 3·SE={3*se:.4f})"
+        f"mean coverage {mean_coverage:.4f} below 1-α={1 - alpha:.4f} target "
+        f"(slack 3·SE={3 * se:.4f})"
     )
 
 
 # ----- Coverage audit -----
 
+
 def test_coverage_audit_threshold() -> None:
-    df = pl.DataFrame({
-        "tissue": ["A", "B", "C"],
-        "n_test": [100, 100, 100],
-        "n_covered": [90, 80, 76],   # 0.90, 0.80, 0.76
-        "coverage": [0.90, 0.80, 0.76],
-        "coverage_ci_low_95": [0.85, 0.75, 0.70],
-        "coverage_ci_high_95": [0.94, 0.85, 0.81],
-    })
+    df = pl.DataFrame(
+        {
+            "tissue": ["A", "B", "C"],
+            "n_test": [100, 100, 100],
+            "n_covered": [90, 80, 76],  # 0.90, 0.80, 0.76
+            "coverage": [0.90, 0.80, 0.76],
+            "coverage_ci_low_95": [0.85, 0.75, 0.70],
+            "coverage_ci_high_95": [0.94, 0.85, 0.81],
+        }
+    )
     audit = coverage_audit(df, alpha=0.10, floor_factor=0.85)
     # floor = 0.85 * 0.90 = 0.765
     assert audit["A"] is True
     assert audit["B"] is True
-    assert audit["C"] is False   # 0.76 < 0.765? Actually 0.76 < 0.765 → False
+    assert audit["C"] is False  # 0.76 < 0.765? Actually 0.76 < 0.765 → False
     assert fraction_groups_passing(audit) == pytest.approx(2.0 / 3.0)
 
 
@@ -227,8 +239,16 @@ def test_empirical_coverage_per_group_simple() -> None:
     """Manual count: 5 samples per group, 4 covered ⇒ 0.8."""
     y_true = np.array([0, 1, 0, 1, 0, 1, 0, 1, 0, 1])
     pred_sets: list[set[int]] = [
-        {0, 1}, {1}, {0}, {0}, {0},        # group A: covered = [T, T, T, F, T] = 4/5
-        {1}, {0, 1}, {1}, {0, 1}, {0, 1},  # group B: covered = [T, T, T, T, T] = 5/5
+        {0, 1},
+        {1},
+        {0},
+        {0},
+        {0},  # group A: covered = [T, T, T, F, T] = 4/5
+        {1},
+        {0, 1},
+        {1},
+        {0, 1},
+        {0, 1},  # group B: covered = [T, T, T, T, T] = 5/5
     ]
     groups = np.array(["A"] * 5 + ["B"] * 5)
     df = empirical_coverage_per_group(y_true, pred_sets, groups)
@@ -239,12 +259,13 @@ def test_empirical_coverage_per_group_simple() -> None:
 def test_empirical_coverage_ci_via_clopper_pearson() -> None:
     """Independent reference: scipy.stats.binomtest.proportion_ci."""
     y_true = np.array([1, 1, 1, 1, 0])
-    sets: list[set[int]] = [{1}, {1}, {1}, {1}, {1}]   # 4/5 covered
+    sets: list[set[int]] = [{1}, {1}, {1}, {1}, {1}]  # 4/5 covered
     groups = np.array(["A"] * 5)
     df = empirical_coverage_per_group(y_true, sets, groups)
 
     expected_ci = stats.binomtest(k=4, n=5).proportion_ci(
-        confidence_level=0.95, method="exact",
+        confidence_level=0.95,
+        method="exact",
     )
     assert df["coverage_ci_low_95"][0] == pytest.approx(expected_ci.low, rel=1e-9)
     assert df["coverage_ci_high_95"][0] == pytest.approx(expected_ci.high, rel=1e-9)

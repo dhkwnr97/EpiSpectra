@@ -9,9 +9,11 @@ from __future__ import annotations
 
 import logging
 from datetime import UTC, datetime
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 import yaml
 
 from epispectra.util.paths import MANIFESTS_ROOT
@@ -39,6 +41,34 @@ def get_logger(name: str) -> logging.Logger:
     return logger
 
 
+def _to_yaml_safe(obj: Any) -> Any:
+    """Convert numpy / pathlib / container objects into yaml.safe_dump-safe types."""
+    # Handle NumPy objects before Python scalar isinstance checks.
+    # In some NumPy/Python combinations, isinstance(np.float64(...), float) is True.
+    if isinstance(obj, np.generic):
+        return _to_yaml_safe(obj.item())
+
+    if isinstance(obj, np.ndarray):
+        return _to_yaml_safe(obj.tolist())
+
+    if obj is None or type(obj) in {str, int, float, bool}:
+        return obj
+
+    if isinstance(obj, Path):
+        return str(obj)
+
+    if isinstance(obj, Mapping):
+        return {
+            str(_to_yaml_safe(k)): _to_yaml_safe(v)
+            for k, v in obj.items()
+        }
+
+    if isinstance(obj, (list, tuple, set, frozenset)):
+        return [_to_yaml_safe(v) for v in obj]
+
+    return str(obj)
+
+
 def append_run_log(
     record: dict[str, Any],
     path: Path = MANIFESTS_ROOT / "run_log.md",
@@ -57,7 +87,9 @@ def append_run_log(
     )
 
     path.parent.mkdir(parents=True, exist_ok=True)
-    block = yaml.safe_dump([record], sort_keys=False, default_flow_style=False)
+    
+    safe_record = _to_yaml_safe(record)
+    block = yaml.safe_dump([safe_record], sort_keys=False, default_flow_style=False)
 
     with path.open("a", encoding="utf-8") as fh:
         fh.write(block)

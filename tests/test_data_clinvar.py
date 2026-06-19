@@ -24,7 +24,7 @@ from epispectra.data.sources import Source
 def _make_synthetic_clinvar(tmp_path: Path) -> Path:
     """Write a minimal ClinVar-shaped VCF (no index needed; we iterate, not fetch)."""
     header = pysam.VariantHeader()
-    header.add_line('##fileformat=VCFv4.2')
+    header.add_line("##fileformat=VCFv4.2")
     header.info.add("CLNREVSTAT", ".", "String", "ClinVar review status")
     header.info.add("CLNSIG", ".", "String", "ClinVar clinical significance")
     header.info.add("MC", ".", "String", "Molecular consequence (SO_id|term)")
@@ -35,7 +35,9 @@ def _make_synthetic_clinvar(tmp_path: Path) -> Path:
     with pysam.VariantFile(str(vcf_path), "w", header=header) as vcf:
         # Non-coding SNV, two-star review — KEEP
         rec = vcf.new_record(
-            contig="1", start=99, stop=100,
+            contig="1",
+            start=99,
+            stop=100,
             alleles=("A", "G"),
             id="rs1",
             info={
@@ -48,7 +50,9 @@ def _make_synthetic_clinvar(tmp_path: Path) -> Path:
 
         # Coding SNV (missense) — DROP under noncoding_only=True
         rec = vcf.new_record(
-            contig="1", start=199, stop=200,
+            contig="1",
+            start=199,
+            stop=200,
             alleles=("C", "T"),
             id="rs2",
             info={
@@ -61,7 +65,9 @@ def _make_synthetic_clinvar(tmp_path: Path) -> Path:
 
         # Multi-allelic — DROP regardless
         rec = vcf.new_record(
-            contig="2", start=299, stop=300,
+            contig="2",
+            start=299,
+            stop=300,
             alleles=("A", "G", "T"),
             id="rs3",
             info={
@@ -74,7 +80,9 @@ def _make_synthetic_clinvar(tmp_path: Path) -> Path:
 
         # Low review status (single submitter) — DROP
         rec = vcf.new_record(
-            contig="2", start=399, stop=400,
+            contig="2",
+            start=399,
+            stop=400,
             alleles=("G", "A"),
             id="rs4",
             info={
@@ -132,8 +140,14 @@ def test_clinvar_emits_canonical_schema(tmp_path: Path) -> None:
     vcf_path = _make_synthetic_clinvar(tmp_path)
     df = load_clinvar_noncoding(vcf_path)
     assert df.columns == [
-        "variant_id", "chromosome", "position", "ref", "alt",
-        "rsid", "clinvar_significance", "source_dataset",
+        "variant_id",
+        "chromosome",
+        "position",
+        "ref",
+        "alt",
+        "rsid",
+        "clinvar_significance",
+        "source_dataset",
     ]
     assert isinstance(df.schema["position"], pl.Int64)
 

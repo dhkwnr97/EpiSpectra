@@ -24,14 +24,16 @@ def test_duckdb_view_over_variants_parquet(tmp_path: Path) -> None:
     db_path = tmp_path / "epispectra.duckdb"
 
     # Write a tiny canonical-shape `variants` parquet.
-    variants = pl.DataFrame({
-        "variant_id": ["chr1_100_A_G", "chr2_200_C_T", "chr8_300_G_A"],
-        "chromosome": ["chr1", "chr2", "chr8"],
-        "position": [100, 200, 300],
-        "ref": ["A", "C", "G"],
-        "alt": ["G", "T", "A"],
-        "source_dataset": ["test", "test", "test"],
-    })
+    variants = pl.DataFrame(
+        {
+            "variant_id": ["chr1_100_A_G", "chr2_200_C_T", "chr8_300_G_A"],
+            "chromosome": ["chr1", "chr2", "chr8"],
+            "position": [100, 200, 300],
+            "ref": ["A", "C", "G"],
+            "alt": ["G", "T", "A"],
+            "source_dataset": ["test", "test", "test"],
+        }
+    )
     write_parquet_atomic(variants, parquet_root / "variants" / "test.parquet")
 
     views = (ViewSpec("variants", "variants/*.parquet"),)

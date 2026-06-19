@@ -7,7 +7,7 @@ Drop these files into `F:\Claude_cw\EpiSpectra\` (preserving the tree under `.cl
 - **Claude Code** ≥ 2.x (the version that supports `.claude/skills/` and per-folder `agents/`).
 - **`uv`** installed (`curl -LsSf https://astral.sh/uv.sh | sh` on Mac/Linux; `winget install astral-sh.uv` on Windows).
 - **Node.js** ≥ 18 (only for installing MCP servers via `claude mcp add` / `npx`).
-- **R 4.4** with `susieR ≥ 0.12.35` and `reticulate ≥ 1.35` installed in advance (the fSuSiE bridge will not work without this; install via R: `install.packages(c("susieR", "reticulate"))`).
+- **R 4.4** with `susieR ≥ 0.12.35` installed in advance (the L1a SuSiE-RSS bridge will not work without this; install via R: `install.packages("susieR")`). v0.3.1 calls the R bridge via a JSON-IPC subprocess, so `reticulate` is no longer required.
 
 ## 1. Copy the folder into your project root
 

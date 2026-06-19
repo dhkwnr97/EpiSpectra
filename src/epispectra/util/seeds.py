@@ -34,7 +34,7 @@ def set_global_seed(seed: int = SEED) -> None:
     os.environ["PYTHONHASHSEED"] = str(seed)
 
     try:
-        import torch  # noqa: PLC0415  (lazy import is intentional)
+        import torch
     except ImportError:
         return
 

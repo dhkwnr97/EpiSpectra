@@ -45,7 +45,9 @@ def test_paired_bootstrap_positive_diff_ci_excludes_zero() -> None:
 def test_paired_bootstrap_shape_mismatch_raises() -> None:
     with pytest.raises(ValueError, match="shape mismatch"):
         paired_bootstrap_delta_perfold(
-            np.array([0.8, 0.9]), np.array([0.7]), n_boot=100,
+            np.array([0.8, 0.9]),
+            np.array([0.7]),
+            n_boot=100,
         )
 
 
@@ -57,12 +59,15 @@ def test_paired_bootstrap_too_few_folds_raises() -> None:
 def test_paired_bootstrap_invalid_confidence_level_raises() -> None:
     with pytest.raises(ValueError, match="confidence_level"):
         paired_bootstrap_delta_perfold(
-            np.array([0.8, 0.9]), np.array([0.7, 0.8]),
-            n_boot=100, confidence_level=1.5,
+            np.array([0.8, 0.9]),
+            np.array([0.7, 0.8]),
+            n_boot=100,
+            confidence_level=1.5,
         )
 
 
 # ----- Stratified bootstrap -----
+
 
 @pytest.mark.math
 def test_stratified_bootstrap_reproducible() -> None:

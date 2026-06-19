@@ -21,7 +21,8 @@ with `k=1, which="LA"` (largest-algebraic) is the standard tool.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from typing import Any, cast
 
 import numpy as np
 import polars as pl
@@ -51,14 +52,26 @@ class EpGraph:
     adjacency: sp.csr_matrix
     tissue: str
     resolution_bp: int
+    # Lazily-built {node_id: index}. Excluded from eq/repr. Frozen dataclass →
+    # filled once via object.__setattr__ inside the property below.
+    _index: dict[str, int] | None = field(default=None, compare=False, repr=False)
 
     @property
     def n_nodes(self) -> int:
         return len(self.node_ids)
 
+    @property
+    def node_to_index(self) -> dict[str, int]:
+        """O(1) {node_id: index} map, built once and cached on first access."""
+        idx = object.__getattribute__(self, "_index")
+        if idx is None:
+            idx = {nid: i for i, nid in enumerate(self.node_ids)}
+            object.__setattr__(self, "_index", idx)
+        return idx
+
     def node_index(self, node_id: str) -> int:
-        """Index of a node by ID; O(n) — use `node_to_index` for repeated lookups."""
-        return self.node_ids.index(node_id)
+        """O(1) index of a node by ID."""
+        return self.node_to_index[node_id]
 
 
 def build_ep_graph(
@@ -135,7 +148,7 @@ def combinatorial_laplacian(graph: EpGraph) -> sp.csr_matrix:
     A = graph.adjacency
     degrees = np.asarray(A.sum(axis=1)).reshape(-1)
     D = sp.diags(degrees, format="csr")
-    return (D - A).tocsr()
+    return cast(Any, D - A).tocsr()
 
 
 def laplacian_lambda_max(
@@ -153,13 +166,18 @@ def laplacian_lambda_max(
     Tiny graphs (`n_nodes ≤ 3`): we fall back to dense `np.linalg.eigvalsh`
     because `eigsh` requires `k ≤ n − 1` and is unreliable below that.
     """
-    n = L.shape[0]
+    n, _ = cast(tuple[int, int], L.shape)
     if n <= 3:
         lam = np.linalg.eigvalsh(L.toarray())
         return float(lam[-1])
     # which="LA" = largest algebraic
-    eigvals = spla.eigsh(
-        L, k=1, which="LA", tol=tol, maxiter=max_iter, return_eigenvectors=False,
+    eigvals = cast(Any, spla.eigsh)(
+        L,
+        k=1,
+        which="LA",
+        tol=tol,
+        maxiter=max_iter,
+        return_eigenvectors=False,
     )
     return float(eigvals[0])
 
@@ -174,7 +192,7 @@ def rescaled_laplacian(L: sp.csr_matrix) -> tuple[sp.csr_matrix, float]:
     return `L̃ = -I`, which is the zero-curvature limit — `apply_heat_kernel`
     handles this without diverging.
     """
-    n = L.shape[0]
+    n, _ = cast(tuple[int, int], L.shape)
     lam_max = laplacian_lambda_max(L)
     if lam_max <= 0.0:
         # All-zero Laplacian (no edges or all-zero weights). exp(0) = 1, so
@@ -184,4 +202,4 @@ def rescaled_laplacian(L: sp.csr_matrix) -> tuple[sp.csr_matrix, float]:
         # sentinel here for transparency.
         return (-sp.eye(n, format="csr"), 0.0)
     L_tilde = (L * (2.0 / lam_max)) - sp.eye(n, format="csr")
-    return (L_tilde.tocsr(), lam_max)
+    return (cast(Any, L_tilde).tocsr(), lam_max)

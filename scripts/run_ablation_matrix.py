@@ -42,13 +42,16 @@ app = typer.Typer(no_args_is_help=True)
 @app.command()
 def run(
     features: Path = typer.Option(
-        Path("epispectra_data/processed/features/all.parquet"), "--features",
+        Path("epispectra_data/processed/features/all.parquet"),
+        "--features",
     ),
     labels: Path = typer.Option(
-        Path("epispectra_data/processed/labels/ground_truth.parquet"), "--labels",
+        Path("epispectra_data/processed/labels/ground_truth.parquet"),
+        "--labels",
     ),
     out_report: Path = typer.Option(
-        Path("intfiles/phase_5_ablation_report.md"), "--out-report",
+        Path("intfiles/phase_5_ablation_report.md"),
+        "--out-report",
     ),
     time_budget_s: int = typer.Option(120, "--time-budget-s"),
     alpha_mapie: float = typer.Option(0.10, "--alpha-mapie"),
@@ -57,7 +60,8 @@ def run(
     seed: int = typer.Option(SEED, "--seed"),
     locus_window_kb: int = typer.Option(500, "--locus-window-kb"),
     skip_tabpfn_if_missing: bool = typer.Option(
-        True, "--skip-tabpfn-if-missing/--require-tabpfn",
+        True,
+        "--skip-tabpfn-if-missing/--require-tabpfn",
         help="If tabpfn is not installed, run only A0..A4 instead of failing.",
     ),
 ) -> None:
@@ -65,7 +69,10 @@ def run(
     set_global_seed(seed)
     _LOG.info(
         "M4 ablation matrix: features=%s labels=%s seed=%d time_budget=%ds",
-        features, labels, seed, time_budget_s,
+        features,
+        labels,
+        seed,
+        time_budget_s,
     )
 
     feat = pl.read_parquet(features)
@@ -78,13 +85,14 @@ def run(
     assert_no_chromosome_leak(train_df, holdout_df)
     _LOG.info(
         "After chromosome holdout: train=%d, holdout=%d",
-        train_df.height, holdout_df.height,
+        train_df.height,
+        holdout_df.height,
     )
 
     configs = dict(ABLATIONS)
     if skip_tabpfn_if_missing:
         try:
-            import tabpfn  # noqa: F401, PLC0415
+            import tabpfn  # noqa: F401
         except ImportError:
             _LOG.warning(
                 "tabpfn not installed; dropping A5 from this run (caveat: A5 will not appear in the report)."
@@ -92,43 +100,54 @@ def run(
             configs.pop("A5", None)
 
     results = run_full_matrix(
-        configs, train_df,
-        n_splits=5, time_budget_s=time_budget_s, seed=seed,
-        alpha_mapie=alpha_mapie, n_cal_min=n_cal_min,
+        configs,
+        train_df,
+        n_splits=5,
+        time_budget_s=time_budget_s,
+        seed=seed,
+        alpha_mapie=alpha_mapie,
+        n_cal_min=n_cal_min,
     )
 
     contrast_df = build_contrast_table(results, n_boot=n_boot, seed=seed)
     write_ablation_report(
-        results, contrast_df, out_path=out_report,
-        n_boot=n_boot, seed=seed,
+        results,
+        contrast_df,
+        out_path=out_report,
+        n_boot=n_boot,
+        seed=seed,
         dataset_label=str(features),
     )
     _LOG.info("Wrote M4 report → %s", out_report)
 
     # Per-config run-log entries
     for cid, res in results.items():
-        append_run_log({
-            "phase": "M4",
-            "step": "run_ablation_matrix",
-            "config_id": cid,
-            "summary": res.summary_dict(),
-            "n_train": train_df.height,
-            "n_holdout": holdout_df.height,
-            "seed": seed,
-            "time_budget_s": time_budget_s,
-            "alpha_mapie": alpha_mapie,
-            "n_cal_min": n_cal_min,
-        })
+        append_run_log(
+            {
+                "phase": "M4",
+                "step": "run_ablation_matrix",
+                "config_id": cid,
+                "summary": res.summary_dict(),
+                "n_train": train_df.height,
+                "n_holdout": holdout_df.height,
+                "seed": seed,
+                "time_budget_s": time_budget_s,
+                "alpha_mapie": alpha_mapie,
+                "n_cal_min": n_cal_min,
+            }
+        )
 
     # Top-level contrast summary
-    append_run_log({
-        "phase": "M4",
-        "step": "ablation_contrasts",
-        "n_boot": n_boot,
-        "seed": seed,
-        "contrasts": contrast_df.to_dicts(),
-        "report_path": str(out_report),
-    })
+    append_run_log(
+        {
+            "phase": "M4",
+            "step": "ablation_contrasts",
+            "n_boot": n_boot,
+            "seed": seed,
+            "contrasts": contrast_df.to_dicts(),
+            "report_path": str(out_report),
+        }
+    )
 
 
 if __name__ == "__main__":

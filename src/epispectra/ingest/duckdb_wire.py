@@ -101,8 +101,9 @@ def build_central_duckdb(
     if overwrite and db_path.exists():
         db_path.unlink()
 
-    _LOG.info("Building DuckDB at %s (parquet_root=%s, %d views)",
-              db_path, parquet_root, len(views))
+    _LOG.info(
+        "Building DuckDB at %s (parquet_root=%s, %d views)", db_path, parquet_root, len(views)
+    )
 
     con = duckdb.connect(str(db_path))
 
@@ -115,12 +116,15 @@ def build_central_duckdb(
         if not matched:
             _LOG.warning(
                 "View %s: no parquet files match %s — skipping",
-                spec.name, full_glob,
+                spec.name,
+                full_glob,
             )
             continue
         try:
-            con.execute(f'CREATE OR REPLACE VIEW "{spec.name}" AS '
-                        f"SELECT * FROM read_parquet('{full_glob}')")
+            con.execute(
+                f'CREATE OR REPLACE VIEW "{spec.name}" AS '
+                f"SELECT * FROM read_parquet('{full_glob}')"
+            )
             count = con.execute(f'SELECT count(*) FROM "{spec.name}"').fetchone()
             _LOG.info("View %s: %s rows", spec.name, count[0] if count else "?")
         except duckdb.Error as exc:

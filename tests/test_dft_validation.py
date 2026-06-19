@@ -32,7 +32,10 @@ def test_permutation_detects_real_high_freq_content() -> None:
         signals.append(x)
 
     result = permutation_test_f1(
-        signals, n_permutations=50, boundary_bins=0, p_threshold=0.05,
+        signals,
+        n_permutations=50,
+        boundary_bins=0,
+        p_threshold=0.05,
     )
     # Permutation destroys the periodicity → observed F_1 should be significantly larger
     assert result.decision == "PASS", (

@@ -14,14 +14,18 @@ must match `booster.predict(...)` to `rtol = 1e-6`. This is asserted in
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
 import numpy as np
+import numpy.typing as npt
 
 from epispectra.util.logging import get_logger
 
 _LOG = get_logger(__name__)
+
+FloatArray = npt.NDArray[np.float32 | np.float64]
 
 
 def export_onnx(
@@ -59,8 +63,8 @@ def export_onnx(
     unaffected for users who only run inference (not export).
     """
     try:
-        from onnxmltools.convert import convert_lightgbm  # noqa: PLC0415
-        from skl2onnx.common.data_types import FloatTensorType  # noqa: PLC0415
+        from onnxmltools.convert import convert_lightgbm
+        from skl2onnx.common.data_types import FloatTensorType
     except ImportError as exc:
         raise ImportError(
             "ONNX export requires `onnxmltools` and `skl2onnx`. Install via "
@@ -71,7 +75,9 @@ def export_onnx(
 
     _LOG.info(
         "Exporting LightGBM → ONNX (n_features=%d, opset=%d, path=%s)",
-        n_features, opset, onnx_path,
+        n_features,
+        opset,
+        onnx_path,
     )
     onnx_model = convert_lightgbm(
         booster,
@@ -86,7 +92,7 @@ def export_onnx(
 def parity_check_against_booster(
     booster: Any,
     onnx_path: Path,
-    X_sample: np.ndarray,
+    X_sample: FloatArray,
     rtol: float = 1e-6,
     atol: float = 1e-7,
 ) -> dict[str, float]:
@@ -105,7 +111,7 @@ def parity_check_against_booster(
     ImportError
         If `onnxruntime` is not installed.
     """
-    import onnxruntime as ort  # noqa: PLC0415
+    import onnxruntime as ort
 
     X = np.asarray(X_sample, dtype=np.float32)
     if X.ndim != 2:
@@ -129,7 +135,7 @@ def parity_check_against_booster(
     # convention is (label, probabilities[dict-per-row]).
     onnx_pos = None
     for out in outputs:
-        if isinstance(out, np.ndarray) and out.dtype in (np.float32, np.float64):
+        if isinstance(out, np.ndarray) and np.issubdtype(out.dtype, np.floating):
             if out.ndim == 2 and out.shape[1] == 2:
                 onnx_pos = out[:, 1].astype(np.float64)
                 break
@@ -137,8 +143,20 @@ def parity_check_against_booster(
                 onnx_pos = out.astype(np.float64)
                 break
     if onnx_pos is None:
-        # Fall back: assume probabilities live at index 1 (typical for ZipMap output)
-        onnx_pos = np.asarray([float(d[1]) for d in outputs[1]], dtype=np.float64)
+        # Fall back: ZipMap often returns a list of class-probability mappings.
+        zipmap_output = outputs[1] if len(outputs) > 1 else None
+        if not isinstance(zipmap_output, (list, tuple)):
+            raise AssertionError(
+                f"ONNX parity check could not find probability output among {output_names}"
+            )
+        probabilities: list[float] = []
+        for item in zipmap_output:
+            if not isinstance(item, Mapping):
+                raise AssertionError(
+                    f"ONNX ZipMap output item is {type(item).__name__}, expected mapping"
+                )
+            probabilities.append(float(item[1]))
+        onnx_pos = np.asarray(probabilities, dtype=np.float64)
 
     max_abs = float(np.max(np.abs(native_pos - onnx_pos)))
     max_rel = float(np.max(np.abs(native_pos - onnx_pos) / (np.abs(native_pos) + atol)))

@@ -32,9 +32,7 @@ def _parse_variant_id(variant: str) -> tuple[str, int, str, str]:
     """`chr1_12345_A_G` → ('chr1', 12345, 'A', 'G'). Raises on malformed."""
     parts = variant.split("_")
     if len(parts) != 4:
-        raise typer.BadParameter(
-            f"variant must be 'chrN_pos_ref_alt', got {variant!r}"
-        )
+        raise typer.BadParameter(f"variant must be 'chrN_pos_ref_alt', got {variant!r}")
     chrom, pos_s, ref, alt = parts
     try:
         pos = int(pos_s)
@@ -58,7 +56,7 @@ def validate_data_cmd(
     Prints a list of present + missing files with a download URL hint per missing
     item. EpiSpectra never auto-downloads — you collect manually.
     """
-    from epispectra.facade import EpiSpectra  # noqa: PLC0415
+    from epispectra.facade import EpiSpectra
 
     es = EpiSpectra(data_root=data_root)
     report = es.validate_data()
@@ -84,7 +82,8 @@ def score_cmd(
     ),
     data_root: Path = typer.Option(Path("epispectra_data"), "--data-root"),
     artifacts_dir: Path = typer.Option(
-        Path("epispectra_data/artifacts"), "--artifacts-dir",
+        Path("epispectra_data/artifacts"),
+        "--artifacts-dir",
     ),
     features_parquet: Path = typer.Option(
         Path("epispectra_data/processed/features/all.parquet"),
@@ -92,7 +91,7 @@ def score_cmd(
     ),
 ) -> None:
     """Score one variant through L1 → L6."""
-    from epispectra.facade import ArtifactsNotFoundError, EpiSpectra  # noqa: PLC0415
+    from epispectra.facade import ArtifactsNotFoundError, EpiSpectra
 
     # Validate format early
     _parse_variant_id(variant)
@@ -122,7 +121,8 @@ def score_batch_cmd(
     out: Path = typer.Option(Path("scores.tsv"), "--out", help="Output TSV path."),
     data_root: Path = typer.Option(Path("epispectra_data"), "--data-root"),
     artifacts_dir: Path = typer.Option(
-        Path("epispectra_data/artifacts"), "--artifacts-dir",
+        Path("epispectra_data/artifacts"),
+        "--artifacts-dir",
     ),
     features_parquet: Path = typer.Option(
         Path("epispectra_data/processed/features/all.parquet"),
@@ -130,15 +130,13 @@ def score_batch_cmd(
     ),
 ) -> None:
     """Score many variants from a TSV."""
-    import polars as pl  # noqa: PLC0415
+    import polars as pl
 
-    from epispectra.facade import ArtifactsNotFoundError, EpiSpectra  # noqa: PLC0415
+    from epispectra.facade import ArtifactsNotFoundError, EpiSpectra
 
     df = pl.read_csv(variants_tsv, separator="\t")
     if "variant_id" not in df.columns:
-        raise typer.BadParameter(
-            f"variants_tsv {variants_tsv} must contain a `variant_id` column"
-        )
+        raise typer.BadParameter(f"variants_tsv {variants_tsv} must contain a `variant_id` column")
     variants = df["variant_id"].to_list()
 
     es = EpiSpectra(
@@ -161,7 +159,8 @@ def score_batch_cmd(
 def cache_status_cmd(
     data_root: Path = typer.Option(Path("epispectra_data"), "--data-root"),
     artifacts_dir: Path = typer.Option(
-        Path("epispectra_data/artifacts"), "--artifacts-dir",
+        Path("epispectra_data/artifacts"),
+        "--artifacts-dir",
     ),
     features_parquet: Path = typer.Option(
         Path("epispectra_data/processed/features/all.parquet"),
@@ -169,7 +168,7 @@ def cache_status_cmd(
     ),
 ) -> None:
     """Show AlphaGenome Zarr cache occupancy + manifest health."""
-    from epispectra.facade import EpiSpectra  # noqa: PLC0415
+    from epispectra.facade import EpiSpectra
 
     es = EpiSpectra(
         data_root=data_root,
@@ -186,7 +185,7 @@ def serve_mcp_cmd(
     stdio: bool = typer.Option(False, "--stdio"),
 ) -> None:
     """Run the FastMCP server (M5)."""
-    from epispectra.shell.mcp_server import main_http, main_stdio  # noqa: PLC0415
+    from epispectra.shell.mcp_server import main_http, main_stdio
 
     if stdio:
         main_stdio()

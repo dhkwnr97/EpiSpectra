@@ -23,7 +23,7 @@ def build_fastapi() -> FastAPI:
     The MCP server itself is mounted by `mcp.http_app()` (FastMCP 2.7+).
     Health + info endpoints sit alongside.
     """
-    from epispectra.shell.mcp_server import mcp  # noqa: PLC0415
+    from epispectra.shell.mcp_server import mcp
 
     # FastMCP's HTTP app — newer versions expose `http_app()`; fall back to
     # creating a thin FastAPI that runs the MCP over the http transport in a
@@ -36,7 +36,7 @@ def build_fastapi() -> FastAPI:
             title="EpiSpectra MCP",
             version="0.5.0",
             description="Non-coding variant interpretation MCP server. "
-                        "7 typed tools. LLM is NOT in the scientific loop.",
+            "7 typed tools. LLM is NOT in the scientific loop.",
         )
         app.mount("/mcp", sub_app)
     except AttributeError:
@@ -69,6 +69,7 @@ def build_fastapi() -> FastAPI:
             "knowledge_mcps_config": "configs/mcp_servers.json",
         }
 
+    _ = (health, info)
     return app
 
 

@@ -26,10 +26,28 @@ import polars as pl
 
 # Authoritative chromosome lists. Train = autosomes minus chr8, chr22, plus chrX/Y.
 TRAIN_CHROMOSOMES: tuple[str, ...] = (
-    "chr1", "chr2", "chr3", "chr4", "chr5", "chr6", "chr7",
-    "chr9", "chr10", "chr11", "chr12", "chr13", "chr14", "chr15",
-    "chr16", "chr17", "chr18", "chr19", "chr20", "chr21",
-    "chrX", "chrY",
+    "chr1",
+    "chr2",
+    "chr3",
+    "chr4",
+    "chr5",
+    "chr6",
+    "chr7",
+    "chr9",
+    "chr10",
+    "chr11",
+    "chr12",
+    "chr13",
+    "chr14",
+    "chr15",
+    "chr16",
+    "chr17",
+    "chr18",
+    "chr19",
+    "chr20",
+    "chr21",
+    "chrX",
+    "chrY",
 )
 HOLDOUT_CHROMOSOMES: tuple[str, ...] = ("chr8", "chr22")
 EXPANDED_HOLDOUT_CHROMOSOMES: tuple[str, ...] = ("chr8", "chr18", "chr22")
@@ -75,9 +93,7 @@ def chromosome_holdout(
         (would be a project-rule violation; defensive guard).
     """
     if chrom_col not in variants.columns:
-        raise KeyError(
-            f"variants must contain {chrom_col!r}; got {variants.columns}"
-        )
+        raise KeyError(f"variants must contain {chrom_col!r}; got {variants.columns}")
 
     holdout_set = set(holdout_chroms)
     train_set = set(TRAIN_CHROMOSOMES) - holdout_set
@@ -91,9 +107,7 @@ def chromosome_holdout(
     # Defensive guard: no chromosome can be in both train_set AND holdout_set
     overlap = train_set & holdout_set
     if overlap:
-        raise ValueError(
-            f"train/holdout chromosome overlap: {sorted(overlap)} — refuse to split"
-        )
+        raise ValueError(f"train/holdout chromosome overlap: {sorted(overlap)} — refuse to split")
 
     train = variants.filter(pl.col(chrom_col).is_in(list(train_set)))
     holdout = variants.filter(pl.col(chrom_col).is_in(list(holdout_set)))
@@ -135,9 +149,7 @@ def split_holdout_for_calibration(
     byte-identical splits across re-runs.
     """
     if tissue_col not in holdout.columns:
-        raise KeyError(
-            f"holdout must contain {tissue_col!r}; got {holdout.columns}"
-        )
+        raise KeyError(f"holdout must contain {tissue_col!r}; got {holdout.columns}")
 
     rng = np.random.default_rng(seed)
     cal_parts: list[pl.DataFrame] = []

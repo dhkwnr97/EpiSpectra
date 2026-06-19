@@ -43,6 +43,7 @@ def test_info_endpoint_lists_all_seven_tools(client: TestClient) -> None:
 
 # ----- Agent config -----
 
+
 def test_agent_config_default_mcp_url() -> None:
     cfg = AgentConfig()
     assert cfg.mcp_url.endswith("/mcp")
@@ -64,6 +65,7 @@ def test_resolve_model_explicit_overrides_env(monkeypatch: pytest.MonkeyPatch) -
 
 
 # ----- Knowledge MCPs -----
+
 
 def test_load_knowledge_mcps_default_config() -> None:
     """The shipped configs/mcp_servers.json should list pubmed/kegg/string."""

@@ -45,14 +45,10 @@ def load_knowledge_mcps(
         ) from exc
 
     if "mcp_servers" not in raw:
-        raise ValueError(
-            f"knowledge-MCP registry at {config_path} missing 'mcp_servers' object"
-        )
+        raise ValueError(f"knowledge-MCP registry at {config_path} missing 'mcp_servers' object")
     servers = raw["mcp_servers"]
     if not isinstance(servers, dict):
-        raise ValueError(
-            f"knowledge-MCP registry at {config_path} missing 'mcp_servers' object"
-        )
+        raise ValueError(f"knowledge-MCP registry at {config_path} missing 'mcp_servers' object")
 
     out: dict[str, KnowledgeMCPSpec] = {}
     for name, payload in servers.items():

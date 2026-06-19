@@ -15,30 +15,40 @@
 # Reference: docs/v2_03 §3 (ENCODE / Roadmap tissue coverage), AlphaGenome SDK
 # ontology mapping notebook.
 #
-# IMPORTANT: AlphaGenome's exact supported ontology-term list lives in the
-# SDK's model_metadata module. Before any AlphaGenome batch run, validate that
-# every term below appears in `dna_client.list_supported_ontology_terms()` (or
-# the equivalent function in your installed SDK version). The
-# `alphagenome/client.py::AlphaGenomeClient.validate_tissue` method does this
-# check automatically.
+# IMPORTANT: AlphaGenome's exact supported ontology-term list lives in live SDK
+# output metadata. Before any AlphaGenome batch run, validate that every term
+# below appears in `DnaClient.output_metadata().<modality>.ontology_curie`.
+# `alphagenome/client.py::AlphaGenomeClient.validate_tissue` does this check
+# automatically.
 
 cortex:
   ontology_terms:
     - "UBERON:0001870"   # frontal cortex
-    - "UBERON:0001950"   # neocortex
   description: "Brain cortex — primary tissue for AD case study."
-  notes: "Match Bellenguez 2022 sumstats; cross-check ENCODE brain-cortex tracks."
+  notes: "Frontal cortex is the AlphaGenome-supported brain-cortex proxy; cross-check ENCODE brain-cortex tracks."
 
-IMR-90:
+IMR90:
   ontology_terms:
     - "EFO:0001196"      # IMR-90 fibroblast cell line (EFO; AlphaGenome accepts EFO if supported)
   description: "Lung-derived fetal fibroblast cell line; the senescence reference (Sati 2020)."
   notes: "GSE130306 paired proliferating vs. OIS data. Cell line, not a tissue."
 
-LCL:
+GM12878:
   ontology_terms:
-    - "CL:0000542"       # lymphoblastoid cell line
+    - "EFO:0002784"      # GM12878 lymphoblastoid cell line(LCL) proxy; supported by AlphaGenome examples
   description: "Lymphoblastoid cell line — GoDMC mQTL match if ROSMAP T3 unavailable."
   notes: "Tissue-mismatched with brain mQTL; document in manuscript limitations."
+
+HepG2:
+  ontology_terms:
+    - "EFO:0001187"   # HepG2 hepatocellular carcinoma cell line
+  description: "Liver-derived cell line; AlphaGenome tier-1."
+  notes: "Training diversity; no tissue-matched Hi-C in dataready — use --skip-graph."
+
+HCT116:
+  ontology_terms:
+    - "EFO:0002824"   # HCT116 colorectal carcinoma cell line
+  description: "Colon cancer cell line; AlphaGenome tier-1."
+  notes: "Training diversity; no tissue-matched Hi-C in dataready — use --skip-graph."
 
 # Add new tissues here as the variant universe grows.

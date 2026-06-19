@@ -28,7 +28,10 @@ groups; same group membership up to relabeling) for any input.
 from __future__ import annotations
 
 import numpy as np
+import numpy.typing as npt
 import polars as pl
+
+IntArray = npt.NDArray[np.int64]
 
 
 class _DSU:
@@ -42,8 +45,8 @@ class _DSU:
     __slots__ = ("parent", "rank")
 
     def __init__(self, n: int) -> None:
-        self.parent: np.ndarray = np.arange(n, dtype=np.int64)
-        self.rank: np.ndarray = np.zeros(n, dtype=np.int64)
+        self.parent: IntArray = np.arange(n, dtype=np.int64)
+        self.rank: IntArray = np.zeros(n, dtype=np.int64)
 
     def find(self, x: int) -> int:
         # Path compression
@@ -114,8 +117,7 @@ def assign_locus_id(
     """
     if chrom_col not in variants.columns or pos_col not in variants.columns:
         raise KeyError(
-            f"variants must contain columns {chrom_col!r} and {pos_col!r}; "
-            f"got {variants.columns}"
+            f"variants must contain columns {chrom_col!r} and {pos_col!r}; got {variants.columns}"
         )
     if window_kb <= 0:
         raise ValueError(f"window_kb must be > 0, got {window_kb}")
@@ -128,10 +130,7 @@ def assign_locus_id(
 
     # Stable ordering inside each chromosome by position; record original index
     # so we can write the locus_id back in the input's row order.
-    sorted_view = (
-        variants.with_row_index("__orig_idx__")
-        .sort([chrom_col, pos_col])
-    )
+    sorted_view = variants.with_row_index("__orig_idx__").sort([chrom_col, pos_col])
     chroms = sorted_view[chrom_col].to_list()
     positions = np.asarray(sorted_view[pos_col].to_list(), dtype=np.int64)
     orig_idx = np.asarray(sorted_view["__orig_idx__"].to_list(), dtype=np.int64)
@@ -186,7 +185,7 @@ def group_kfold_splits(
     n_splits: int = 5,
     group_col: str = "locus_id",
     seed: int = 42,
-) -> list[tuple[np.ndarray, np.ndarray]]:
+) -> list[tuple[IntArray, IntArray]]:
     """Wrapper around `sklearn.model_selection.GroupKFold`.
 
     Returns `[(train_idx, val_idx), …]` for each of `n_splits` folds. Row indices
@@ -204,17 +203,12 @@ def group_kfold_splits(
     If you need shuffled groups, wrap with `GroupShuffleSplit` instead — but
     note that prevents exhaustive coverage of all groups.
     """
-    from sklearn.model_selection import GroupKFold  # noqa: PLC0415
+    from sklearn.model_selection import GroupKFold
 
     if group_col not in variants.columns:
-        raise KeyError(
-            f"variants missing {group_col!r}; "
-            "call assign_locus_id() first"
-        )
+        raise KeyError(f"variants missing {group_col!r}; call assign_locus_id() first")
     if variants.height < n_splits:
-        raise ValueError(
-            f"n_splits={n_splits} exceeds number of variants ({variants.height})"
-        )
+        raise ValueError(f"n_splits={n_splits} exceeds number of variants ({variants.height})")
 
     groups = variants[group_col].to_numpy()
     if len(np.unique(groups)) < n_splits:
@@ -227,7 +221,7 @@ def group_kfold_splits(
     # X is unused by GroupKFold (it only inspects groups), but the API requires
     # a positional argument with the same length as groups.
     X = np.zeros(variants.height, dtype=np.float32)
-    folds: list[tuple[np.ndarray, np.ndarray]] = []
+    folds: list[tuple[IntArray, IntArray]] = []
     for train_idx, val_idx in splitter.split(X, groups=groups):
         folds.append((train_idx.astype(np.int64), val_idx.astype(np.int64)))
 

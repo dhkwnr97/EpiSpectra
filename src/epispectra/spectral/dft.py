@@ -21,9 +21,12 @@ missing-value handling.
 from __future__ import annotations
 
 import numpy as np
+import numpy.typing as npt
+
+FloatArray = npt.NDArray[np.float64 | np.complex128]
 
 
-def compute_dft(x: np.ndarray) -> np.ndarray:
+def compute_dft(x: npt.ArrayLike) -> npt.NDArray[np.complex128]:
     """Return the complex N-length DFT of `x` via `numpy.fft.fft`.
 
     `numpy.fft.fft` uses the unnormalized convention `X_k = Σ x_n exp(−i 2π k n / N)`,
@@ -33,7 +36,7 @@ def compute_dft(x: np.ndarray) -> np.ndarray:
     return np.fft.fft(np.asarray(x, dtype=np.float64))
 
 
-def power_spectrum(X: np.ndarray, N: int) -> np.ndarray:
+def power_spectrum(X: FloatArray, N: int) -> npt.NDArray[np.float64]:
     """One-sided power spectrum `P_k = |X_k|² / N` for `k = 1, …, ⌊N/2⌋`.
 
     The DC term `X_0` is excluded because after mean-subtraction it is
@@ -60,7 +63,7 @@ def power_spectrum(X: np.ndarray, N: int) -> np.ndarray:
     return P_full[1 : half + 1].astype(np.float64, copy=False)
 
 
-def frequency_pmf(P: np.ndarray) -> np.ndarray:
+def frequency_pmf(P: npt.NDArray[np.float64]) -> npt.NDArray[np.float64]:
     """Normalize the one-sided power spectrum to a probability mass function.
 
     Returns
