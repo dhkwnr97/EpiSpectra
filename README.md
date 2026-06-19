@@ -470,3 +470,9 @@ If you use EpiSpectra, please cite:
 ---
 
 <sub>EpiSpectra v1 (research preview). Demonstrated path: <b>A.</b> GM12878 MPRA training → <b>B.</b> SLE (EAS) GWAS application. The framework is disease- and biosample-general; SLE is the worked example for this release. Built around versioned blueprints in <code>docs/</code>.</sub>
+
+## License
+
+Copyright 2026 Gerard Han
+
+EpiSpectra is licensed under the Apache License, Version 2.0. See [LICENSE](LICENSE) for details.
