@@ -39,7 +39,7 @@ uv run epispectra bundle verify WORK/bundle
 - `assemble` needs all other steps, `theta` included. Without `--only` all steps run.
 - Finished steps are skipped as long as nothing they depend on has changed, and an interrupted build continues when the command is given again. An earlier step that has become out of date has to run before a later one.
 - An assembled bundle is replaced only with `--force`; use it with `--only assemble`, because it repeats every selected step.
-- To ship other prior weights, put them at `WORK/stage/theta_frozen.json` and assemble again. The step `theta` never overwrites that file.
+- To ship other prior weights, put them at `WORK/stage/theta_frozen.json` and assemble again. The step `theta` never overwrites that file. Weights from a panel also need `WORK/stage/panel/panel_report.md` and `WORK/stage/panel/per_trait.tsv`; see `design/v2/panel/PANEL.md`.
 - Read `WORK/build.log` for the counts: rows dropped by reason, unmatched matrix columns and missing values.
 - The build records the sha256 of every source file that it downloads, and `assemble` writes it into the `SOURCES.tsv` and the manifest of the bundle, so that every user's download is checked against it. A `sha256` column in your own list is optional; a value in it is checked.
 - Changing anything of the `signals` step after `delete_matrices: true` downloads the matrices again.
