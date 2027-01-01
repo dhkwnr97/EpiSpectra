@@ -439,7 +439,11 @@ def panel_fetch(
 def _panel_files(
     panel: Sequence[PanelTrait], sumstats_dir: Path
 ) -> tuple[dict[str, Path], dict[str, dict[str, str]], dict[str, Literal["hg19", "hg38"]]]:
-    """The file of each trait, its column names and the builds that descriptions state."""
+    """The file of each trait, its column names and the builds that descriptions state.
+
+    The files are checked against the record of the fetch.
+    """
+    from epispectra.panel.fetch import check_record
     from epispectra.panel.traits import find_sumstats, load_build, load_columns
 
     files = {t.trait_id: find_sumstats(sumstats_dir, t.trait_id) for t in panel}
@@ -450,6 +454,7 @@ def _panel_files(
         build = load_build(sumstats_dir, trait.trait_id)
         if build is not None:
             builds[trait.trait_id] = build
+    check_record(sumstats_dir, files, {t.trait_id: builds.get(t.trait_id, t.build) for t in panel})
     return files, columns, builds
 
 
@@ -480,7 +485,6 @@ def panel_fit(
 ) -> None:
     """Estimate the local prior weights from a panel of GWAS."""
     # Imported here so that the other commands do not load the estimation.
-    from epispectra.panel.fetch import check_record
     from epispectra.panel.fit import (
         M0Counts,
         build_trait_batch,
@@ -508,7 +512,6 @@ def panel_fit(
         lifter = None if chain is None else Lifter(chain)
         files, columns, file_builds = _panel_files(panel, sumstats_dir)
         on_file = {t.trait_id: file_builds.get(t.trait_id, t.build) for t in panel}
-        check_record(sumstats_dir, files, on_file)
         if lifter is None and "hg19" in on_file.values():
             raise ValueError("--chain is required: the panel has hg19 summary statistics")
         out.mkdir(parents=True, exist_ok=True)
