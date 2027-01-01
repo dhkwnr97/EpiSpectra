@@ -194,11 +194,47 @@ def test_main_survives_a_query_that_is_not_json(tmp_path: Path) -> None:
     assert set(report["failed"]) >= {q.name for q in survey.ENCODE_QUERIES}
 
 
+@pytest.mark.parametrize(
+    ("payload", "reason"),
+    [
+        ({"total": 2, "@graph": [{"dataset": "e1", "file_size": 1}]}, "1 of 2 rows"),
+        ({"total": 1, "@graph": [{"dataset": "e1"}]}, "without a size"),
+        (
+            {
+                "total": 1,
+                "@graph": [{"files": [{"assembly": "GRCh38", "status": "released"}]}],
+            },
+            "without a size",
+        ),
+    ],
+)
+def test_main_lists_a_partial_answer_as_failed(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], payload: dict[str, Any], reason: str
+) -> None:
+    kind = "annotations" if "files" in payload["@graph"][0] else "files"
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/search/":
+            return httpx.Response(200, json=payload)
+        return httpx.Response(200, headers={"content-length": "5"})
+
+    out = tmp_path / "report.json"
+    assert survey.main(["--out", str(out)], transport=httpx.MockTransport(handler)) == 0
+    report = json.loads(out.read_text())
+    records = {r["name"]: r for r in report["queries"]}
+    printed = capsys.readouterr().out
+    for query in (q for q in survey.ENCODE_QUERIES if q.kind == kind):
+        assert f"failed: {query.name}" in printed
+        assert query.name in report["failed"]
+        assert reason in records[query.name]["error"]
+        assert records[query.name]["summary"] is not None  # the partial numbers stay visible
+
+
 def test_source_table_is_https_unique_and_requests_carry_no_credentials() -> None:
     names = [s.name for s in survey.FILE_SOURCES] + [q.name for q in survey.ENCODE_QUERIES]
     assert len(names) == len(set(names))
     assert all(s.url.startswith("https://") for s in survey.FILE_SOURCES)
     with survey.make_client() as client:
-        assert client.headers["user-agent"] == "epispectra-bundle-survey"
+        assert client.headers["user-agent"] == "bundle-source-survey"
         assert client.headers["accept-encoding"] == "identity"
         assert "authorization" not in client.headers

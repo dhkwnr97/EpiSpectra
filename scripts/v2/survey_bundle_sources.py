@@ -4,7 +4,8 @@ For every file in ``FILE_SOURCES`` it sends an HTTP HEAD (or, if that gives no s
 request for one byte) and records status, size and last-modified. For every query in
 ``ENCODE_QUERIES`` it reads the ENCODE search API and records counts and summed sizes.
 No data file is downloaded, no credential is sent, and a source that fails is listed in
-the report without stopping the run.
+the report without stopping the run. An ENCODE answer that is cut off, or that has files
+without a size, is listed as failed too: its sums are partial.
 
 Usage:
     uv run python scripts/v2/survey_bundle_sources.py \
@@ -26,7 +27,7 @@ from urllib.parse import urlencode
 import httpx
 
 ENCODE = "https://www.encodeproject.org"
-USER_AGENT = "epispectra-bundle-survey"
+USER_AGENT = "bundle-source-survey"
 TIMEOUT_SECONDS = 120.0
 MAX_LISTED_FILES = 100
 
@@ -262,12 +263,23 @@ def summarise_annotations(payload: Mapping[str, Any]) -> dict[str, Any]:
         "returned": len(rows),
         "truncated": len(rows) < total,
         "biosample_terms": len({t for r in rows for t in _biosample_terms(r)}),
+        "without_size": sum(not f.get("file_size") for f in files),
         "groups": {key: _count_and_bytes(group) for key, group in sorted(groups.items())},
     }
     if len(files) <= MAX_LISTED_FILES:
         keys = ("accession", "output_type", "file_format", "file_size")
         summary["files"] = [{k: f.get(k) for k in keys} for f in files]
     return summary
+
+
+def incomplete_reason(summary: Mapping[str, Any]) -> str | None:
+    """Why the sums of a files or annotations summary are partial, or None if they are not."""
+    reasons: list[str] = []
+    if summary["truncated"]:
+        reasons.append(f"{summary['returned']} of {summary['total']} rows returned")
+    if summary["without_size"]:
+        reasons.append(f"{summary['without_size']} files without a size")
+    return f"incomplete answer: {', '.join(reasons)}" if reasons else None
 
 
 def read_size(status: int, headers: httpx.Headers) -> tuple[int | None, str | None]:
@@ -359,6 +371,8 @@ def run_query(client: httpx.Client, query: EncodeQuery) -> dict[str, Any]:
             record["summary"] = summarise_annotations(payload)
         else:
             record["summary"] = {"total": int(payload["total"])}
+        if query.kind != "count":
+            record["error"] = incomplete_reason(record["summary"])
     except (httpx.HTTPError, ValueError, KeyError, TypeError, AttributeError) as exc:
         record["error"] = f"{type(exc).__name__}: {exc}"
     return record
