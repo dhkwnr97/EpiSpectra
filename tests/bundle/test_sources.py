@@ -314,3 +314,40 @@ def test_fetch_refuses_bad_urls_before_any_request(tmp_path: Path, url: str) -> 
     with pytest.raises(FetchError):
         fetch(source(url=url), tmp_path / "d", client_of(serve(DATA), seen))
     assert seen == [] and not (tmp_path / "d").exists()
+
+
+@pytest.mark.parametrize("second", ["b/data.bed", "b/DATA.bed", "b/d%61ta.bed?x=1"])
+def test_two_rows_saved_under_one_file_name_are_refused(tmp_path: Path, second: str) -> None:
+    columns = (
+        "component\tsource\taccession_or_url\tassembly\tfile_format\tbytes\tlicense"
+        "\tredistribution\tcitation\n"
+    )
+    row = "e2g\t{}\thttps://example.org/{}\tGRCh38\tbed\t1\tl\tyes\tc\n"
+    path = tmp_path / "sources.tsv"
+    path.write_text(columns + row.format("one", "a/data.bed") + row.format("two", second))
+    with pytest.raises(ValueError, match=r"line 3: saved under the same file name .* as line 2"):
+        load_sources(path)
+
+
+@pytest.mark.parametrize(
+    ("checksums", "lines"),
+    [(("a", "b"), (3, 2)), (("", "a", "b"), (4, 3)), (("a", "", "b"), (4, 2))],
+)
+def test_one_url_with_two_checksums_is_refused(
+    tmp_path: Path, checksums: tuple[str, ...], lines: tuple[int, int]
+) -> None:
+    rows = [row(component=f"c{i}", sha256=value * 64) for i, value in enumerate(checksums)]
+    path = write_tsv(tmp_path / "a.tsv", rows, (*COLUMNS, "sha256"))
+    message = f"line {lines[0]}: same URL as line {lines[1]} with another sha256"
+    with pytest.raises(ValueError, match=message):
+        load_sources(path)
+
+
+def test_one_url_listed_for_two_components_is_allowed(tmp_path: Path) -> None:
+    rows = [
+        row(sha256="a" * 64),
+        row(component="ccre", sha256="A" * 64),
+        row(component="x", sha256=""),
+    ]
+    path = write_tsv(tmp_path / "a.tsv", rows, (*COLUMNS, "sha256"))
+    assert len(load_sources(path)) == 3

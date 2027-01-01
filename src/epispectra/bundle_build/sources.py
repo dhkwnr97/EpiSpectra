@@ -2,7 +2,8 @@
 
 The list is a tab-separated file with a header line. Its columns are the fields of
 ``Source``; ``sha256`` is optional. A downloaded file is named after the last path
-segment of its URL.
+segment of its URL, so two different URLs of a list may not end in the same one, whatever
+their case. One URL may be listed more than once, but not with two different sha256.
 """
 
 import hashlib
@@ -74,6 +75,8 @@ def load_sources(path: Path) -> list[Source]:
 
     sources: list[Source] = []
     seen: dict[tuple[str, ...], int] = {}
+    saved: dict[str, tuple[int, str]] = {}  # file name -> line and URL that first use it
+    checksums: dict[str, tuple[int, str]] = {}  # URL -> line and sha256 that first state one
     for number, line in enumerate(lines[1:], start=2):
         if not line.strip():
             continue
@@ -89,6 +92,19 @@ def load_sources(path: Path) -> list[Source]:
         if identity in seen:
             raise fail(number, f"same file as line {seen[identity]}")
         seen[identity] = number
+        if _is_https(source.accession_or_url):
+            name = _last_segment(source.accession_or_url)
+            # Names that differ only in case are one file on Windows and macOS.
+            if name:
+                url = source.accession_or_url
+                other, first = saved.setdefault(name.casefold(), (number, url))
+                if first != url:
+                    raise fail(number, f"saved under the same file name {name!r} as line {other}")
+        if source.sha256 is not None:  # an empty sha256 states nothing
+            url = source.accession_or_url
+            other, sha256 = checksums.setdefault(url, (number, source.sha256))
+            if sha256 != source.sha256:
+                raise fail(number, f"same URL as line {other} with another sha256")
         sources.append(source)
     return sources
 
@@ -181,6 +197,10 @@ def _is_https(url: str) -> bool:
     return parts.scheme == "https" and bool(parts.hostname) and "@" not in parts.netloc
 
 
+def _last_segment(url: str) -> str:
+    return unquote(urlsplit(url).path.rsplit("/", 1)[-1])
+
+
 def _file_name(url: str) -> str:
     """The last path segment of an HTTPS URL, if it is a plain file name on any system."""
     if not _is_https(url):
@@ -189,7 +209,7 @@ def _file_name(url: str) -> str:
             "accession_or_url is not an https:// URL without user name "
             "(accessions are not resolved here)"
         )
-    name = unquote(urlsplit(url).path.rsplit("/", 1)[-1])
+    name = _last_segment(url)
     if (
         not name
         or name.endswith((".", " "))
