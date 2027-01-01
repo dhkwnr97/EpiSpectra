@@ -308,7 +308,7 @@ def _matches_reference(
     """
     result = np.zeros(len(alleles), dtype=np.bool_)
     width = np.array([len(allele) for allele in alleles], dtype=np.int64)
-    inside = pos0 + width <= lengths.get(chrom, 0)
+    inside = pos0 + width <= lengths[chrom]
     if not inside.any():
         return result
     first = int(pos0[inside].min())
@@ -333,13 +333,24 @@ def _reverse_complement(name: str) -> pl.Expr:
 def _orient(table: pl.DataFrame, genome: RefGenome, counts: dict[str, int]) -> pl.DataFrame:
     """Step 7: take REF and ALT from the reference, trying the other strand last.
 
+    NEA is tried before EA, except that of two alleles of different length the longer
+    one is tried first: the shorter one of a deletion is a prefix of the reference
+    allele and matches too. Such a pair also fits a duplication written as an
+    insertion, so it is marked ``indel_ref_ambiguous``.
+
     Only single bases are tried on the other strand. A reverse-complemented indel is
     anchored at its other end, so a match at the same position is a different variant.
     """
+    lengths = genome.lengths()
+    unknown = sorted(set(table["chrom"].to_list()) - set(lengths), key=_CHROM_ORDER.__getitem__)
+    if unknown:
+        raise ValueError(
+            f"the reference FASTA has no sequence for {', '.join(unknown)}; "
+            f"its sequences include: {', '.join(list(lengths)[:5])}"
+        )
     table = table.with_columns(nea_rc=_reverse_complement("nea"), ea_rc=_reverse_complement("ea"))
     candidates = ("nea", "ea", "nea_rc", "ea_rc")  # possible REF alleles, in order of preference
     hits: NDArray[np.bool_] = np.zeros((len(candidates), table.height), dtype=np.bool_)
-    lengths = genome.lengths()
     chroms = table["chrom"].to_numpy()
     pos0 = table["pos"].to_numpy() - 1
     for chrom in table["chrom"].unique().to_list():
@@ -349,8 +360,11 @@ def _orient(table: pl.DataFrame, genome: RefGenome, counts: dict[str, int]) -> p
             hit[rows] = _matches_reference(genome, lengths, chrom, pos0[rows], alleles)
 
     nea, ea, nea_rc, ea_rc = (pl.lit(pl.Series(hit)) for hit in hits)
-    snv = (pl.col("ea").str.len_chars() == 1) & (pl.col("nea").str.len_chars() == 1)
+    ea_length, nea_length = pl.col("ea").str.len_chars(), pl.col("nea").str.len_chars()
+    snv = (ea_length == 1) & (nea_length == 1)
     nea_rc, ea_rc = nea_rc & snv, ea_rc & snv
+    ambiguous = (ea_length != nea_length) & nea & ea
+    nea = nea & ~((ea_length > nea_length) & ea)  # the longer allele goes first
     direct = nea | ea
     table = table.with_columns(
         pl.when(nea)
@@ -373,6 +387,7 @@ def _orient(table: pl.DataFrame, genome: RefGenome, counts: dict[str, int]) -> p
         .alias("alt"),
         (nea | (~direct & nea_rc)).alias("ea_is_alt"),
         (~direct & (nea_rc | ea_rc)).alias("strand_flipped"),
+        ambiguous.alias("indel_ref_ambiguous"),
     )
     return _drop(table, pl.col("ref").is_null(), "ref_mismatch", counts)
 
@@ -386,6 +401,7 @@ def _add_flags(table: pl.DataFrame) -> pl.DataFrame:
         & (eaf.is_null() | eaf.is_between(0.4, 0.6)),
         "direction_unknown": pl.col("direction_unknown"),
         "eaf_missing": eaf.is_null(),
+        "indel_ref_ambiguous": pl.col("indel_ref_ambiguous"),
         "strand_flipped": pl.col("strand_flipped"),
     }
     names = [pl.when(condition).then(pl.lit(name)) for name, condition in flags.items()]

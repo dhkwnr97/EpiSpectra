@@ -15,7 +15,7 @@ from polars.testing import assert_frame_equal
 from scipy.special import ndtri_exp
 from scipy.stats import norm
 
-from epispectra.config import config_hash, load_config
+from epispectra.config import InputConfig, config_hash, load_config
 from epispectra.m0.harmonize import (
     GWAS_SSF,
     SECTIONS,
@@ -133,6 +133,57 @@ def test_indel_is_not_retried_on_the_other_strand(genome, ssf_cfg):
     raw = frame([{"chrom": "1", "pos": 230_100, "beta": 0.1, "se": 0.02} | alleles])
     out, why = harmonize(raw, ssf_cfg, genome, None)
     assert why == {"ref_mismatch": 1} and out.height == 0
+
+
+def _indel(genome: RefGenome, pos: int, ea: str, nea: str) -> tuple[pl.DataFrame, dict[str, int]]:
+    ssf = InputConfig(sumstats=Path("unused"), build="hg38", trait_type="quantitative", n_total=1000)
+    raw = frame([{"chrom": "1", "pos": pos, "ea": ea, "nea": nea, "beta": 0.1, "se": 0.02, "eaf": 0.3}])
+    return harmonize(raw, ssf, genome, None)
+
+
+@pytest.mark.parametrize("ea_is_long", [False, True])
+def test_indel_with_the_long_allele_on_the_reference(genome, ea_is_long):
+    long = genome.fetch("chr1", 250_099, 250_103)
+    short = long[0]  # a prefix, so it matches the reference too
+    ea, nea = (long, short) if ea_is_long else (short, long)
+    out, why = _indel(genome, 250_100, ea, nea)
+    assert why == {} and out["variant_id"].to_list() == [f"chr1:250100:{long}:{short}"]
+    assert out["ea_is_alt"].to_list() == [not ea_is_long]
+    assert out["flags"].to_list() == [["indel_ref_ambiguous"]]
+    assert (out["beta"][0], out["z"][0], out["eaf"][0]) == (0.1, pytest.approx(5.0), 0.3)
+
+
+@pytest.mark.parametrize("ea_is_long", [False, True])
+def test_insertion_whose_long_allele_is_not_the_reference(genome, ea_is_long):
+    ref = genome.fetch("chr1", 260_099, 260_103)
+    short, long = ref[0], ref[0] + _COMPLEMENT[ref[1]] + "AC"
+    ea, nea = (long, short) if ea_is_long else (short, long)
+    out, why = _indel(genome, 260_100, ea, nea)
+    assert why == {} and out["variant_id"].to_list() == [f"chr1:260100:{short}:{long}"]
+    assert out["ea_is_alt"].to_list() == [ea_is_long]
+    assert out["flags"].to_list() == [[]]
+
+
+@pytest.mark.parametrize("ea_is_long", [False, True])
+def test_indel_with_neither_allele_on_the_reference(genome, ea_is_long):
+    ref = genome.fetch("chr1", 270_099, 270_103)
+    short = _COMPLEMENT[ref[0]]
+    long = short + ref[1:]
+    ea, nea = (long, short) if ea_is_long else (short, long)
+    assert _indel(genome, 270_100, ea, nea)[1] == {"ref_mismatch": 1}
+
+
+def test_chromosome_missing_from_the_genome_is_an_error(tmp_path):
+    ctx = _context(tmp_path, input={"columns": {}})  # this genome has chr1 only
+    ctx.cfg.input.sumstats.write_text(
+        "chromosome\tbase_pair_location\teffect_allele\tother_allele\tbeta\tstandard_error\n"
+        "2\t100\tA\tC\t0.1\t0.02\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match=r"chr2.*chr1") as error:
+        run(ctx)
+    assert str(tmp_path) not in str(error.value)
+    assert not ctx.path("m0_variants.parquet").exists()
 
 
 def _p_only_file(tmp_path: Path, genome: RefGenome, p: str, beta: str = "NA") -> pl.DataFrame:

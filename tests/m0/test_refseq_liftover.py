@@ -111,5 +111,13 @@ def test_lift_to_unusable_contig(tmp_path: Path, genome: RefGenome, hg19_cfg: In
     ])
     out, why = harmonize(raw, hg19_cfg, genome, Lifter(chain))
     assert why == {"liftover_failed": 2} and out.height == 0
-    _, why = harmonize(raw, hg19_cfg, genome, Lifter(chain), Filters(autosomes_only=False))
-    assert why == {"liftover_failed": 1, "ref_mismatch": 1}
+    # With sex chromosomes kept, the chrX target is usable; the genome must then hold chrX.
+    with_x = RefGenome(make_genome(tmp_path / "with_x", {"chr1": 1000, "chrX": 1000}))
+    ref = with_x.fetch("chrX", 9, 10)
+    alt = "A" if ref != "A" else "C"
+    raw = frame([
+        {"chrom": "1", "pos": 10, "ea": "A", "nea": "C", "beta": 0.1, "se": 0.02},
+        {"chrom": "1", "pos": 210, "ea": alt, "nea": ref, "beta": 0.1, "se": 0.02},
+    ])
+    out, why = harmonize(raw, hg19_cfg, with_x, Lifter(chain), Filters(autosomes_only=False))
+    assert why == {"liftover_failed": 1} and out["variant_id"].to_list() == [f"chrX:10:{ref}:{alt}"]
