@@ -105,9 +105,12 @@ def test_stage_writes_the_golden_table(tmp_path: Path, reference: Reference) -> 
     case = CASES["hg19_autosomes"]
     _input("hg19_autosomes", tmp_path, reference)
     make_reference(tmp_path)  # the same genome and chain, where the config points
+    # The golden input puts rows on the other strand on purpose, and this test is not
+    # about the stop on such a file, so the stop is off.
+    stop_off = {"max_strand_flipped": 1}
     config = write_cfg(
         tmp_path,
-        input={"sumstats": str(tmp_path / "sumstats.tsv"), "build": case.build},
+        input={"sumstats": str(tmp_path / "sumstats.tsv"), "build": case.build, **stop_off},
         reference={"chain": str(next(tmp_path.glob("*.chain")))},
     )
     ctx = RunContext(

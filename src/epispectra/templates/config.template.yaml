@@ -11,6 +11,7 @@ input:
   case_fraction: null  # cases / total of a case-control study, between 0 and 1
   ancestry: null  # free text for the record, such as EUR or EAS
   columns: {}  # standard name: name in the file, such as {chrom: CHR, pos: BP}; default GWAS-SSF
+  max_strand_flipped: 0.05  # stop above this share of other-strand matches (wrong build); 1 is off
 
 reference:
   genome: reference/hg38.fa  # required: hg38 reference sequence, FASTA

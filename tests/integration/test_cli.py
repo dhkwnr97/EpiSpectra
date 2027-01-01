@@ -142,7 +142,15 @@ def test_error_message_holds_no_api_key(
     assert res.exit_code == 1 and key not in res.output and "refused [REDACTED]" in res.stderr
 
 
-# --- the stage record of M0 --------------------------------------------------------
+# --- a file that is read on the wrong genome build ---------------------------------
+
+
+def _shift_positions(cfg: Config) -> None:
+    """Move every variant one base on, where the reference has another base."""
+    path = cfg.input.sumstats
+    table = pl.read_csv(path, separator="\t", infer_schema=False)
+    moved = table.with_columns(pl.col("base_pair_location").cast(pl.Int64) + 1)
+    moved.write_csv(path, separator="\t")
 
 
 def _m0_record(run_dir: Path) -> dict[str, Any]:
@@ -157,6 +165,40 @@ def test_a_file_on_the_right_build_records_no_flipped_rows(
     assert _m0_record(last_run(res))["counts"] == {"strand_flipped": 0}
     manifest = json.loads((last_run(res) / "manifest.json").read_text(encoding="utf-8"))
     assert manifest["stages"]["m0"]["counts"] == {"strand_flipped": 0}
+
+
+def test_a_file_on_the_wrong_build_stops_at_m0(
+    cli: Cli, offline_cfg: Config, tmp_path: Path
+) -> None:
+    _shift_positions(offline_cfg)
+    res = cli(["run", str(write_yaml(tmp_path, offline_cfg))])
+    assert res.exit_code == 1 and res.stdout == "", res.output
+    [message] = [line for line in res.stderr.splitlines() if line.startswith("Error: ")]
+    [run_dir] = offline_cfg.runtime.out_dir.iterdir()
+    assert not (run_dir / "m0_variants.parquet").exists()
+    assert {path.stem for path in (run_dir / "stages").iterdir()} == {"m0"}
+    assert _m0_record(run_dir)["status"] == "failed"
+    off = with_patch(offline_cfg, input={"max_strand_flipped": 1})
+    passed = cli(["run", str(write_yaml(tmp_path, off)), "--stage", "m0"])
+    assert passed.exit_code == 0, passed.output
+    flipped = _m0_record(last_run(passed))["counts"]["strand_flipped"]
+    kept = pl.read_parquet(last_run(passed) / "m0_variants.parquet").height
+    assert flipped > 0.3 * kept
+    assert f"{flipped} of {kept} kept rows ({flipped / kept:.1%})" in message
+    assert "input.max_strand_flipped" in message and str(tmp_path) not in message
+
+
+@pytest.mark.parametrize("value", [-0.1, 1.5, float("nan"), "many"])
+def test_a_limit_of_flipped_rows_outside_0_to_1_is_a_config_error(
+    cli: Cli, offline_cfg: Config, tmp_path: Path, value: object
+) -> None:
+    data = offline_cfg.model_dump(mode="json")
+    data["input"]["max_strand_flipped"] = value
+    path = tmp_path / "config.yaml"
+    path.write_text(yaml.safe_dump(data), encoding="utf-8")
+    res = cli(["run", str(path)])
+    assert res.exit_code == 2 and "max_strand_flipped" in res.stderr, res.output
+    assert not offline_cfg.runtime.out_dir.exists()
 
 
 # --- init ------------------------------------------------------------------------
@@ -190,6 +232,7 @@ def test_template_holds_every_key_with_its_default_and_a_comment() -> None:
     keys = [line for line in lines if re.match(r"\s+\w+:", line)]
     assert all(" # " in line for line in keys)
     assert "current working directory" in "\n".join(lines)
+    assert data["input"]["max_strand_flipped"] == 0.05
 
 
 def test_template_runs_after_the_paths_are_filled(
@@ -235,3 +278,19 @@ def test_bundle_verify_without_a_manifest(
     for directory in (tmp_path, tmp_path / "absent"):
         result = cli(["bundle", "verify", str(directory)])
         assert result.exit_code == 1 and result.stdout.startswith("bundle_manifest.json: ")
+
+
+def test_a_stopped_run_goes_on_as_a_new_run_with_the_limit_raised(
+    cli: Cli, offline_cfg: Config, tmp_path: Path
+) -> None:
+    _shift_positions(offline_cfg)
+    stopped = cli(["run", str(write_yaml(tmp_path, offline_cfg)), "--stage", "m0"])
+    assert stopped.exit_code == 1 and "raise input.max_strand_flipped and run again" in stopped.stderr
+    [first] = offline_cfg.runtime.out_dir.iterdir()
+    path = str(write_yaml(tmp_path, with_patch(offline_cfg, input={"max_strand_flipped": 1})))
+    resumed = cli(["run", path, "--resume", "--stage", "m0"])
+    assert resumed.exit_code == 1 and "no earlier run" in resumed.stderr, resumed.output
+    again = cli(["run", path, "--stage", "m0"])
+    assert again.exit_code == 0, again.output
+    assert last_run(again) != first and _m0_record(last_run(again))["status"] == "ok"
+

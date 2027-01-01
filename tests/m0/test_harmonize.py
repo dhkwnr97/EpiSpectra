@@ -501,7 +501,7 @@ def test_inputs_include_the_chain_only_for_hg19(tmp_path):
 
 
 
-# --- rows that match the reference on the other strand only ------------------------
+# --- the stop on a file that is read on the wrong genome build ---------------------
 
 
 @pytest.mark.parametrize(
@@ -537,12 +537,25 @@ def _flipped_file(tmp_path: Path, flipped: int, **settings: Any) -> RunContext:
     return ctx
 
 
-@pytest.mark.parametrize("flipped", [0, 20])
-def test_stage_records_the_flipped_rows(tmp_path, caplog, flipped):
-    ctx = _flipped_file(tmp_path, flipped)
+@pytest.mark.parametrize(("flipped", "limit"), [(0, 0.05), (19, 0.05), (20, 0.2)])
+def test_stage_records_the_flipped_rows_of_a_run_that_goes_on(tmp_path, caplog, flipped, limit):
+    ctx = _flipped_file(tmp_path, flipped, max_strand_flipped=limit)
     with caplog.at_level(logging.INFO, logger="test_m0"):
         rec = run(ctx)
     assert rec.counts == {"strand_flipped": flipped}
     assert rec.rows == {"m0_variants.parquet": 100}
     assert f"strand_flipped: {flipped} of 100 kept rows" in caplog.messages
 
+
+@pytest.mark.parametrize(
+    ("flipped", "limit", "share"), [(20, 0.05, "20.0%"), (21, 0.2, "21.0%")]
+)
+def test_stage_stops_on_too_many_flipped_rows(tmp_path, flipped, limit, share):
+    ctx = _flipped_file(tmp_path, flipped, max_strand_flipped=limit)
+    with pytest.raises(ValueError, match=r"input\.max_strand_flipped") as error:
+        run(ctx)
+    message = str(error.value)
+    for part in (f"{flipped} of 100 kept rows", share, f"({limit:g})", "input.build", "columns"):
+        assert part in message, message
+    assert str(tmp_path) not in message and "sumstats" not in message
+    assert not ctx.path("m0_variants.parquet").exists() and ctx.written == []

@@ -52,6 +52,8 @@ class InputConfig(_Section):
     case_fraction: float | None = Field(default=None, gt=0, lt=1)
     ancestry: str | None = None
     columns: dict[str, str] = {}
+    # Largest share of the kept rows that may match the reference on the other strand only.
+    max_strand_flipped: float = Field(default=0.05, ge=0, le=1)
 
 
 class ReferenceConfig(_Section):

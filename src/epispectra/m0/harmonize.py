@@ -557,7 +557,10 @@ def inputs(ctx: RunContext) -> dict[str, Path]:
 
 
 def run(ctx: RunContext) -> StageRecord:
-    """Write ``m0_variants.parquet`` and return the record, which the caller writes."""
+    """Write ``m0_variants.parquet`` and return the record, which the caller writes.
+
+    Raises ``ValueError``, before anything is written, if ``too_many_strand_flipped``.
+    """
     started = datetime.now(UTC)
     files = inputs(ctx)
     input_hashes = {name: sha256_file(path) for name, path in files.items()}
@@ -574,6 +577,15 @@ def run(ctx: RunContext) -> StageRecord:
         ctx.log.info(warning)
     flipped, kept = count_strand_flipped(table), table.height
     ctx.log.info(f"strand_flipped: {flipped} of {kept} kept rows")
+    limit = ctx.cfg.input.max_strand_flipped
+    if too_many_strand_flipped(flipped, kept, limit):
+        raise ValueError(
+            f"{flipped} of {kept} kept rows ({flipped / kept:.1%}) match the reference on the "
+            f"other strand only, more than input.max_strand_flipped ({limit:g}) allows: the "
+            "positions are on another genome build than input.build states, or the position "
+            "or allele columns are the wrong ones. For a file that really reports alleles on "
+            "mixed strands, raise input.max_strand_flipped and run again"
+        )
     ctx.write(OUTPUT, table, M0_VARIANTS)
     return make_stage_record(
         STAGE,
