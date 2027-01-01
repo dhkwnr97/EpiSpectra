@@ -25,8 +25,9 @@ import httpx
 import yaml
 
 from epispectra.bundle.download import FetchError, download, file_digest, is_https, open_https
+from epispectra.m0.harmonize import GWAS_SSF
 from epispectra.m0.sumstats_file import is_gzip
-from epispectra.panel.traits import PanelTrait
+from epispectra.panel.traits import PanelTrait, load_columns
 
 CHECKSUMS_NAME = "sumstats_checksums.tsv"
 CHECKSUM_COLUMNS = (
@@ -50,6 +51,7 @@ _BUILD_NAMES = {"hg19": "GRCh37", "hg38": "GRCh38"}
 _MAX_TEXT = 1 << 24  # bytes of a listing, a metadata or a checksum file
 _MAX_HEADER = 1 << 20  # characters of a header line
 _CHUNK = 1 << 20
+_UNREADABLE = (OSError, EOFError, UnicodeDecodeError, csv.Error, zlib.error)
 # Files of a study directory that are never the summary statistics.
 _NOT_DATA = re.compile(
     r"^readme|md5|sha256|checksum|\.ya?ml$|\.(tbi|csi|idx)$|^index\.html?$", re.IGNORECASE
@@ -126,6 +128,55 @@ CONVENTIONS: tuple[Convention, ...] = (
     ),
     Convention("gwas_ssf", _SSF, _SSF_OPTIONAL, z=_SSF_Z, instead_of_p=_NEG_LOG_P),
 )
+
+
+# In a file that has them, the columns without hm_ are as the study submitted them:
+# positions on its own build, and effects for its own allele.
+_HM_PLACE = {
+    "chrom": "hm_chrom",
+    "pos": "hm_pos",
+    "ea": "hm_effect_allele",
+    "nea": "hm_other_allele",
+}
+_HM_EFFECTS = {
+    "beta": "hm_beta",
+    "odds_ratio": "hm_odds_ratio",
+    "eaf": "hm_effect_allele_frequency",
+}
+
+
+def check_hm_columns(header: Sequence[str], columns: Mapping[str, str]) -> None:
+    """Refuse column names that read a harmonised file from its submitted columns.
+
+    ``columns`` is the mapping of a description. When the header has a harmonised
+    position or allele column, M0 has to read all four from those, and every effect
+    and frequency that has a harmonised column from that one.
+    """
+    names = {**GWAS_SSF, **columns}
+    if not set(header) & set(_HM_PLACE.values()):
+        return
+    wanted = _HM_PLACE | {key: name for key, name in _HM_EFFECTS.items() if name in header}
+    wrong = [f"{key}: {name}" for key, name in wanted.items() if names[key] != name]
+    if wrong:
+        raise ValueError(
+            "the file has harmonised (hm_) columns, and they are the ones to read: "
+            f"under `columns:` set {', '.join(wrong)}"
+        )
+
+
+def check_columns_of_files(
+    files: Mapping[str, Path], columns: Mapping[str, Mapping[str, str]]
+) -> None:
+    """``check_hm_columns`` for the file of each trait; only the header line is read."""
+    for trait_id, path in files.items():
+        try:
+            header = _header(path)
+        except _UNREADABLE:
+            continue  # reading the file reports it
+        try:
+            check_hm_columns(header, columns[trait_id])
+        except ValueError as error:
+            raise ValueError(f"trait {trait_id} ({path.name}, {trait_id}.yaml): {error}") from error
 
 
 def match_header(header: Sequence[str]) -> tuple[str, dict[str, str]] | None:
@@ -507,7 +558,7 @@ def _fetch_trait(
         source = target if there else temporary
         try:
             header = _header(source)
-        except (OSError, EOFError, UnicodeDecodeError, csv.Error) as error:
+        except _UNREADABLE as error:
             header, problem = [], f"{type(error).__name__}"
         else:
             problem = ""
@@ -550,6 +601,7 @@ def _fetch_trait(
             )
         message = f"{done} {target.name}, {build}; {description.name} written by hand was kept"
         message += note + (" and was written for the earlier study" if note else "")
+        check_hm_columns(header, load_columns(description.parent, trait.trait_id))
         stated = str(by_hand.get("build", build))
         if _BUILD_NAMES.get(stated, stated) != build:
             message += f"; `panel fit` will refuse its build {stated}, the record says {build}"

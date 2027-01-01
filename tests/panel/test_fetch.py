@@ -59,6 +59,11 @@ HM_HEADER = (
 )
 NEG_LOG_HEADER = tuple(n if n != "p_value" else "neg_log_10_p_value" for n in SSF_HEADER)
 
+HM_COLUMNS = (  # every harmonised column of HM_HEADER, named in a description
+    "columns: {chrom: hm_chrom, pos: hm_pos, ea: hm_effect_allele, nea: hm_other_allele, "
+    "beta: hm_beta, odds_ratio: hm_odds_ratio, eaf: hm_effect_allele_frequency}\n"
+)
+
 
 def _file(header: Sequence[str], separator: str = "\t") -> bytes:
     row = separator.join(["1"] * len(header))
@@ -556,7 +561,7 @@ def test_a_corrupt_download_does_not_replace_the_file(tmp_path: Path) -> None:
 
 def test_a_hand_written_yaml_is_kept(tmp_path: Path) -> None:
     server = Server({"GCST1": _study()})
-    written = "columns:\n  beta: hm_beta\nbuild: GRCh38\n"
+    written = f"{HM_COLUMNS}build: GRCh38\n"
     (tmp_path / "a.yaml").write_text(written, encoding="utf-8")
     result = _one(server, tmp_path)
     assert result.ok and "kept" in result.message and "refuse" not in result.message
@@ -571,7 +576,7 @@ def test_a_hand_written_yaml_without_the_build_of_a_harmonised_file(tmp_path: Pa
 
 
 def test_a_hand_written_build_that_is_not_the_recorded_one(tmp_path: Path) -> None:
-    (tmp_path / "a.yaml").write_text("columns: {}\nbuild: GRCh37\n", encoding="utf-8")
+    (tmp_path / "a.yaml").write_text(f"{HM_COLUMNS}build: GRCh37\n", encoding="utf-8")
     result = _one(Server({"GCST1": _study()}), tmp_path)
     assert result.ok and "`panel fit` will refuse" in result.message and "GRCh38" in result.message
 
@@ -717,10 +722,10 @@ def test_the_choice_of_the_submitted_file_is_not_carried_to_another_study(tmp_pa
 def test_another_study_with_a_description_written_by_hand(tmp_path: Path) -> None:
     server = Server({"GCST1": _study(), "GCST2": _study()})
     assert _one(server, tmp_path).ok
-    (tmp_path / "a.yaml").write_text("columns: {}\n", encoding="utf-8")
+    (tmp_path / "a.yaml").write_text(HM_COLUMNS, encoding="utf-8")
     result = _one(server, tmp_path, _trait(accession="GCST2", build="hg38"))
     assert "written for the earlier study" in result.message
-    assert (tmp_path / "a.yaml").read_text(encoding="utf-8") == "columns: {}\n"
+    assert (tmp_path / "a.yaml").read_text(encoding="utf-8") == HM_COLUMNS
 
 
 def test_another_study_that_cannot_be_fetched_leaves_the_old_one(tmp_path: Path) -> None:
@@ -731,3 +736,49 @@ def test_another_study_that_cannot_be_fetched_leaves_the_old_one(tmp_path: Path)
     assert not result.ok
     assert (tmp_path / "a.tsv.gz").read_bytes() == _study()[HM]
     assert (tmp_path / "sumstats_checksums.tsv").read_bytes() == record
+
+
+# A header of before the GWAS-SSF standard that no convention takes: no hm_odds_ratio.
+_OLD_HEADER = tuple(name for name in HM_HEADER if name != "hm_odds_ratio")
+_HM_MAPPING = {
+    "chrom": "hm_chrom",
+    "pos": "hm_pos",
+    "ea": "hm_effect_allele",
+    "nea": "hm_other_allele",
+    "beta": "hm_beta",
+    "eaf": "hm_effect_allele_frequency",
+}
+
+
+def _hand_written(out: Path, columns: dict[str, str]) -> None:
+    text = yaml.safe_dump({"columns": columns, "build": "GRCh38"})
+    (out / "a.yaml").write_text(text, encoding="utf-8")
+
+
+def _old_study(out: Path) -> Server:
+    server = Server({"GCST1": _study(**{HM: _file(_OLD_HEADER)})})
+    assert "no known convention" in _one(server, out).message
+    return server
+
+
+def test_a_description_that_reads_the_submitted_positions_is_refused(tmp_path: Path) -> None:
+    server = _old_study(tmp_path)
+    # What the guide used to ask for: the effect and the frequency only.
+    _hand_written(tmp_path, {k: _HM_MAPPING[k] for k in ("beta", "eaf")})
+    result = _one(server, tmp_path)
+    assert not result.ok
+    for key in ("chrom", "pos", "ea", "nea"):
+        assert f"{key}: {_HM_MAPPING[key]}" in result.message
+    assert "beta: hm_beta" not in result.message and "odds_ratio" not in result.message
+    _hand_written(tmp_path, _HM_MAPPING)
+    result = _one(server, tmp_path)
+    assert result.ok, result.message
+
+
+@pytest.mark.parametrize("key", list(_HM_MAPPING))
+def test_every_harmonised_column_has_to_be_named(tmp_path: Path, key: str) -> None:
+    server = _old_study(tmp_path)
+    _hand_written(tmp_path, {k: v for k, v in _HM_MAPPING.items() if k != key})
+    result = _one(server, tmp_path)
+    assert not result.ok
+    assert f"{key}: {_HM_MAPPING[key]}" in result.message

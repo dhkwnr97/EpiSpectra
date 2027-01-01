@@ -46,7 +46,25 @@ The command rewrites a yaml that holds `source:`. To keep an edit of yours, dele
   build: GRCh37
   ```
 
-  A key that you leave out is read from the column of its GWAS-SSF name, if the file has one. In a file with `hm_` columns, name them for `beta`, `odds_ratio` and `eaf`, or the submitted columns are taken, which may be for the other allele. There is no key for a negative log10 p-value. A GWAS-SSF file that has `neg_log_10_p_value` instead of `p_value` is recognised if it has `beta` or `odds_ratio` and `standard_error`, from which z comes; rows without a standard error are then dropped.
+  A key that you leave out is read from the column of its GWAS-SSF name, if the file has one. There is no key for a negative log10 p-value. A GWAS-SSF file that has `neg_log_10_p_value` instead of `p_value` is recognised if it has `beta` or `odds_ratio` and `standard_error`, from which z comes; rows without a standard error are then dropped.
+
+  A harmonised file from before GWAS-SSF has `hm_` columns beside the submitted ones, which are on the study's own build and may be for the other allele. Name every `hm_` column that the file has:
+
+  ```yaml
+  columns:
+    chrom: hm_chrom
+    pos: hm_pos
+    ea: hm_effect_allele
+    nea: hm_other_allele
+    beta: hm_beta
+    odds_ratio: hm_odds_ratio
+    eaf: hm_effect_allele_frequency
+    se: standard_error
+    p: p_value
+  build: GRCh38
+  ```
+
+  Leave out `beta`, `odds_ratio` or `eaf` if the file has no such `hm_` column. `fetch` and `panel fit` refuse a yaml that takes `chrom`, `pos`, `ea` or `nea` from another column than the `hm_` one, or an effect or frequency for which an `hm_` column exists.
 - **Another assembly than GRCh38 for a harmonised file.** Read its `-meta.yaml`; `--submitted` takes the other file.
 - **A file is there and is not recorded, or no longer has the recorded sha256.** The command replaces or removes only a file of its own: one that `SUMSTATS/sumstats_checksums.tsv` records, with that sha256. It did not touch this one. Move it away if the command should fetch the trait.
 - **The study of a trait changed.** A file is kept only if the record has the accession of the traits table and its url lies under the url there. Otherwise `fetch` takes the file of the new study, replaces the old one of its own and says so; a yaml written by hand stays, and you have to check it against the new header.

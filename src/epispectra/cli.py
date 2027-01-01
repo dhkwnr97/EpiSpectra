@@ -441,9 +441,10 @@ def _panel_files(
 ) -> tuple[dict[str, Path], dict[str, dict[str, str]], dict[str, Literal["hg19", "hg38"]]]:
     """The file of each trait, its column names and the builds that descriptions state.
 
-    The files are checked against the record of the fetch.
+    The files are checked against the record of the fetch, and their header lines
+    against the column names.
     """
-    from epispectra.panel.fetch import check_record
+    from epispectra.panel.fetch import check_columns_of_files, check_record
     from epispectra.panel.traits import find_sumstats, load_build, load_columns
 
     files = {t.trait_id: find_sumstats(sumstats_dir, t.trait_id) for t in panel}
@@ -456,6 +457,7 @@ def _panel_files(
             builds[trait.trait_id] = build
     used = {t.trait_id: builds.get(t.trait_id, t.build) for t in panel}
     check_record(sumstats_dir, panel, files, used)
+    check_columns_of_files(files, columns)
     return files, columns, builds
 
 

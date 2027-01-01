@@ -402,6 +402,28 @@ def test_another_study_than_the_fetched_one(
     _refused(args, fetched, "trait a", "GCST1", "GCST3", "`panel fetch`")
 
 
+def test_a_fetched_harmonised_file_is_read_from_its_hm_columns(
+    args: dict[str, Path | str], genome: RefGenome, tmp_path: Path
+) -> None:
+    fetched = _fetch(args, genome, tmp_path)
+    (fetched / "a.yaml").write_text("columns: {}\nbuild: GRCh38\n", encoding="utf-8")
+    _refused(args, fetched, "trait a", "a.yaml", "chrom: hm_chrom", "beta: hm_beta")
+
+
+def test_a_file_with_hm_columns_and_no_description_is_refused(
+    args: dict[str, Path | str],
+) -> None:
+    # Placed by hand, so there is no record and no yaml. Only the header is read.
+    header = "hm_chrom\thm_pos\thm_effect_allele\thm_other_allele\thm_beta"
+    path = Path(args["--sumstats-dir"]) / "a.tsv"
+    path.write_text(f"{header}\nnot a row\n", encoding="utf-8")
+    result = _run(args)
+    assert result.exit_code == 2, result.output
+    assert "loci" not in result.stdout
+    for part in ("trait a", "a.yaml", "pos: hm_pos"):
+        assert part in result.stderr, result.stderr
+
+
 def test_a_trait_without_a_row_is_taken_as_it_is(
     monkeypatch: pytest.MonkeyPatch, args: dict[str, Path | str], genome: RefGenome, tmp_path: Path
 ) -> None:
