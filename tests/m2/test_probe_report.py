@@ -52,10 +52,56 @@ def _service_error() -> TimeoutError:
     return TimeoutError(f"deadline exceeded for key {os.environ.get('ALPHAGENOME_API_KEY', '')}")
 
 
-class FakeAtlasClient:
-    """Answers the three AtlasClient calls the probe makes, with seeded numbers."""
+# The track counts the real service reported (22 scorers, 9440 tracks).
+TRACKS = {
+    "AVI_SCORE": 1,
+    "AVI_SCORE_FEATURE_IMPORTANCE": 18,
+    "AVI_SCORE_MODEL_FEATURES": 18,
+    "CHIP_HISTONE_ACTIVE": 1116,
+    "ATAC_ACTIVE": 167,
+    "CAGE_ACTIVE": 546,
+    "CHIP_TF_ACTIVE": 1617,
+    "DNASE_ACTIVE": 305,
+    "PROCAP_ACTIVE": 12,
+    "CHIP_HISTONE": 1116,
+    "ATAC": 167,
+    "CAGE": 546,
+    "CHIP_TF": 1617,
+    "DNASE": 305,
+    "PROCAP": 12,
+    "CONTACT_MAPS": 28,
+    "SPLICE_SITES": 2,
+    "SPLICE_SITE_USAGE": 367,
+    "RNA_SEQ_ACTIVE": 371,
+    "RNA_SEQ": 371,
+    "POLYADENYLATION": 371,
+    "SPLICE_JUNCTIONS": 367,
+}
+GENE_SCORERS = {"RNA_SEQ", "RNA_SEQ_ACTIVE"}  # two gene rows per variant here
+SIGNED = {"AVI_SCORE_FEATURE_IMPORTANCE", "ATAC", "RNA_SEQ"}
+NO_QUANTILES = {"CONTACT_MAPS"}
+NO_ONTOLOGY = {name for name in TRACKS if name.startswith("AVI")} | {"CONTACT_MAPS", "SPLICE_SITES"}
 
-    # name -> (is_signed, n_tracks, genes per variant (0: not gene-level), has quantiles)
+# The client's receive limit, and the real response size: about 65 MB per 96 variants.
+LIMIT = 4_194_304
+BYTES_PER_TRACK = 65_000_000 / 96 / sum(TRACKS.values())
+
+
+@dataclass(frozen=True)
+class _Call:
+    max_workers: int
+    variants: list[genome.Variant]
+    scorers: list[str]
+    ontology_terms: list[str] | None
+
+
+class FakeAtlasClient:
+    """Answers the three AtlasClient calls the probe makes, with seeded numbers.
+
+    Like the real client, it fails when the response to one RPC (one variant, or
+    one 32 bp chunk of an interval) is larger than the gRPC receive limit.
+    """
+
     def __init__(
         self,
         extra_scorer: str | None = None,
@@ -63,29 +109,27 @@ class FakeAtlasClient:
         fail_workers: int | None = None,
         fail_intervals: Sequence[int] = (),
         fail_metadata: bool = False,
+        fail_scorers: Sequence[str] = (),
     ) -> None:
-        self.scorers: dict[str, tuple[bool, int, int, bool]] = {
-            "ATAC": (True, 5, 0, True),
-            "RNA_SEQ": (True, 3, 2, True),
-            "CONTACT_MAPS": (False, 2, 0, False),
-        }
-        if extra_scorer is not None:
-            self.scorers[extra_scorer] = (False, 1, 0, True)
+        self.tracks = dict(TRACKS)
+        if extra_scorer is not None:  # it stands in for every AVI scorer
+            self.tracks = {n: k for n, k in TRACKS.items() if not n.startswith("AVI")}
+            self.tracks[extra_scorer] = 1
         self.fail_lookups = fail_lookups
         self.fail_workers = fail_workers
         self.fail_intervals = set(fail_intervals)
         self.fail_metadata = fail_metadata
+        self.fail_scorers = set(fail_scorers)
         self.intervals: list[genome.Interval] = []
-        # Every query_variants call, as (max_workers, variants).
-        self.calls: list[tuple[int, list[genome.Variant]]] = []
+        self.interval_scorers: list[list[str]] = []
+        self.calls: list[_Call] = []  # every query_variants call
         self.looked_up: list[genome.Variant] = []
 
     def scorer_metadata(self) -> dict[str, _ScorerMetadata]:
         if self.fail_metadata:
             raise _service_error()
         return {
-            name: _ScorerMetadata(name, signed, self._var(n_tracks))
-            for name, (signed, n_tracks, _, _) in self.scorers.items()
+            name: _ScorerMetadata(name, name in SIGNED, self._var(name)) for name in self.tracks
         }
 
     def query_interval(
@@ -93,10 +137,12 @@ class FakeAtlasClient:
         interval: genome.Interval,
         *,
         requested_scorers: Sequence[str],
+        ontology_terms: Sequence[str] | None = None,
         progress_bar: bool = True,
         max_workers: int = 10,
     ) -> dict[str, anndata.AnnData]:
         self.intervals.append(interval)
+        self.interval_scorers.append(list(requested_scorers))
         if len(self.intervals) - 1 in self.fail_intervals:
             raise _service_error()
         variants = [
@@ -105,19 +151,31 @@ class FakeAtlasClient:
             for alt in "ACGT"
             if alt != _ref_base(position)
         ]
-        return self._scores(variants, requested_scorers)
+        assert interval.width <= 32  # one RPC
+        self._check_size(len(variants), requested_scorers, ontology_terms)
+        return self._scores(variants, requested_scorers, ontology_terms)
 
     def query_variants(
         self,
         variants: Sequence[genome.Variant],
         *,
         requested_scorers: Sequence[str],
+        ontology_terms: Sequence[str] | None = None,
         progress_bar: bool = True,
         max_workers: int = 10,
     ) -> dict[str, anndata.AnnData]:
         self.looked_up.extend(variants)
-        self.calls.append((max_workers, list(variants)))
+        self.calls.append(
+            _Call(
+                max_workers,
+                list(variants),
+                list(requested_scorers),
+                None if ontology_terms is None else list(ontology_terms),
+            )
+        )
         if max_workers == self.fail_workers:
+            raise _service_error()
+        if len(requested_scorers) == 1 and requested_scorers[0] in self.fail_scorers:
             raise _service_error()
         bad = [v for v in variants if not v.is_snv or v.reference_bases != _ref_base(v.position)]
         if bad and self.fail_lookups:
@@ -126,35 +184,75 @@ class FakeAtlasClient:
                 f"not found: {bad[0]} (key {key}, x-goog-api-key: {'q' * 30}, "
                 "cache C:\\Users\\someone\\atlas.db, /home/someone/atlas.db)"
             )
-        return self._scores(list(variants), requested_scorers)
+        self._check_size(1, requested_scorers, ontology_terms)
+        return self._scores(list(variants), requested_scorers, ontology_terms)
 
-    @staticmethod
-    def _var(n_tracks: int) -> pd.DataFrame:
-        return pd.DataFrame(
+    def _var(self, name: str, ontology_terms: Sequence[str] | None = None) -> pd.DataFrame:
+        n_tracks = self.tracks[name]
+        var = pd.DataFrame(
             {"name": [f"track{i}" for i in range(n_tracks)], "strand": ["."] * n_tracks},
             index=pd.Index([str(i) for i in range(n_tracks)]),
         )
+        if name in NO_ONTOLOGY or name not in TRACKS:
+            return var
+        # CL:0000084 is in every ontology table; UBERON:0002048 fills more rows of fewer tables.
+        other = "UBERON:0002048" if name.startswith(("ATAC", "CAGE")) else None
+        var["ontology_curie"] = ["CL:0000084"] + [other] * (n_tracks - 1)
+        if ontology_terms is not None:
+            var = var.loc[var["ontology_curie"].isin(ontology_terms).to_numpy(), :]
+        return var
+
+    def _check_size(
+        self,
+        n_variants: int,
+        requested_scorers: Sequence[str],
+        ontology_terms: Sequence[str] | None,
+    ) -> None:
+        # No scorer filter means every scorer.
+        names = list(requested_scorers) or list(self.tracks)
+        n_tracks = sum(len(self._var(name, ontology_terms)) for name in names)
+        size = int(n_variants * n_tracks * BYTES_PER_TRACK)
+        if size > LIMIT:
+            raise RuntimeError(f"CLIENT: Received message larger than max ({size} vs. {LIMIT})")
 
     def _scores(
-        self, variants: list[genome.Variant], requested_scorers: Sequence[str]
+        self,
+        variants: list[genome.Variant],
+        requested_scorers: Sequence[str],
+        ontology_terms: Sequence[str] | None,
     ) -> dict[str, anndata.AnnData]:
         rng = np.random.default_rng(0)
         out: dict[str, anndata.AnnData] = {}
-        for name in requested_scorers:
-            _, n_tracks, n_genes, has_quantiles = self.scorers[name]
-            rows = [v for v in variants for _ in range(max(n_genes, 1))]
-            shape = (len(rows), n_tracks)
+        for name in list(requested_scorers) or list(self.tracks):
+            var = self._var(name, ontology_terms)
+            genes = 2 if name in GENE_SCORERS else 1
+            rows = [v for v in variants for _ in range(genes)]
+            shape = (len(rows), len(var))
             x = rng.normal(size=shape).astype(np.float32)
             layers = None
-            if has_quantiles:
+            if name not in NO_QUANTILES:
                 quantiles = rng.uniform(-1, 1, size=shape).astype(np.float32)
-                quantiles[0, 0] = np.nan
+                quantiles[:1, :1] = np.nan
                 layers = {"quantiles": quantiles}
             obs = pd.DataFrame(
                 {"variant": rows}, index=pd.Index([str(i) for i in range(len(rows))])
             )
-            out[name] = anndata.AnnData(X=x, obs=obs, var=self._var(n_tracks), layers=layers)
+            out[name] = anndata.AnnData(X=x, obs=obs, var=var, layers=layers)
         return out
+
+
+def _sweep_calls(client: FakeAtlasClient, n_runs: int) -> list[_Call]:
+    """The throughput runs and the cache check, which follow the per-scorer calls."""
+    start = len(client.tracks)
+    return client.calls[start : start + n_runs + 1]
+
+
+def _all_scorer_bytes() -> int:
+    """float32 raw and quantile bytes of one variant over every scorer."""
+    return 4 * sum(
+        k * (2 if n in GENE_SCORERS else 1) * (1 if n in NO_QUANTILES else 2)
+        for n, k in TRACKS.items()
+    )
 
 
 @pytest.fixture
@@ -191,12 +289,12 @@ def test_avi_detection_is_case_insensitive(
 
 def test_report_values(fake_atlas_client: FakeAtlasClient) -> None:
     rep = build_report(fake_atlas_client, workers=(1, 2), n_variants=4)
-    assert rep["avi_scorer"] is None
+    assert rep["avi_scorer"] == "AVI_SCORE"
     assert rep["package_version"]
     scorers = {s["name"]: s for s in rep["scorers"]}
     assert scorers["ATAC"]["is_signed"] is True
-    assert scorers["ATAC"]["n_tracks"] == 5
-    assert scorers["ATAC"]["var_columns"] == ["name", "strand"]
+    assert scorers["ATAC"]["n_tracks"] == 167
+    assert scorers["ATAC"]["var_columns"] == ["name", "strand", "ontology_curie"]
     assert -1 <= scorers["ATAC"]["quantile_min"] < scorers["ATAC"]["quantile_max"] <= 1
     assert scorers["ATAC"]["raw_min"] < scorers["ATAC"]["raw_max"]
     assert scorers["ATAC"]["obs_per_variant"] == 1
@@ -206,10 +304,10 @@ def test_report_values(fake_atlas_client: FakeAtlasClient) -> None:
     assert scorers["CONTACT_MAPS"]["quantile_max"] is None
     assert [t["max_workers"] for t in rep["throughput"]] == [1, 2]
     assert all(t["variants"] == 4 and t["variants_per_s"] > 0 for t in rep["throughput"])
-    assert [workers for workers, _ in fake_atlas_client.calls[:3]] == [1, 2, 1]
+    assert [c.max_workers for c in _sweep_calls(fake_atlas_client, 2)] == [1, 2, 1]
     assert rep["interval_query"]["n_variants"] == 96
-    # float32: ATAC 5 raw + 5 quantile, RNA_SEQ 2 genes x (3 + 3), CONTACT_MAPS 2 raw
-    assert rep["bytes_per_variant"] == 4 * (10 + 12 + 2)
+    assert rep["bytes_per_variant"] == _all_scorer_bytes()
+    assert scorers["ATAC"]["bytes_per_variant"] == 4 * 167 * 2
     json.dumps(rep, allow_nan=False)
 
 
@@ -259,20 +357,19 @@ def test_each_run_gets_fresh_variants_and_cache_is_checked(
     fake_atlas_client: FakeAtlasClient,
 ) -> None:
     rep = build_report(fake_atlas_client, workers=(1, 5, 10, 20), n_variants=50)
-    runs = fake_atlas_client.calls[:4]
-    assert [workers for workers, _ in runs] == [1, 5, 10, 20]
-    asked = [str(v) for _, variants in runs for v in variants]
+    *runs, repeat = _sweep_calls(fake_atlas_client, 4)
+    assert [c.max_workers for c in runs] == [1, 5, 10, 20]
+    asked = [str(v) for c in runs for v in c.variants]
     assert len(asked) == len(set(asked)) == 200
-    repeat_workers, repeated = fake_atlas_client.calls[4]
-    assert repeat_workers == 1
-    assert repeated == runs[0][1]
+    assert repeat.max_workers == 1
+    assert repeat.variants == runs[0].variants
     check = rep["cache_check"]
     assert check["max_workers"] == 1
     assert check["variants"] == 50
     assert check["seconds_first"] == rep["throughput"][0]["seconds"]
     assert check["seconds_repeat"] > 0
     assert rep["n_variants_per_run"] == 50
-    # 200 variants need three adjacent 32 bp intervals of 96 SNVs.
+    # 3 + 200 + 2 x 20 variants need three adjacent 32 bp intervals of 96 SNVs.
     starts = [i.start for i in fake_atlas_client.intervals]
     assert [i.width for i in fake_atlas_client.intervals] == [32, 32, 32]
     assert starts == [starts[0], starts[0] + 32, starts[0] + 64]
@@ -283,13 +380,14 @@ def test_each_run_gets_fresh_variants_and_cache_is_checked(
 def test_failed_interval_shrinks_every_slice() -> None:
     client = FakeAtlasClient(fail_intervals=[1])
     rep = build_report(client, workers=(1, 5, 10, 20), n_variants=50)
-    assert rep["n_variants_per_run"] == 48
-    assert [run["variants"] for run in rep["throughput"]] == [48] * 4
-    asked = [str(v) for _, variants in client.calls[:4] for v in variants]
-    assert len(asked) == len(set(asked)) == 192
+    # 192 found, 3 for the scorer sample, 2 x 20 for the profile runs, 149 // 4 left.
+    assert rep["n_variants_per_run"] == 37
+    assert [run["variants"] for run in rep["throughput"]] == [37] * 4
+    asked = [str(v) for c in _sweep_calls(client, 4)[:4] for v in c.variants]
+    assert len(asked) == len(set(asked)) == 148
     assert rep["interval_queries"][1]["error_type"] == "TimeoutError"
     assert rep["interval_queries"][1]["seconds"] is None
-    assert rep["bytes_per_variant"] == 4 * (10 + 12 + 2)
+    assert rep["bytes_per_variant"] == _all_scorer_bytes()
 
 
 def test_report_survives_when_every_interval_fails() -> None:
@@ -393,6 +491,100 @@ def test_write_check_leaves_the_out_path_as_it_was(
     assert len(calls) == 2
     assert old.read_text(encoding="utf-8") == "earlier report"
     assert not new.exists()
+
+
+def test_fake_reproduces_the_oversized_interval_query() -> None:
+    client = FakeAtlasClient()
+    interval = genome.Interval("chr1", 1_000_000, 1_000_032)
+    with pytest.raises(RuntimeError, match="larger than max"):
+        client.query_interval(interval, requested_scorers=list(TRACKS))
+    client.query_interval(interval, requested_scorers=["AVI_SCORE"])
+
+
+def test_full_probe_stays_under_the_message_limit(fake_atlas_client: FakeAtlasClient) -> None:
+    rep = build_report(fake_atlas_client, workers=(1, 5, 10, 20), n_variants=50)
+    assert "larger than max" not in json.dumps(rep)
+    assert rep["message_limit_bytes"] == LIMIT
+    assert rep["light_scorer"] == "AVI_SCORE"
+    assert fake_atlas_client.interval_scorers == [["AVI_SCORE"]] * 3
+    assert all(q["scorer"] == "AVI_SCORE" for q in rep["interval_queries"])
+
+    # Every scorer is described on its own, on the same three variants.
+    assert [s["name"] for s in rep["scorers"]] == list(TRACKS)
+    assert not any("error_type" in s for s in rep["scorers"])
+    assert all(s["obs_per_variant"] >= 1 and s["bytes_per_variant"] > 0 for s in rep["scorers"])
+    described = fake_atlas_client.calls[: len(TRACKS)]
+    assert [c.scorers for c in described] == [[name] for name in TRACKS]
+    assert rep["n_scorer_sample"] == 3
+    assert all(c.variants == described[0].variants for c in described)
+
+    for run in [*rep["throughput"], rep["cache_check"]]:
+        assert run["profile"] == "avi"
+        assert run["scorers"] == ["AVI_SCORE"]
+    assert all(run["seconds"] > 0 for run in rep["throughput"])
+    assert rep["cache_check"]["seconds_repeat"] > 0
+
+    every, context = rep["profile_runs"]
+    assert (every["profile"], context["profile"]) == ("all", "context")
+    assert every["scorers"] == list(TRACKS)
+    assert every["ontology_curie"] is None
+    assert every["tracks_returned"] == sum(TRACKS.values())
+    assert every["bytes_per_variant"] == rep["bytes_per_variant"] == _all_scorer_bytes()
+    ontology_scorers = [name for name in TRACKS if name not in NO_ONTOLOGY]
+    assert context["scorers"] == ontology_scorers
+    assert context["ontology_curie"] == "CL:0000084"
+    assert context["tracks_returned"] == len(ontology_scorers)
+    assert context["bytes_per_variant"] < every["bytes_per_variant"]
+    for run in (every, context):
+        assert run["max_workers"] == 10
+        assert run["variants"] == 20
+        assert run["seconds"] > 0 and run["variants_per_s"] > 0
+    context_call = next(c for c in fake_atlas_client.calls if c.ontology_terms)
+    assert context_call.ontology_terms == ["CL:0000084"]
+
+    # No variant is looked up by two of the sample, sweep and profile runs.
+    sweep = _sweep_calls(fake_atlas_client, 4)[:4]
+    profiles = fake_atlas_client.calls[len(TRACKS) + 5 : len(TRACKS) + 7]
+    assert [c.scorers for c in profiles] == [list(TRACKS), ontology_scorers]
+    asked = [str(v) for c in (described[0], *sweep, *profiles) for v in c.variants]
+    assert len(asked) == len(set(asked)) == 3 + 200 + 40
+
+
+def test_without_avi_the_smallest_scorer_is_used() -> None:
+    client = FakeAtlasClient()
+    client.tracks = {n: k for n, k in TRACKS.items() if not n.startswith("AVI")}
+    rep = build_report(client, workers=(1,), n_variants=2)
+    assert rep["avi_scorer"] is None
+    assert rep["light_scorer"] == "SPLICE_SITES"
+    assert client.interval_scorers == [["SPLICE_SITES"]]
+    assert rep["throughput"][0]["scorers"] == ["SPLICE_SITES"]
+    assert rep["throughput"][0]["seconds"] > 0
+
+
+def test_one_failing_scorer_does_not_stop_the_others() -> None:
+    rep = build_report(FakeAtlasClient(fail_scorers=["CAGE"]), workers=(1,), n_variants=2)
+    scorers = {s["name"]: s for s in rep["scorers"]}
+    assert scorers["CAGE"]["error_type"] == "TimeoutError"
+    assert scorers["CAGE"]["has_quantiles"] is None
+    assert scorers["CAGE"]["n_tracks"] == 546
+    assert [n for n, s in scorers.items() if "error_type" in s] == ["CAGE"]
+    assert rep["throughput"][0]["seconds"] > 0
+
+
+def test_progress_lines_name_steps_without_secrets(
+    fake_atlas_client: FakeAtlasClient,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setenv("ALPHAGENOME_API_KEY", FAKE_KEY)
+    build_report(fake_atlas_client, workers=(1, 2), n_variants=4)
+    printed = capsys.readouterr()
+    assert printed.out == ""
+    lines = printed.err.splitlines()
+    assert len(lines) >= 1 + 1 + len(TRACKS) + 2 + 1 + 2 + 1
+    assert all(line.startswith("probe: ") and len(line) < 100 for line in lines)
+    assert FAKE_KEY not in printed.err
+    assert "chr1" not in printed.err
 
 
 def test_importing_the_script_does_not_import_alphagenome() -> None:

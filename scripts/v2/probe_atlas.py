@@ -6,7 +6,13 @@ Run on the owner's machine with ``ALPHAGENOME_API_KEY`` set::
 
 The report holds scorer descriptions, timings and error messages. Of the scores
 themselves it keeps only the minimum and maximum per scorer. A step that fails is
-recorded as ``error_type`` / ``error_message`` and the probe goes on.
+recorded as ``error_type`` / ``error_message`` and the probe goes on. One line per
+step goes to stderr.
+
+The client cannot receive a message over 4 MB, and all scorers together are about
+0.68 MB per variant. So intervals (32 bp, 96 variants per request) ask for one small
+scorer only, and every scorer is asked about with ``query_variants``, which sends
+one request per variant.
 
 Exit status: 0 report written and a throughput run succeeded; 1 no report (no key,
 no client, or it cannot be written); 2 usage error, including an ``--out`` that is a
@@ -22,6 +28,7 @@ import os
 import re
 import sys
 import time
+from collections import Counter
 from collections.abc import Sequence
 from importlib.metadata import version
 from pathlib import Path
@@ -38,6 +45,12 @@ PROBE_CHROMOSOME = "chr1"
 PROBE_START = 1_000_000
 PROBE_WIDTH = 32
 SNVS_PER_INTERVAL = PROBE_WIDTH * 3
+
+MESSAGE_LIMIT_BYTES = 4 * 1024 * 1024  # gRPC default receive limit of the client
+FALLBACK_LIGHT_SCORER = "AVI_SCORE"  # used only if the scorer metadata cannot be read
+N_SCORER_SAMPLE = 3
+PROFILE_VARIANTS = 20
+PROFILE_WORKERS = 10
 
 CHANNEL_TIMEOUT_S = 60.0
 MAX_MESSAGE_CHARS = 500
@@ -67,6 +80,11 @@ def _error(error: Exception) -> dict[str, str]:
     return {"error_type": type(error).__name__, "error_message": _sanitize(str(error))}
 
 
+def _progress(step: str) -> None:
+    """Say which step starts; ``step`` holds names of steps and counts only."""
+    print(f"probe: {step}", file=sys.stderr, flush=True)
+
+
 def _probe_lookups(
     client: Any, genome: Any, ref_bases: dict[int, str], scorers: list[str]
 ) -> dict[str, dict[str, str | None]]:
@@ -84,6 +102,7 @@ def _probe_lookups(
 
     results: dict[str, dict[str, str | None]] = {}
     for field, build in (("missing_variant_error", mismatch), ("indel_error", deletion)):
+        _progress("failing lookup: " + ("wrong REF" if build is mismatch else "1 bp deletion"))
         try:
             if not ref_bases:
                 raise RuntimeError("no reference bases: every interval query failed")
@@ -98,53 +117,81 @@ def _probe_lookups(
 
 
 def _query_intervals(
-    client: Any, genome: Any, count: int, scorers: list[str]
-) -> tuple[list[dict[str, Any]], list[Any], list[dict[str, Any]]]:
-    """Query ``count`` adjacent intervals.
+    client: Any, genome: Any, count: int, scorer: str
+) -> tuple[list[dict[str, Any]], list[Any]]:
+    """Query ``count`` adjacent intervals for one small scorer.
 
-    Returns one timing (or error) entry per interval, the distinct variants in
-    genome order, and the score mappings of the intervals that succeeded.
+    Returns one timing (or error) entry per interval and the distinct variants in
+    genome order.
     """
     entries: list[dict[str, Any]] = []
     found: dict[str, Any] = {}
-    results: list[dict[str, Any]] = []
     for index in range(count):
+        _progress(f"interval query {index + 1}/{count}")
         start = PROBE_START + index * PROBE_WIDTH
         try:
             interval = genome.Interval(PROBE_CHROMOSOME, start, start + PROBE_WIDTH)
             started = time.perf_counter()
-            scores = client.query_interval(interval, requested_scorers=scorers, progress_bar=False)
+            scores = client.query_interval(interval, requested_scorers=[scorer], progress_bar=False)
             seconds = time.perf_counter() - started
             # Gene-level scorers repeat a variant once per gene, and may have no rows.
             variants = {
                 str(v): v for data in scores.values() if data.n_obs for v in data.obs["variant"]
             }
         except Exception as error:
-            entries.append({"n_variants": 0, "seconds": None, **_error(error)})
+            entries.append({"scorer": scorer, "n_variants": 0, "seconds": None, **_error(error)})
             continue
-        entries.append({"n_variants": len(variants), "seconds": seconds})
+        entries.append({"scorer": scorer, "n_variants": len(variants), "seconds": seconds})
         found.update(variants)
-        results.append(dict(scores))
     ordered = sorted(
         found.values(), key=lambda v: (v.position, v.reference_bases, v.alternate_bases)
     )
-    return entries, ordered, results
+    return entries, ordered
 
 
 def _timed_lookup(
-    client: Any, variants: list[Any], scorers: list[str], max_workers: int
-) -> tuple[float | None, dict[str, str]]:
-    """Time one ``query_variants`` call; on failure return no time and the error."""
+    client: Any,
+    variants: list[Any],
+    scorers: list[str],
+    max_workers: int,
+    ontology_terms: list[str] | None = None,
+) -> tuple[float | None, dict[str, str], Any]:
+    """Time one ``query_variants`` call.
+
+    Returns the seconds, the error fields and the scores; on failure the seconds
+    and scores are None.
+    """
     try:
         if not variants:
             raise RuntimeError("no variants to look up")
         started = time.perf_counter()
-        client.query_variants(
-            variants, requested_scorers=scorers, progress_bar=False, max_workers=max_workers
+        result = client.query_variants(
+            variants,
+            requested_scorers=scorers,
+            ontology_terms=ontology_terms,
+            progress_bar=False,
+            max_workers=max_workers,
         )
-        return time.perf_counter() - started, {}
+        return time.perf_counter() - started, {}, result
     except Exception as error:
-        return None, _error(error)
+        return None, _error(error), None
+
+
+def _run_entry(
+    profile: str,
+    scorers: list[str],
+    max_workers: int,
+    variants: list[Any],
+    seconds: float | None,
+) -> dict[str, Any]:
+    return {
+        "profile": profile,
+        "scorers": scorers,
+        "max_workers": max_workers,
+        "variants": len(variants),
+        "seconds": seconds,
+        "variants_per_s": None if seconds is None else len(variants) / max(seconds, 1e-9),
+    }
 
 
 def _measure_throughput(
@@ -155,20 +202,18 @@ def _measure_throughput(
     The repeat shows how much a server-side cache speeds up a second lookup.
     """
     runs: list[dict[str, Any]] = []
-    for max_workers, variants in zip(workers, slices, strict=True):
-        seconds, error = _timed_lookup(client, variants, scorers, max_workers)
-        rate = None if seconds is None else len(variants) / max(seconds, 1e-9)
-        runs.append(
-            {
-                "max_workers": max_workers,
-                "variants": len(variants),
-                "seconds": seconds,
-                "variants_per_s": rate,
-                **error,
-            }
+    for index, (max_workers, variants) in enumerate(zip(workers, slices, strict=True)):
+        _progress(
+            f"throughput run {index + 1}/{len(workers)}: "
+            f"max_workers={max_workers}, {len(variants)} variants"
         )
-    seconds, error = _timed_lookup(client, slices[0], scorers, workers[0])
+        seconds, error, _ = _timed_lookup(client, variants, scorers, max_workers)
+        runs.append({**_run_entry("avi", scorers, max_workers, variants, seconds), **error})
+    _progress(f"cache check: {len(slices[0])} variants again")
+    seconds, error, _ = _timed_lookup(client, slices[0], scorers, workers[0])
     cache_check = {
+        "profile": "avi",
+        "scorers": scorers,
         "max_workers": workers[0],
         "variants": len(slices[0]),
         "seconds_first": runs[0]["seconds"],
@@ -176,6 +221,53 @@ def _measure_throughput(
         **error,
     }
     return runs, cache_check
+
+
+def _context_filter(metadata: Any) -> tuple[list[str], str | None]:
+    """The scorers with ontology terms and the term found in most of their track tables.
+
+    Ties go to the term with more tracks, then to the first in alphabetical order.
+    """
+    names: list[str] = []
+    tables: Counter[str] = Counter()
+    tracks: Counter[str] = Counter()
+    for name, scorer in metadata.items():
+        if "ontology_curie" not in scorer.track_metadata.columns:
+            continue
+        names.append(name)
+        curies = [str(c) for c in scorer.track_metadata["ontology_curie"].dropna() if str(c)]
+        tracks.update(curies)
+        tables.update(set(curies))
+    if not tables:
+        return names, None
+    return names, min(tables, key=lambda c: (-tables[c], -tracks[c], c))
+
+
+def _profile_run(
+    client: Any,
+    profile: str,
+    scorers: list[str],
+    variants: list[Any],
+    curie: str | None = None,
+    unavailable: str | None = None,
+) -> dict[str, Any]:
+    """Time a track-level lookup and measure what it returns."""
+    _progress(f"profile '{profile}': {len(scorers)} scorers, {len(variants)} variants")
+    if unavailable is None:
+        terms = None if curie is None else [curie]
+        seconds, error, result = _timed_lookup(client, variants, scorers, PROFILE_WORKERS, terms)
+    else:
+        seconds, error, result = None, _error(RuntimeError(unavailable)), None
+    entry = _run_entry(profile, scorers, PROFILE_WORKERS, variants, seconds)
+    entry.update(ontology_curie=curie, tracks_returned=None, bytes_per_variant=None)
+    if result is not None:
+        try:
+            entry["tracks_returned"] = sum(int(data.n_vars) for data in result.values())
+            total = sum(_score_bytes(data) for data in result.values())
+            entry["bytes_per_variant"] = total / len(variants)
+        except Exception as measure_error:
+            error = _error(measure_error)
+    return {**entry, **error}
 
 
 def _min_max(arrays: list[Any]) -> tuple[float | None, float | None]:
@@ -187,26 +279,44 @@ def _min_max(arrays: list[Any]) -> tuple[float | None, float | None]:
     return float(finite.min()), float(finite.max())
 
 
-def _describe_scorer(
-    name: str, metadata: Any, results: list[Any], n_variants: int
-) -> dict[str, Any]:
-    """Describe one scorer from the AnnData objects it returned, one per interval."""
-    tracks = metadata.track_metadata
-    quantiles = [data.layers["quantiles"] for data in results if "quantiles" in data.layers]
-    raw_min, raw_max = _min_max([data.X for data in results])
-    quantile_min, quantile_max = _min_max(quantiles)
-    return {
-        "name": name,
-        "is_signed": bool(metadata.is_signed),
-        "n_tracks": int(results[0].n_vars) if results else len(tracks),
-        "var_columns": [str(column) for column in tracks.columns],
-        "has_quantiles": bool(quantiles),
-        "quantile_min": quantile_min,
-        "quantile_max": quantile_max,
-        "raw_min": raw_min,
-        "raw_max": raw_max,
-        "obs_per_variant": sum(data.n_obs for data in results) / n_variants if results else 0.0,
-    }
+def _describe_scorer(client: Any, name: str, metadata: Any, sample: list[Any]) -> dict[str, Any]:
+    """Describe one scorer from its metadata and its scores for the sample variants."""
+    fields = (
+        "is_signed",
+        "n_tracks",
+        "var_columns",
+        "has_quantiles",
+        "quantile_min",
+        "quantile_max",
+        "raw_min",
+        "raw_max",
+        "obs_per_variant",
+        "bytes_per_variant",
+    )
+    entry: dict[str, Any] = {"name": name, **dict.fromkeys(fields)}
+    try:
+        tracks = metadata.track_metadata
+        entry["is_signed"] = bool(metadata.is_signed)
+        entry["n_tracks"] = len(tracks)
+        entry["var_columns"] = [str(column) for column in tracks.columns]
+        _, error, result = _timed_lookup(client, sample, [name], PROFILE_WORKERS)
+        if error:
+            return {**entry, **error}
+        data = result.get(name)
+        if data is None:
+            entry.update(obs_per_variant=0.0, bytes_per_variant=0.0)
+            return entry
+        has_quantiles = "quantiles" in data.layers
+        entry["n_tracks"] = int(data.n_vars)
+        entry["has_quantiles"] = has_quantiles
+        entry["raw_min"], entry["raw_max"] = _min_max([data.X])
+        if has_quantiles:
+            entry["quantile_min"], entry["quantile_max"] = _min_max([data.layers["quantiles"]])
+        entry["obs_per_variant"] = data.n_obs / len(sample)
+        entry["bytes_per_variant"] = _score_bytes(data) / len(sample)
+    except Exception as error:
+        return {**entry, **_error(error)}
+    return entry
 
 
 def _score_bytes(data: Any) -> int:
@@ -222,52 +332,95 @@ def build_report(
 ) -> dict[str, Any]:
     """Probe an ``AtlasClient`` and return a JSON-serialisable report.
 
-    Each throughput run looks up its own ``n_variants`` SNVs. If the intervals give
-    too few, every run gets an equally smaller slice (``n_variants_per_run``). A
-    failing step is recorded in its place and does not stop the probe.
+    The scorer sample, each throughput run and each profile run look up their own
+    SNVs. If the intervals give too few, the runs get smaller slices
+    (``n_variants_per_run``). A failing step is recorded in its place and does not
+    stop the probe.
     """
     # Imported here so that loading this module does not import alphagenome.
     from alphagenome.data import genome
 
+    _progress("scorer metadata")
     metadata: Any = {}
     metadata_error: dict[str, str] | None = None
     try:
         metadata = client.scorer_metadata()
-        scorers = list(metadata)
+        names = list(metadata)
     except Exception as error:
         metadata_error = _error(error)
-        scorers = []  # no scorer filter: the service returns every scorer
+        names = []
 
-    n_intervals = math.ceil(len(workers) * n_variants / SNVS_PER_INTERVAL)
-    intervals, variants, results = _query_intervals(client, genome, n_intervals, scorers)
+    def n_tracks(name: str) -> float:
+        return len(metadata[name].track_metadata) or math.inf  # no table: size unknown
 
-    per_run = min(n_variants, len(variants) // len(workers))
-    slices = [variants[run * per_run : (run + 1) * per_run] for run in range(len(workers))]
-    throughput, cache_check = _measure_throughput(client, slices, workers, scorers)
+    # "AVI_SCORE" itself, not the larger AVI feature scorers.
+    avi = min((n for n in names if "avi" in n.lower()), key=n_tracks, default=None)
+    light = avi or min(names, key=n_tracks, default=FALLBACK_LIGHT_SCORER)
 
-    ref_bases = {v.position: v.reference_bases for v in variants}
-    lookups = _probe_lookups(client, genome, ref_bases, scorers)
+    extra = min(n_variants, PROFILE_VARIANTS)
+    needed = N_SCORER_SAMPLE + len(workers) * n_variants + 2 * extra
+    intervals, variants = _query_intervals(
+        client, genome, math.ceil(needed / SNVS_PER_INTERVAL), light
+    )
+    sample, rest = variants[:N_SCORER_SAMPLE], variants[N_SCORER_SAMPLE:]
+    extra = min(extra, len(rest) // (len(workers) + 2))
+    per_run = min(n_variants, (len(rest) - 2 * extra) // len(workers))
+    slices = [rest[run * per_run : (run + 1) * per_run] for run in range(len(workers))]
+    start = len(workers) * per_run
+    all_slice, context_slice = rest[start : start + extra], rest[start + extra : start + 2 * extra]
 
     described: list[dict[str, Any]] = []
-    for name in scorers:
-        try:
-            returned = [scores[name] for scores in results if name in scores]
-            described.append(_describe_scorer(name, metadata[name], returned, len(variants) or 1))
-        except Exception as error:
-            described.append({"name": name, **_error(error)})
+    for index, name in enumerate(names):
+        _progress(f"describing scorer {index + 1}/{len(names)}")
+        described.append(_describe_scorer(client, name, metadata[name], sample))
 
-    total_bytes = sum(_score_bytes(data) for scores in results for data in scores.values())
+    throughput, cache_check = _measure_throughput(client, slices, workers, [light])
+
+    context_names: list[str] = []
+    curie: str | None = None
+    context_problem = "scorer metadata unavailable"
+    if not metadata_error:
+        try:
+            context_names, curie = _context_filter(metadata)
+            context_problem = "no scorer has an ontology term"
+        except Exception as error:
+            context_problem = f"ontology terms unreadable: {type(error).__name__}"
+    profile_runs = [
+        _profile_run(
+            client,
+            "all",
+            names,
+            all_slice,
+            unavailable="scorer metadata unavailable" if metadata_error else None,
+        ),
+        _profile_run(
+            client,
+            "context",
+            context_names,
+            context_slice,
+            curie=curie,
+            unavailable=context_problem if curie is None else None,
+        ),
+    ]
+
+    ref_bases = {v.position: v.reference_bases for v in variants}
+    lookups = _probe_lookups(client, genome, ref_bases, [light])
+
     return {
         "package_version": version("alphagenome"),
+        "message_limit_bytes": MESSAGE_LIMIT_BYTES,
         "scorers": metadata_error or described,
-        "avi_scorer": next((name for name in scorers if "avi" in name.lower()), None),
+        "avi_scorer": avi,
+        "light_scorer": light,
+        "n_scorer_sample": len(sample),
         "n_variants_per_run": per_run,
         "throughput": throughput,
         "cache_check": cache_check,
+        "profile_runs": profile_runs,
         "interval_query": intervals[0],
         "interval_queries": intervals,
         **lookups,
-        "bytes_per_variant": total_bytes / len(variants) if variants else None,
+        "bytes_per_variant": profile_runs[0]["bytes_per_variant"],
     }
 
 
