@@ -205,10 +205,10 @@ def _build_components(dest: Path, work: Path, keep: bool) -> None:
 
     try:
         built = build.build_from_source(dest, work)
+        if not keep:
+            build.remove_work(work, dest)
     except ValueError as error:
         _fail(str(error), 1)
-    if not keep:
-        build.remove_work(work)
     typer.echo(f"Built from their sources: {', '.join(built) or 'nothing was missing'}")
     unbuilt = fetch.unbuilt_components(dest)
     if unbuilt:

@@ -4,7 +4,9 @@
 files by component), ``scratch/`` (temporary files), ``stage/`` (finished files under
 their names in the bundle), ``state/`` (one JSON per finished step), ``bundle/`` and
 ``build.log``. ``build_from_source`` runs the same steps on a user's machine for the
-components that a bundle does not ship, and moves the results into the bundle.
+components that a bundle does not ship, and moves the results into the bundle. Its work
+directory also holds ``user_build.json``, which names that bundle; the two kinds of build
+do not take each other's directories.
 
 A step writes into ``scratch/`` and its files are moved into ``stage/`` when all of them
 are there; its state is written after that. ``state/downloads.json`` holds the sha256 of
@@ -25,7 +27,7 @@ from collections.abc import Callable, Generator, Iterable, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import replace
 from pathlib import Path
-from typing import NamedTuple
+from typing import Any, NamedTuple, cast
 
 import httpx
 import numpy as np
@@ -96,6 +98,10 @@ _INPUTS: dict[str, dict[str, str]] = {
 _COMPONENTS = tuple(step for step in STEPS if step in BUILT_COMPONENTS)
 _LOG_NAME = "build.log"
 _DOWNLOADS = "downloads.json"  # in ``state/``
+_VERSIONS = "versions.json"  # in ``scratch/signals/``, for the files that are kept there
+# Only a build on a user's machine writes this, before anything else, into its work directory.
+_MARKER = "user_build.json"
+_USER_WORK = (_LOG_NAME, "downloads", "scratch", "stage", "state")
 _LOG = logging.getLogger(__name__)
 
 
@@ -163,6 +169,13 @@ def _write_atomic(path: Path, text: str, temporary: Path) -> None:
     temporary.replace(path)
 
 
+def _holds_text(path: Path, text: str) -> bool:
+    try:
+        return path.read_text(encoding="utf-8") == text
+    except (OSError, UnicodeError):
+        return False
+
+
 def _reason(error: BaseException) -> str:
     """The error for the log, without the full path that an ``OSError`` carries."""
     text = error.strerror if isinstance(error, OSError) else str(error)
@@ -190,6 +203,7 @@ def _write_table(out: Path, name: str, table: pl.DataFrame, *, rechunk: bool = T
 class _State(NamedTuple):
     hash: str
     outputs: dict[str, BundleFile]
+    versions: dict[str, str] | None  # the libraries that wrote the outputs, if recorded
 
 
 class _Steps:
@@ -236,21 +250,55 @@ class _Steps:
         try:
             data = json.loads((self._state / f"{step}.json").read_text(encoding="utf-8"))
             outputs = {n: BundleFile.model_validate(e) for n, e in data["outputs"].items()}
-            return _State(data["hash"], outputs)
+            return _State(data["hash"], outputs, data.get("versions"))
         except (OSError, ValueError, KeyError, TypeError, AttributeError):
             return None
 
     def forget(self, step: str) -> None:
         (self._state / f"{step}.json").unlink(missing_ok=True)
 
-    def save_state(self, step: str, digest: str, outputs: Mapping[str, BundleFile]) -> None:
+    def save_state(
+        self,
+        step: str,
+        digest: str,
+        outputs: Mapping[str, BundleFile],
+        versions: Mapping[str, str] | None = None,
+    ) -> None:
         data = {
             "step": step,
             "hash": digest,
+            "versions": versions,
             "outputs": {name: entry.model_dump() for name, entry in outputs.items()},
         }
         text = json.dumps(data, indent=2, sort_keys=True) + "\n"
         _write_atomic(self._state / f"{step}.json", text, self._scratch / f"{step}.state")
+
+    def built_with(self) -> dict[str, str]:
+        """The library versions that wrote the files of all steps, which have to agree.
+
+        ``theta`` does not count: its file is JSON, which none of the libraries writes.
+        """
+        here = library_versions()
+        by_versions: dict[str, list[str]] = {}
+        again: list[str] = []
+        found: dict[str, str] = {}
+        for step in STEPS:
+            if step in ("theta", "assemble"):
+                continue
+            state = self.state(step)
+            versions = None if state is None else state.versions
+            text = ", ".join(f"{n} {v}" for n, v in sorted((versions or {}).items()))
+            by_versions.setdefault(text or "not recorded", []).append(step)
+            if versions != here:
+                again.append(step)
+            found = versions or found
+        if len(by_versions) > 1 or not found:
+            listed = "; ".join(f"{', '.join(s)}: {text}" for text, s in by_versions.items())
+            raise BuildError(
+                f"assemble: the steps were not run with the same library versions ({listed}); "
+                f"run them again with the installed ones: --only {','.join(again)} --force"
+            )
+        return found
 
     # The checksums of the source files.
 
@@ -397,16 +445,19 @@ class _Steps:
         """The scratch directory for the outputs of a step.
 
         The signal files of an interrupted run are kept for the next one, which takes
-        them only if it depends on the same things.
+        them only if it depends on the same things and has the same library versions.
         """
         base = self._scratch / step
+        versions = json.dumps(library_versions(), sort_keys=True)
         out = base / f"out-{digest[:12]}"
-        if step != "signals" or force:
+        if step != "signals" or force or not _holds_text(base / _VERSIONS, versions):
             _remove(base)
         elif base.is_dir():
             for other in base.glob("out-*"):
                 if other != out:
                     _remove(other)
+        if step == "signals":
+            _write_atomic(base / _VERSIONS, versions, base / f"{_VERSIONS}.part")
         out.mkdir(parents=True, exist_ok=True)
         return out
 
@@ -426,7 +477,7 @@ class _Steps:
                 target = self.stage / name
                 target.parent.mkdir(parents=True, exist_ok=True)
                 (out / name).replace(target)
-            self.save_state(step, digest, outputs)
+            self.save_state(step, digest, outputs, library_versions())
         except BaseException:
             self._clear_stage(step)
             raise
@@ -668,6 +719,11 @@ def build_bundle(
     selected = select_steps(only)
     if work.exists() and not work.is_dir():
         raise ConfigError(f"{work.name}: exists and is not a directory")
+    if (work / _MARKER).exists():
+        raise ConfigError(
+            f"{work.name}: is a work directory of bundle fetch --build-from-source; "
+            "name another directory"
+        )
     with _logging_to(work), _client_or_new(client) as shared:
         plan = load_plan(config or sources.parent / "build.yaml", sources, version)
         for message in plan.messages:
@@ -707,7 +763,7 @@ def _assemble(steps: _Steps, work: Path, plan: BuildPlan, sources: Path, force: 
     """The last step: write the recipe and assemble ``stage/`` into ``bundle/``."""
     steps.require("assemble", STEPS[:-1])
     bundle, scratch = work / "bundle", work / "scratch"
-    recipe = plan.recipe.text()
+    recipe = plan.recipe.model_copy(update={"built_with": steps.built_with()}).text()
     listed_sources = fill_checksums(sources, steps.checksums())
     digest = _digest(
         {
@@ -901,6 +957,7 @@ def build_from_source(
     else:
         recipe = load_recipe(bundle_dir)
         rows = _source_rows(bundle_dir, manifest, recipe)
+        _mark_work_dir(work_dir, bundle_dir)
         with _logging_to(work_dir), _client_or_new(client) as shared:
             warn_left_out()  # here, so that build.log has it too
             if recipe.epispectra_version != __version__:
@@ -1008,31 +1065,77 @@ def _write_local_files(bundle: Path, files: Mapping[str, BundleFile]) -> None:
 # --- the work directory of a build from the sources -----------------------------------
 
 
+def _bundle_path(bundle: Path) -> str:
+    return os.path.normcase(bundle.resolve())
+
+
+def _is_marked(work: Path, bundle: Path) -> bool:
+    """Whether ``work`` carries the marker of ``bundle``; False if there is nothing in it.
+
+    Anything else is a ``ConfigError``: the directory is not ours to use or to remove.
+    """
+    # The unfinished marker is the first file of a build that was killed at its start.
+    if not work.exists() or not {path.name for path in work.iterdir()} - {f"{_MARKER}.part"}:
+        return False
+    try:
+        data: object = json.loads((work / _MARKER).read_text(encoding="utf-8"))
+    except FileNotFoundError as error:
+        raise ConfigError(
+            f"{work.name}: not empty and not the work directory of an earlier "
+            "--build-from-source; name another directory with --work"
+        ) from error
+    except (OSError, ValueError) as error:
+        raise ConfigError(f"{work.name}: {_MARKER} cannot be read") from error
+    named = cast(dict[str, Any], data).get("bundle") if isinstance(data, dict) else None
+    if not isinstance(named, str):
+        raise ConfigError(f"{work.name}: {_MARKER} names no bundle directory")
+    if named != _bundle_path(bundle):
+        raise ConfigError(
+            f"{work.name}: is the work directory for another bundle directory, {named}; "
+            "name another one with --work"
+        )
+    return True
+
+
+def _mark_work_dir(work: Path, bundle: Path) -> None:
+    """Make ``work`` the work directory of ``bundle``, unless it is that already."""
+    if not _is_marked(work, bundle):
+        text = json.dumps({"bundle": _bundle_path(bundle)}, indent=2) + "\n"
+        _write_atomic(work / _MARKER, text, work / f"{_MARKER}.part")
+
+
 def check_work_dir(work: Path, bundle: Path, *, to_remove: bool = False) -> None:
     """Refuse a work directory that cannot be used beside ``bundle``.
 
-    With ``to_remove`` also one that holds anything a build did not put there.
-    ``build.log`` is the first file that a build writes, so it tells a work directory
-    from any other one.
+    It has to be absent, empty or marked by an earlier build for the same bundle. With
+    ``to_remove`` also one that holds anything a build did not put there is refused.
     """
     inner, outer = work.resolve(), bundle.resolve()
     if inner.is_relative_to(outer) or outer.is_relative_to(inner):
         raise ConfigError("the work directory and the bundle must not lie inside each other")
     if work.is_symlink() or (work.exists() and not work.is_dir()):
         raise ConfigError(f"{work.name}: exists and is not a directory")
-    if not to_remove or not work.exists():
+    if not _is_marked(work, bundle) or not to_remove:
         return
-    names = {path.name for path in work.iterdir()}
-    other = sorted(names - {"downloads", "scratch", "stage", "state", _LOG_NAME})
-    if other or (names and _LOG_NAME not in names):
+    known = {*_USER_WORK, _MARKER, f"{_MARKER}.part"}
+    other = sorted({path.name for path in work.iterdir()} - known)
+    if other:
         raise ConfigError(
-            f"{work.name}: holds other files ({', '.join((other or sorted(names))[:3])}) and "
-            "would be removed after the build; name another directory with --work, or add "
-            "--keep-work"
+            f"{work.name}: holds other files ({', '.join(other[:3])}) and would be removed "
+            "after the build; move them away, or add --keep-work"
         )
 
 
-def remove_work(work: Path) -> None:
-    """Remove a work directory that ``check_work_dir`` has accepted for it."""
-    if work.is_dir():
-        shutil.rmtree(work)
+def remove_work(work: Path, bundle: Path) -> None:
+    """Remove the work directory of ``bundle``; one without its marker is left alone.
+
+    The marker goes last, so that the next call can finish an interrupted removal.
+    """
+    check_work_dir(work, bundle, to_remove=True)
+    if not _is_marked(work, bundle):
+        return
+    for name in _USER_WORK:
+        _remove(work / name)
+    (work / f"{_MARKER}.part").unlink(missing_ok=True)
+    (work / _MARKER).unlink()
+    work.rmdir()

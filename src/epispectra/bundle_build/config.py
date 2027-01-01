@@ -178,6 +178,8 @@ class BuildConfig(_Model):
 def library_versions() -> dict[str, str]:
     """The installed versions of the libraries that decide the bytes of the built files.
 
+    Each step records them in its state; the recipe names those that the states agree on.
+
     polars writes the Parquet files, zstd compresses the signal files and NumPy writes
     the array of the motif matrices.
     """
@@ -510,7 +512,7 @@ def load_plan(config_path: Path, sources_path: Path, version: str | None = None)
 
     recipe = Recipe(
         epispectra_version=__version__,
-        built_with=library_versions(),
+        built_with={},  # ``assemble`` takes them from the steps that wrote the files
         motifs=config.motifs,
         signals=SignalsRecipe(
             top_k=config.signals.top_k,

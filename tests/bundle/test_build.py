@@ -771,6 +771,99 @@ def test_signals_take_the_bed_that_the_ccre_table_was_made_from(
         world.build(work, only=["signals"], force=True)
 
 
+# --- the library versions -------------------------------------------------------------
+
+OLD = {"numpy": "1", "polars": "1", "zstd": "1"}
+NEW = {**OLD, "polars": "2"}
+
+
+def _install(patch: pytest.MonkeyPatch, versions: dict[str, str]) -> None:
+    patch.setattr(build_module, "library_versions", lambda: dict(versions))
+
+
+def _built_with(work: Path) -> dict[str, str]:
+    return load_recipe(work / "bundle").built_with
+
+
+def test_recipe_names_the_versions_that_wrote_the_files(
+    tmp_path: Path, world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    work = tmp_path / "w"
+    _install(monkeypatch, OLD)
+    world.build(work)
+    assert _built_with(work) == OLD
+    _install(monkeypatch, NEW)
+    assert world.build(work) == []  # an update makes no step run again
+    world.build(work, only=["theta", "assemble"], force=True)
+    assert _built_with(work) == OLD
+
+
+def test_steps_of_different_versions_are_not_assembled(
+    tmp_path: Path, world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    work = tmp_path / "w"
+    _install(monkeypatch, OLD)
+    world.build(work, only=["ccre", "genes", "biosamples", "signals", "e2g"])
+    _install(monkeypatch, NEW)
+    world.build(work, only=["motifs", "theta"])
+    with pytest.raises(BuildError) as caught:
+        world.build(work, only=["assemble"])
+    message = str(caught.value)
+    assert "motifs: numpy 1, polars 2, zstd 1" in message
+    assert "ccre, genes, biosamples, signals, e2g: numpy 1, polars 1, zstd 1" in message
+    assert "--only ccre,genes,biosamples,signals,e2g --force" in message
+    assert not (work / "bundle").exists()
+    _install(monkeypatch, OLD)  # the other way round one step is enough
+    with pytest.raises(BuildError, match="--only motifs --force"):
+        world.build(work, only=["assemble"])
+    assert world.build(work, only=["motifs"], force=True) == ["motifs"]
+    assert world.build(work, only=["assemble"]) == ["assemble"]
+    assert _built_with(work) == OLD
+
+
+def test_state_without_versions_is_a_disagreement(tmp_path: Path, world: World) -> None:
+    work = tmp_path / "w"
+    world.build(work)
+    path = work / "state" / "genes.json"
+    data = json.loads(path.read_text(encoding="utf-8"))
+    data.pop("versions", None)
+    path.write_text(json.dumps(data), encoding="utf-8")
+    with pytest.raises(BuildError, match=r"genes: not recorded.*--only genes --force"):
+        world.build(work, only=["assemble"], force=True)
+    world.build(work, only=["genes"], force=True)
+    assert world.build(work, only=["assemble"]) == []
+
+
+@pytest.mark.parametrize("recorded", [True, False])
+def test_partial_output_of_another_version_is_not_resumed(
+    tmp_path: Path, world: World, monkeypatch: pytest.MonkeyPatch, recorded: bool
+) -> None:
+    work = tmp_path / "w"
+
+    def stop(*_: object) -> pl.DataFrame:
+        raise KeyboardInterrupt
+
+    def interrupted() -> dict[Path, int]:
+        """The signal files that an interrupted run leaves, with the time of their writing."""
+        with monkeypatch.context() as patch:
+            patch.setattr(build_module, "build_group_signal", stop)
+            with pytest.raises(KeyboardInterrupt):
+                world.build(work)
+        files = (work / "scratch" / "signals").glob("out-*/ccre_signal/*/*.zst")
+        return {path: path.stat().st_mtime_ns for path in files}
+
+    _install(monkeypatch, OLD)
+    first = interrupted()
+    assert len(first) == 8 and interrupted() == first  # the same version goes on
+    if recorded:
+        _install(monkeypatch, NEW)
+    else:
+        (work / "scratch" / "signals" / "versions.json").unlink(missing_ok=True)
+    second = interrupted()
+    assert second.keys() == first.keys()
+    assert all(second[path] != first[path] for path in first)
+
+
 # --- building from the sources --------------------------------------------------------
 
 CASES = [("e2g",), ("signals",), ("ccre", "signals", "e2g"), ("genes", "motifs")]
@@ -1064,6 +1157,135 @@ def test_work_directory_apart_from_the_bundle(tmp_path: Path) -> None:
             build_from_source(fetched.dest, work)
 
 
+def _steps_only(world: World, work: Path) -> None:
+    """An author's work directory as it is before ``assemble``."""
+    world.build(work, only=["ccre", "genes", "motifs", "biosamples", "signals"])
+
+
+@pytest.mark.parametrize("keep", [False, True])
+@pytest.mark.parametrize("assembled", [False, True])
+def test_work_directory_of_the_author_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, assembled: bool, keep: bool
+) -> None:
+    fetched = Fetched(tmp_path, "signals", "e2g")
+    author = tmp_path / "w"
+    if not assembled:
+        author = tmp_path / "steps"
+        _steps_only(fetched.world, author)
+    before, bundle = tree(author), tree(fetched.dest)
+    with pytest.raises(ConfigError, match="not the work directory of"):
+        build_from_source(fetched.dest, author, client=fetched.world.client())
+    with pytest.raises(ConfigError, match="not the work directory of"):
+        build_module.remove_work(author, fetched.dest)
+    _serve_everything(monkeypatch, fetched.world, fetched.record)
+    options = ["--keep-work"] if keep else []
+    call = ("fetch", "--dest", fetched.dest, "--build-from-source", "--work", author, *options)
+    result = cli(*call)
+    assert result.exit_code == 2 and "not the work directory of" in result.stderr
+    assert tree(author) == before and tree(fetched.dest) == bundle
+
+
+@pytest.mark.parametrize("keep", [False, True])
+def test_work_directory_of_another_bundle_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, keep: bool
+) -> None:
+    fetched = Fetched(tmp_path, "e2g")
+    fetched.build()
+    before = tree(fetched.work)
+    other = tmp_path / "other" / "bundle"
+    fetch_bundle(RECORD, other, client=serve(fetched.record).client)
+    with pytest.raises(ConfigError, match="another bundle directory"):
+        build_from_source(other, fetched.work, client=fetched.world.client())
+    with pytest.raises(ConfigError, match="another bundle directory"):
+        build_module.remove_work(fetched.work, other)
+    _serve_everything(monkeypatch, fetched.world, fetched.record)
+    options = ["--keep-work"] if keep else []
+    call = ("fetch", "--dest", other, "--build-from-source", "--work", fetched.work, *options)
+    result = cli(*call)
+    assert result.exit_code == 2 and "another bundle directory" in result.stderr
+    assert tree(fetched.work) == before
+
+
+def test_unreadable_marker_is_refused(tmp_path: Path) -> None:
+    fetched = Fetched(tmp_path, "e2g")
+    fetched.build()
+    for content in ("", "[]", "{}", '{"bundle": 1}'):
+        (fetched.work / "user_build.json").write_text(content, encoding="utf-8")
+        with pytest.raises(ConfigError, match=r"user_build\.json"):
+            build_module.remove_work(fetched.work, fetched.dest)
+    assert (fetched.work / "downloads").is_dir()
+
+
+def test_author_refuses_the_work_directory_of_a_user(tmp_path: Path) -> None:
+    fetched = Fetched(tmp_path, "e2g")
+    fetched.build()
+    before = tree(fetched.work)
+    with pytest.raises(ConfigError, match="bundle fetch --build-from-source"):
+        fetched.world.build(fetched.work)
+    assert tree(fetched.work) == before
+
+
+def test_work_directory_whose_marker_was_being_written(tmp_path: Path) -> None:
+    fetched = Fetched(tmp_path, "e2g")
+    fetched.work.mkdir()
+    (fetched.work / "user_build.json.part").write_bytes(b"{")
+    assert fetched.build() == ["e2g"]
+    build_module.remove_work(fetched.work, fetched.dest)
+    assert not fetched.work.exists()
+
+
+def test_only_a_marked_directory_is_removed(tmp_path: Path) -> None:
+    fetched = Fetched(tmp_path, "e2g")
+    fetched.work.mkdir()
+    build_module.remove_work(fetched.work, fetched.dest)  # empty, but not made by a build
+    assert fetched.work.is_dir()
+    fetched.build()
+    (fetched.work / "thesis.txt").write_bytes(b"mine")
+    before = tree(fetched.work)
+    with pytest.raises(ConfigError, match=r"thesis\.txt"):
+        build_module.remove_work(fetched.work, fetched.dest)
+    assert tree(fetched.work) == before
+
+
+@pytest.mark.parametrize("gone", ["build.log", "downloads", "scratch", "stage", "state"])
+def test_interrupted_removal_is_finished_by_the_next_call(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, gone: str
+) -> None:
+    fetched = Fetched(tmp_path, "e2g")
+    fetched.build()
+    path = fetched.work / gone
+    shutil.rmtree(path) if path.is_dir() else path.unlink()
+    _serve_everything(monkeypatch, fetched.world, fetched.record)
+    result = cli("fetch", "--dest", fetched.dest, "--build-from-source")
+    assert result.exit_code == 0, result.output
+    assert not fetched.work.exists()
+    fetched.check("e2g")
+
+
+def test_marker_is_removed_last(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    fetched = Fetched(tmp_path, "e2g")
+    original = build_module._remove  # pyright: ignore[reportPrivateUsage]
+    for stop in range(5):
+        fetched.refetch()
+        build_from_source(fetched.dest, fetched.work, client=fetched.world.client())
+        calls: list[Path] = []
+
+        def remove(path: Path, calls: list[Path] = calls, stop: int = stop) -> None:
+            if len(calls) == stop:
+                raise KeyboardInterrupt
+            calls.append(path)
+            original(path)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(build_module, "_remove", remove)
+            with pytest.raises(KeyboardInterrupt):
+                build_module.remove_work(fetched.work, fetched.dest)
+        assert (fetched.work / "user_build.json").is_file()
+        build_module.remove_work(fetched.work, fetched.dest)
+        assert not fetched.work.exists()
+        shutil.rmtree(fetched.dest)
+
+
 # --- the commands ---------------------------------------------------------------------
 
 
@@ -1181,7 +1403,7 @@ def test_fetch_command_failures(tmp_path: Path, monkeypatch: pytest.MonkeyPatch)
     (mine / "downloads").mkdir(parents=True)
     (mine / "downloads" / "thesis.txt").write_bytes(b"x")
     refused = cli(*call, "--work", mine)
-    assert refused.exit_code == 2 and "--keep-work" in refused.stderr
+    assert refused.exit_code == 2 and "another directory with --work" in refused.stderr
     assert (mine / "downloads" / "thesis.txt").is_file()
 
     good = fetched.world.files["links_a.bed.gz"]
