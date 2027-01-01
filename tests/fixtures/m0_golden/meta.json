@@ -1,0 +1,80 @@
+{
+ "hg19_all_chroms": {
+  "counts": {
+   "out": {
+    "bad_position": 39,
+    "duplicate": 126,
+    "liftover_failed": 510,
+    "low_info": 30,
+    "low_maf": 65,
+    "no_usable_statistic": 15,
+    "no_variance": 17,
+    "non_autosomal": 32,
+    "ref_mismatch": 428,
+    "unsupported_allele": 76
+   }
+  },
+  "input_sha256": "4275ff0d4ebb64bcdd323abb5e0f2b67127ba2c818a9072216f8126363accb61"
+ },
+ "hg19_autosomes": {
+  "counts": {
+   "out": {
+    "bad_position": 38,
+    "duplicate": 67,
+    "liftover_failed": 570,
+    "low_info": 12,
+    "low_maf": 55,
+    "no_usable_statistic": 20,
+    "no_variance": 43,
+    "non_autosomal": 527,
+    "ref_mismatch": 303,
+    "unsupported_allele": 64
+   },
+   "typed": {
+    "bad_position": 38,
+    "duplicate": 67,
+    "liftover_failed": 565,
+    "low_info": 12,
+    "low_maf": 55,
+    "no_usable_statistic": 29,
+    "no_variance": 42,
+    "non_autosomal": 527,
+    "ref_mismatch": 302,
+    "unsupported_allele": 64
+   }
+  },
+  "input_sha256": "e5b9d87490fe762db1225a4c2344814976b93437fa6d5fecc801abf58bbf46bd"
+ },
+ "hg38_case_control_se": {
+  "counts": {
+   "out": {
+    "bad_position": 24,
+    "duplicate": 134,
+    "low_maf": 100,
+    "no_usable_statistic": 39,
+    "no_variance": 272,
+    "non_autosomal": 37,
+    "ref_mismatch": 431,
+    "unsupported_allele": 66
+   }
+  },
+  "input_sha256": "29d647b886b4b3b36a7eaf1c74f1a9b120e60c7fccdfc51f04c391856544f8cc"
+ },
+ "hg38_spaces": {
+  "counts": {
+   "out": {
+    "bad_position": 33,
+    "duplicate": 131,
+    "low_info": 77,
+    "low_maf": 115,
+    "no_usable_statistic": 19,
+    "no_variance": 15,
+    "non_autosomal": 569,
+    "ref_mismatch": 382,
+    "unsupported_allele": 56
+   }
+  },
+  "input_sha256": "4e5d4166677bdd0db771bf56e9253fdba37e4feeb59d8b15958d1d65c6b8db2b"
+ },
+ "missing_chromosome_error": "the reference FASTA has no sequence for chr2, chr8, chr22; its sequences include: chr1, chr3"
+}
