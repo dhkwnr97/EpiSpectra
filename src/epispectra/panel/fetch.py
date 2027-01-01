@@ -353,6 +353,40 @@ def _save_checksums(path: Path, rows: Mapping[str, Mapping[str, str]]) -> None:
     _write_atomic(path, "".join("\t".join(line) + "\n" for line in lines))
 
 
+def check_record(directory: Path, files: Mapping[str, Path], builds: Mapping[str, str]) -> None:
+    """Check the files that ``panel fit`` is about to read against the record of the fetch.
+
+    ``files`` holds the file of each trait in ``directory`` and ``builds`` the build,
+    ``hg19`` or ``hg38``, that it would be read on. A trait without a row in the table
+    of ``directory``, such as one whose file was placed by hand, is not checked; any
+    other has to have its recorded file, a ``<trait_id>.yaml`` and the recorded build.
+    What does not agree is a ``ValueError``.
+    """
+    rows = load_checksums(directory / CHECKSUMS_NAME)
+    for trait_id, found in files.items():
+        row = rows.get(trait_id)
+        if row is None:
+            continue
+        where, name = f"trait {trait_id}", f"{trait_id}.yaml"
+        if found.name != row["file_name"]:
+            raise ValueError(
+                f"{where}: {found.name} is there, but {CHECKSUMS_NAME} records "
+                f"{row['file_name']}; run `panel fetch` again, or delete the row if you "
+                "placed the file by hand"
+            )
+        if not (directory / name).is_file():
+            raise ValueError(
+                f"{where}: {found.name} was fetched but has no {name}; write it with "
+                f"`columns:` and `build: {row['build']}`"
+            )
+        used = _BUILD_NAMES[builds[trait_id]]
+        if used != row["build"]:
+            raise ValueError(
+                f"{where}: {found.name} is recorded on {row['build']} but would be read on "
+                f"{used}; `build:` in {name}, or without it the traits table, decides that"
+            )
+
+
 def _download(chosen: _Chosen, temporary: Path, client: httpx.Client) -> None:
     """Download to ``temporary``; only a file with a listed md5 is ever resumed."""
     if chosen.listed_md5 is None:
@@ -465,7 +499,11 @@ def _fetch_trait(
                 f"{description.name} was written by hand and has no build, but the file is "
                 f"on {build}: add `build: {build}`"
             )
-        return f"{done} {target.name}, {build}; {description.name} written by hand was kept"
+        message = f"{done} {target.name}, {build}; {description.name} written by hand was kept"
+        stated = str(by_hand.get("build", build))
+        if _BUILD_NAMES.get(stated, stated) != build:
+            message += f"; `panel fit` will refuse its build {stated}, the record says {build}"
+        return message
     if matched is None:
         description.unlink(missing_ok=True)
         found = f"it cannot be read ({problem})" if problem else f"header: {_shown(header)}"
@@ -494,15 +532,17 @@ def fetch_panel(
     """Fetch the summary statistics of ``traits`` into ``out``, one result per trait.
 
     A trait that fails does not stop the others. ``submitted`` names the traits whose
-    submitted file is wanted instead of the harmonised one, ``checksums`` is the table
-    to update (``out / CHECKSUMS_NAME`` if not given) and ``report`` is called with
-    each result as it comes. An unusable checksum table is a ``ValueError``.
+    submitted file is wanted instead of the harmonised one and ``report`` is called with
+    each result as it comes. The record is ``out / CHECKSUMS_NAME``; ``checksums`` is a
+    second table, such as the one of the repository, that gets the rows of the record
+    and keeps the others it has. An unusable table is a ``ValueError``.
     """
     unsafe = [t.trait_id for t in traits if not re.fullmatch(r"[A-Za-z0-9_-]+", t.trait_id)]
     if unsafe:
         raise ValueError(f"trait_id may hold letters, digits, _ and - only: {', '.join(unsafe)}")
-    table = checksums if checksums is not None else out / CHECKSUMS_NAME
+    table = out / CHECKSUMS_NAME
     rows = load_checksums(table)
+    copied = {} if checksums is None else load_checksums(checksums)
     out.mkdir(parents=True, exist_ok=True)
     own = client is None
     client = client if client is not None else httpx.Client()
@@ -510,7 +550,13 @@ def fetch_panel(
     try:
         for trait in traits:
             try:
-                message = _fetch_trait(trait, out, table, rows, trait.trait_id in submitted, client)
+                try:
+                    message = _fetch_trait(
+                        trait, out, table, rows, trait.trait_id in submitted, client
+                    )
+                finally:  # also a trait that failed may have a row
+                    if checksums is not None and rows:
+                        _save_checksums(checksums, copied | rows)
                 result = FetchResult(trait.trait_id, True, message)
             except (FetchError, ValueError) as error:
                 result = FetchResult(trait.trait_id, False, str(error))

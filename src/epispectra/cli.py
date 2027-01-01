@@ -12,9 +12,10 @@ import logging
 import os
 import re
 import sys
+from collections.abc import Sequence
 from importlib import resources
 from pathlib import Path
-from typing import Annotated, Literal, NoReturn
+from typing import TYPE_CHECKING, Annotated, Literal, NoReturn
 
 import typer
 import yaml
@@ -31,6 +32,9 @@ from epispectra.m0.liftover import Lifter
 from epispectra.m0.refseq import RefGenome
 from epispectra.pipeline import STAGES, RunContext, UsageError, dry_run_report, run_pipeline
 from epispectra.provenance import API_KEY_ENV, redact
+
+if TYPE_CHECKING:
+    from epispectra.panel.traits import PanelTrait
 
 app = typer.Typer(no_args_is_help=True)
 bundle_app = typer.Typer(no_args_is_help=True, help="Work with an annotation bundle.")
@@ -382,7 +386,8 @@ def panel_fetch(
         Path | None,
         typer.Option(
             metavar="TSV",
-            help="Table of the fetched files; DIR/sumstats_checksums.tsv if not given.",
+            help="Also keep a copy of DIR/sumstats_checksums.tsv, the table of the "
+            "fetched files, here.",
         ),
     ] = None,
     only: Annotated[
@@ -410,7 +415,9 @@ def panel_fetch(
             raise ValueError(f"not in the traits table: {', '.join(map(repr, unknown))}")
         if wanted is not None:
             panel = [trait for trait in panel if trait.trait_id in wanted]
-        load_checksums(checksums if checksums is not None else out / CHECKSUMS_NAME)
+        load_checksums(out / CHECKSUMS_NAME)
+        if checksums is not None:
+            load_checksums(checksums)
         out.mkdir(parents=True, exist_ok=True)
     except Exception as error:  # whatever a reader raises, the input is at fault
         _fail(f"{type(error).__name__}: {error}", 2)
@@ -427,6 +434,23 @@ def panel_fetch(
         _fail(f"{type(error).__name__}: {error}", 1)
     if not all(result.ok for result in results):
         raise typer.Exit(1)
+
+
+def _panel_files(
+    panel: Sequence[PanelTrait], sumstats_dir: Path
+) -> tuple[dict[str, Path], dict[str, dict[str, str]], dict[str, Literal["hg19", "hg38"]]]:
+    """The file of each trait, its column names and the builds that descriptions state."""
+    from epispectra.panel.traits import find_sumstats, load_build, load_columns
+
+    files = {t.trait_id: find_sumstats(sumstats_dir, t.trait_id) for t in panel}
+    columns = {t.trait_id: load_columns(sumstats_dir, t.trait_id) for t in panel}
+    # The build of the table describes the study; a description, the file on disk.
+    builds: dict[str, Literal["hg19", "hg38"]] = {}
+    for trait in panel:
+        build = load_build(sumstats_dir, trait.trait_id)
+        if build is not None:
+            builds[trait.trait_id] = build
+    return files, columns, builds
 
 
 @panel_app.command("fit")
@@ -456,15 +480,13 @@ def panel_fit(
 ) -> None:
     """Estimate the local prior weights from a panel of GWAS."""
     # Imported here so that the other commands do not load the estimation.
+    from epispectra.panel.fetch import check_record
     from epispectra.panel.fit import build_trait_batch, fit_panel, validation_table
     from epispectra.panel.report import write_panel_outputs
     from epispectra.panel.traits import (
         EST_CHROMS,
         VAL_CHROMS,
         check_panel_conditions,
-        find_sumstats,
-        load_build,
-        load_columns,
         load_controls,
         load_panel_traits,
     )
@@ -479,16 +501,9 @@ def panel_fit(
             annotations.resolve_groups(trait.context_groups)
         reference = RefGenome(genome)
         lifter = None if chain is None else Lifter(chain)
-        files = {t.trait_id: find_sumstats(sumstats_dir, t.trait_id) for t in panel}
-        columns = {t.trait_id: load_columns(sumstats_dir, t.trait_id) for t in panel}
-        # The build of the table describes the study; a description, the file on disk.
-        stated: dict[str, Literal["hg19", "hg38"] | None] = {
-            t.trait_id: load_build(sumstats_dir, t.trait_id) for t in panel
-        }
-        file_builds: dict[str, Literal["hg19", "hg38"]] = {
-            name: build for name, build in stated.items() if build is not None
-        }
+        files, columns, file_builds = _panel_files(panel, sumstats_dir)
         on_file = {t.trait_id: file_builds.get(t.trait_id, t.build) for t in panel}
+        check_record(sumstats_dir, files, on_file)
         if lifter is None and "hg19" in on_file.values():
             raise ValueError("--chain is required: the panel has hg19 summary statistics")
         out.mkdir(parents=True, exist_ok=True)

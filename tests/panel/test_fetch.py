@@ -470,7 +470,7 @@ def test_a_hand_written_yaml_is_kept(tmp_path: Path) -> None:
     written = "columns:\n  beta: hm_beta\nbuild: GRCh38\n"
     (tmp_path / "a.yaml").write_text(written, encoding="utf-8")
     result = _one(server, tmp_path)
-    assert result.ok and "kept" in result.message
+    assert result.ok and "kept" in result.message and "refuse" not in result.message
     assert (tmp_path / "a.yaml").read_text(encoding="utf-8") == written
 
 
@@ -479,6 +479,12 @@ def test_a_hand_written_yaml_without_the_build_of_a_harmonised_file(tmp_path: Pa
     result = _one(Server({"GCST1": _study()}), tmp_path)
     assert not result.ok and "build: GRCh38" in result.message
     assert (tmp_path / "a.yaml").read_text(encoding="utf-8") == "columns: {}\n"
+
+
+def test_a_hand_written_build_that_is_not_the_recorded_one(tmp_path: Path) -> None:
+    (tmp_path / "a.yaml").write_text("columns: {}\nbuild: GRCh37\n", encoding="utf-8")
+    result = _one(Server({"GCST1": _study()}), tmp_path)
+    assert result.ok and "`panel fit` will refuse" in result.message and "GRCh38" in result.message
 
 
 @pytest.mark.parametrize("assembly", ["GRCh37", "NCBI36"])
@@ -505,7 +511,17 @@ def test_rows_are_sorted_and_those_of_other_traits_stay(tmp_path: Path) -> None:
         [result] = fetch_panel([trait], tmp_path / "out", table, client=server.client)
         assert result.ok
     assert [row["trait_id"] for row in _table(table)] == ["a", "b"]
-    assert not (tmp_path / "out" / "sumstats_checksums.tsv").exists()
+    assert _table(tmp_path / "out" / "sumstats_checksums.tsv") == _table(table)
+
+
+def test_the_copy_keeps_the_rows_that_only_it_has(tmp_path: Path) -> None:
+    server = Server({"GCST1": _study()})
+    copy = tmp_path / "checksums.tsv"
+    assert fetch_panel([_trait("a")], tmp_path / "first", copy, client=server.client)[0].ok
+    assert fetch_panel([_trait("b")], tmp_path / "second", copy, client=server.client)[0].ok
+    assert [row["trait_id"] for row in _table(copy)] == ["a", "b"]
+    own = tmp_path / "second" / "sumstats_checksums.tsv"
+    assert [row["trait_id"] for row in _table(own)] == ["b"]
 
 
 # The command.
@@ -559,6 +575,7 @@ def test_the_command_with_only_submitted_and_checksums(tmp_path: Path, server: S
     assert result.exit_code == 0, result.output
     assert server.downloads() == [f"{ROOT}/GCST2/{SUBMITTED}"]
     assert [row["trait_id"] for row in _table(table)] == ["b"]
+    assert _table(tmp_path / "o" / "sumstats_checksums.tsv") == _table(table)
     assert len(result.stdout.strip().splitlines()) == 1
 
 

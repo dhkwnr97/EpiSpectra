@@ -245,11 +245,14 @@ def _served(frame: pl.DataFrame) -> bytes:
     return gzip.compress(text.encode(), mtime=0)
 
 
-def test_fit_reads_what_fetch_leaves(
-    monkeypatch: pytest.MonkeyPatch, args: dict[str, Path | str], genome: RefGenome, tmp_path: Path
-) -> None:
-    """One trait from old harmonised columns, one from a submitted GWAS-SSF file."""
-    _no_violations(monkeypatch)
+def _fetch(
+    args: dict[str, Path | str], genome: RefGenome, tmp_path: Path, **studies: bytes
+) -> Path:
+    """Fetch the two traits: a from old harmonised columns, b from a submitted file.
+
+    ``studies`` replaces the submitted file of b. The traits table that is left says
+    GRCh37 for a, which is the study's build, and GRCh38 for b.
+    """
     ssf = {
         seed: pl.read_csv(write_sumstats(genome, tmp_path / f"{seed}.tsv", seed), separator="\t")
         for seed in (1, 2)
@@ -273,7 +276,7 @@ def test_fit_reads_what_fetch_leaves(
     server = Server(
         {
             "GCST1": {"harmonised/x.h.tsv.gz": _served(harmonised)},
-            "GCST2": {"y.tsv.gz": _served(ssf[2])},
+            "GCST2": {"y.tsv.gz": studies.get("b", _served(ssf[2]))},
         }
     )
     _write_traits(Path(args["--traits"]), build="GRCh38")
@@ -283,13 +286,99 @@ def test_fit_reads_what_fetch_leaves(
     ]
     panel[0] = dataclasses.replace(panel[0], build="hg19")  # the study's, not the file's
     fetched = tmp_path / "fetched"
-    assert all(r.ok for r in fetch_panel(panel, fetched, client=server.client))
+    assert [r.ok for r in fetch_panel(panel, fetched, client=server.client)] == [
+        True,
+        "b" not in studies,
+    ]
     _write_traits(Path(args["--traits"]), build="GRCh37")
     text = Path(args["--traits"]).read_text(encoding="utf-8").splitlines()
     text[2] = text[2].replace("GRCh37", "GRCh38")  # b's submitted file is on hg38
     Path(args["--traits"]).write_text("\n".join(text) + "\n", encoding="utf-8")
+    return fetched
 
+
+def test_fit_reads_what_fetch_leaves(
+    monkeypatch: pytest.MonkeyPatch, args: dict[str, Path | str], genome: RefGenome, tmp_path: Path
+) -> None:
+    _no_violations(monkeypatch)
+    fetched = _fetch(args, genome, tmp_path)
     result = _run(args | {"--sumstats-dir": fetched})
     assert result.exit_code == 0, result.output
     for line in ("a: 2 estimation", "b: 2 estimation", "a: 2 validation", "b: 2 validation"):
         assert line in result.stdout
+
+
+def _refused(args: dict[str, Path | str], fetched: Path, *parts: str) -> None:
+    # Whatever a holds, the record is checked before any file is read.
+    result = _run(args | {"--sumstats-dir": fetched})
+    assert result.exit_code == 2, result.output
+    assert "loci" not in result.stdout
+    for part in parts:
+        assert part in result.stderr, result.stderr
+
+
+@pytest.mark.parametrize(
+    ("description", "parts"),
+    [
+        (None, ("trait b", "b.yaml", "`columns:`", "`build: GRCh38`")),
+        ("columns: {}\nbuild: GRCh37\n", ("trait b", "GRCh37", "GRCh38")),
+    ],
+)
+def test_the_description_of_a_fetched_file_is_checked(
+    args: dict[str, Path | str],
+    genome: RefGenome,
+    tmp_path: Path,
+    description: str | None,
+    parts: tuple[str, ...],
+) -> None:
+    fetched = _fetch(args, genome, tmp_path)
+    (fetched / "a.tsv.gz").write_bytes(b"not a table")
+    if description is None:
+        (fetched / "b.yaml").unlink()
+    else:
+        (fetched / "b.yaml").write_text(description, encoding="utf-8")
+    _refused(args, fetched, *parts)
+
+
+def test_a_harmonised_file_is_not_read_on_the_build_of_the_table(
+    args: dict[str, Path | str], genome: RefGenome, tmp_path: Path
+) -> None:
+    fetched = _fetch(args, genome, tmp_path)
+    (fetched / "a.yaml").write_text("columns: {}\n", encoding="utf-8")
+    _refused(args, fetched, "trait a", "GRCh37", "GRCh38")
+
+
+def test_a_fetched_file_without_a_known_header_needs_a_description(
+    args: dict[str, Path | str], genome: RefGenome, tmp_path: Path
+) -> None:
+    fetched = _fetch(args, genome, tmp_path, b=gzip.compress(b"SNP\tBP\nx\ty\n"))
+    _refused(args, fetched, "trait b", "`columns:`", "`build: GRCh38`")
+
+
+def test_another_file_than_the_recorded_one(
+    args: dict[str, Path | str], genome: RefGenome, tmp_path: Path
+) -> None:
+    fetched = _fetch(args, genome, tmp_path)
+    (fetched / "b.tsv.gz").rename(fetched / "b.txt.gz")
+    _refused(args, fetched, "trait b", "b.txt.gz", "b.tsv.gz")
+
+
+def test_a_trait_without_a_row_is_taken_as_it_is(
+    monkeypatch: pytest.MonkeyPatch, args: dict[str, Path | str], genome: RefGenome, tmp_path: Path
+) -> None:
+    _no_violations(monkeypatch)
+    fetched = _fetch(args, genome, tmp_path)
+    table = fetched / "sumstats_checksums.tsv"
+    lines = table.read_text(encoding="utf-8").splitlines()
+    table.write_text("\n".join(lines[:2]) + "\n", encoding="utf-8")  # the row of a only
+    (fetched / "b.yaml").unlink()
+    result = _run(args | {"--sumstats-dir": fetched})
+    assert result.exit_code == 0, result.output
+
+
+def test_an_unreadable_record_exits_2(
+    args: dict[str, Path | str], genome: RefGenome, tmp_path: Path
+) -> None:
+    fetched = _fetch(args, genome, tmp_path)
+    (fetched / "sumstats_checksums.tsv").write_text("foo\n", encoding="utf-8")
+    _refused(args, fetched, "sumstats_checksums.tsv")
