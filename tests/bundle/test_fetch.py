@@ -217,6 +217,20 @@ def test_pack_refuses_more_than_100_record_files(
     assert not (tmp_path / "out").exists()
 
 
+def _make_optional(manifest: bytes, entry: str) -> bytes:
+    data = json.loads(manifest)
+    data["optional"].append(entry)
+    return json.dumps(data).encode()
+
+
+def test_pack_refuses_a_required_file_that_is_optional(tmp_path: Path, bundle_dir: Path) -> None:
+    path = bundle_dir / "bundle_manifest.json"
+    path.write_bytes(_make_optional(path.read_bytes(), "ccre.parquet"))
+    with pytest.raises(BundleError, match="cannot be optional"):
+        pack_bundle(bundle_dir, tmp_path / "out")
+    assert not (tmp_path / "out").exists()
+
+
 # --- fetch_bundle ---------------------------------------------------------------------
 
 
@@ -444,6 +458,17 @@ def test_fetch_stops_at_an_incompatible_schema_major(
     assert record.downloaded() == ["bundle_manifest.json"] and not (tmp_path / "d").exists()
 
 
+@pytest.mark.parametrize("entry", ["ccre.parquet", "e2g_links/", "motifs/", "theta_frozen.json"])
+def test_fetch_refuses_a_required_file_that_is_optional(
+    tmp_path: Path, packed: dict[str, bytes], entry: str
+) -> None:
+    manifest = _make_optional(packed["bundle_manifest.json"], entry)
+    record = serve({**packed, "bundle_manifest.json": manifest})
+    with pytest.raises(BundleError, match="cannot be optional"):
+        fetch_bundle(RECORD, tmp_path / "d", client=record.client)
+    assert record.downloaded() == ["bundle_manifest.json"] and not (tmp_path / "d").exists()
+
+
 def test_fetch_leaves_a_manifest_that_was_there(tmp_path: Path, packed: dict[str, bytes]) -> None:
     manifest = json.loads(packed["bundle_manifest.json"])
     manifest["schema_major"] = 3
@@ -595,9 +620,73 @@ def test_fetch_reference_does_not_write_through_a_symlink(tmp_path: Path) -> Non
     dest = tmp_path / "r"
     dest.mkdir()
     try:
-        (dest / "hg38.fa.part").symlink_to(outside)
+        (dest / "hg38.download.fa").symlink_to(outside)
     except OSError:
         pytest.skip("this system does not allow symlinks")
-    with pytest.raises(DestinationError, match=r"hg38\.fa\.part"):
+    with pytest.raises(DestinationError, match=r"hg38\.download\.fa"):
         fetch_reference(dest, client=ucsc().client)
     assert outside.read_bytes() == b"keep"
+
+
+USER_FILE = gzip.compress(b">mine\nAAAA\n", mtime=0)
+
+
+def test_fetch_reference_leaves_another_gz_of_the_same_name(tmp_path: Path) -> None:
+    (tmp_path / "hg38.fa.gz").write_bytes(USER_FILE)
+    paths = fetch_reference(tmp_path, client=ucsc().client)
+    assert paths["fasta"].read_bytes() == FASTA
+    assert (tmp_path / "hg38.fa.gz").read_bytes() == USER_FILE
+
+    again = ucsc()
+    fetch_reference(tmp_path, client=again.client)
+    assert again.seen == [] and (tmp_path / "hg38.fa.gz").read_bytes() == USER_FILE
+    assert sorted(tree(tmp_path)) == [
+        "hg19ToHg38.over.chain.gz",
+        "hg38.fa",
+        "hg38.fa.fai",
+        "hg38.fa.gz",
+        "reference.json",
+    ]
+
+
+def test_fetch_reference_resumes_an_interrupted_decompression(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / "hg38.fa.gz").write_bytes(USER_FILE)
+
+    def interrupted(source: Any, target: Any, length: int = 0) -> None:
+        target.write(source.read(4))
+        raise OSError("disk full")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(fetch_module.shutil, "copyfileobj", interrupted)
+        with pytest.raises(OSError, match="disk full"):
+            fetch_reference(tmp_path, client=ucsc().client)
+    assert not (tmp_path / "hg38.fa").exists()
+    server = ucsc()
+    paths = fetch_reference(tmp_path, with_chain=False, client=server.client)
+    assert paths["fasta"].read_bytes() == FASTA
+    assert not any(str(r.url) == FASTA_URL for r in server.seen)  # the download was kept
+    assert sorted(tree(tmp_path)) == ["hg38.fa", "hg38.fa.fai", "hg38.fa.gz", "reference.json"]
+    assert (tmp_path / "hg38.fa.gz").read_bytes() == USER_FILE
+
+
+@pytest.mark.parametrize(
+    ("name", "content"),
+    [
+        ("hg38.fa.gz.part", b"mine"),
+        ("hg38.fa.part", b"mine"),
+        ("hg38.fa.fai", b"mine"),
+        ("reference.json", b'{"genes": {"url": "x"}}'),
+        ("reference.json", b'{"fasta": "x"}'),
+    ],
+)
+def test_fetch_reference_leaves_a_file_it_did_not_create(
+    tmp_path: Path, name: str, content: bytes
+) -> None:
+    (tmp_path / name).write_bytes(content)
+    try:
+        fetch_reference(tmp_path, client=ucsc().client)
+    except DestinationError as error:
+        assert name in str(error)
+    assert (tmp_path / name).read_bytes() == content

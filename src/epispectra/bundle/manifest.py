@@ -4,7 +4,7 @@ File names in the manifest are paths relative to the bundle root, with forward s
 A manifest with a name that could lead out of the root is refused as a whole, because
 it may come from a download.
 An ``optional`` entry names a file that may be absent; one that ends in ``/`` covers
-every file below that directory.
+every file below that directory. It may not cover a required file.
 
 A usable bundle holds ``REQUIRED_FILES``. A component that may not be redistributed is
 not in the download: ``fetch_from_source`` names it, the paths it produces and its
@@ -15,9 +15,16 @@ which has the form of ``files``.
 import json
 from collections.abc import Iterable
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, Self, cast
 
-from pydantic import BaseModel, ConfigDict, TypeAdapter, ValidationError, field_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    TypeAdapter,
+    ValidationError,
+    field_validator,
+    model_validator,
+)
 
 from epispectra.provenance import sha256_file
 
@@ -126,6 +133,16 @@ class BundleManifest(BaseModel):
         for entry in entries:
             _check_name(entry, entry.removesuffix("/"))  # "dir/" names a directory
         return entries
+
+    @model_validator(mode="after")
+    def _check_required_are_not_optional(self) -> Self:
+        # An optional file may be absent without being a problem, which a required one
+        # may not. ``optional`` itself is looked at too: a fetched component lists no file.
+        names = {*self.files, *self.optional, *REQUIRED_FILES}
+        both = sorted(n for n in names if self.is_optional(n) and covers(REQUIRED_FILES, n))
+        if both:
+            raise ValueError(f"required files cannot be optional: {', '.join(both)}")
+        return self
 
     def is_optional(self, name: str) -> bool:
         """Whether the file may be absent from a bundle."""

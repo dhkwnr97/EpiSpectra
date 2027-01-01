@@ -548,3 +548,15 @@ def test_mislabelled_signal_table_fails_at_build_time(tmp_path, genome, monkeypa
     monkeypatch.setattr(mini_bundle, "_signal_table", mislabelled)
     with pytest.raises(AssertionError):
         make_mini_bundle(tmp_path, genome)
+
+
+@pytest.mark.parametrize(
+    "entry", ["ccre.parquet", "theta_frozen.json", "e2g_links/", "e2g_links/chr1.parquet", "motifs/"]
+)
+def test_required_file_that_is_optional_is_refused(mini, entry):
+    _edit_manifest(mini.root, lambda data: data["optional"].append(entry))
+    (problem,) = verify_bundle(mini.root)
+    assert problem.startswith("bundle_manifest.json: ")
+    assert "required files cannot be optional" in problem and entry.rstrip("/") in problem
+    with pytest.raises(BundleError, match="cannot be optional"):
+        Bundle(mini.root)

@@ -56,6 +56,10 @@ CHAIN_LICENCE_URL = "https://genome.ucsc.edu/license/EULA.pdf"
 _FASTA_NAME = "hg38.fa"
 _CHAIN_NAME = "hg19ToHg38.over.chain.gz"
 _REFERENCE_INFO = "reference.json"
+# Files in the making. The names are this command's own: a user may well keep a
+# ``hg38.fa.gz`` beside the reference, which is neither overwritten nor deleted.
+_FASTA_DOWNLOAD = "hg38.download.gz"
+_FASTA_UNPACKED = "hg38.download.fa"
 
 
 class DestinationError(BundleError):
@@ -447,6 +451,7 @@ def _ucsc_md5(url: str, client: httpx.Client) -> str:
 
 
 def _load_info(dest: Path) -> dict[str, dict[str, Any]]:
+    """``reference.json`` as this command writes it, or nothing when there is none."""
     path = dest / _REFERENCE_INFO
     if not path.exists():
         return {}
@@ -454,13 +459,12 @@ def _load_info(dest: Path) -> dict[str, dict[str, Any]]:
         data: object = json.loads(path.read_text(encoding="utf-8"))
     except ValueError as error:
         raise DestinationError(f"{_REFERENCE_INFO}: cannot be read; move it away") from error
-    if not isinstance(data, dict):
+    entries = cast(dict[str, Any], data).items() if isinstance(data, dict) else None
+    if entries is None or not all(
+        key in ("fasta", "chain") and isinstance(value, dict) for key, value in entries
+    ):
         raise DestinationError(f"{_REFERENCE_INFO}: not what this command writes; move it away")
-    return {
-        key: cast(dict[str, Any], value)
-        for key, value in cast(dict[str, Any], data).items()
-        if isinstance(value, dict)
-    }
+    return cast(dict[str, dict[str, Any]], data)
 
 
 def _save_info(dest: Path, info: Mapping[str, Mapping[str, Any]]) -> None:
@@ -486,14 +490,15 @@ def _fetch_fasta(dest: Path, info: dict[str, dict[str, Any]], client: httpx.Clie
     """Bring ``hg38.fa`` and its index into ``dest``."""
     fasta, fai = dest / _FASTA_NAME, dest / f"{_FASTA_NAME}.fai"
     entry = info.get("fasta")
-    if fasta.exists() and entry is None:
-        raise DestinationError(
-            f"{dest.name}: {_FASTA_NAME} was not fetched by this command; move it away"
-        )
+    for path in (fasta, fai):
+        if path.exists() and entry is None:
+            raise DestinationError(
+                f"{dest.name}: {path.name} was not fetched by this command; move it away"
+            )
     if entry is None or not fasta.is_file() or fasta.stat().st_size != entry.get("bytes"):
-        packed = dest / f"{_FASTA_NAME}.gz"
+        packed = dest / _FASTA_DOWNLOAD
         entry = _download_reference(FASTA_URL, packed, client)
-        part = dest / f"{_FASTA_NAME}.part"
+        part = dest / _FASTA_UNPACKED
         try:
             with gzip.open(packed, "rb") as source, part.open("wb") as handle:
                 shutil.copyfileobj(source, handle, _CHUNK)
@@ -508,7 +513,7 @@ def _fetch_fasta(dest: Path, info: dict[str, dict[str, Any]], client: httpx.Clie
         _save_info(dest, info)
         fai.unlink(missing_ok=True)
         part.replace(fasta)
-    (dest / f"{_FASTA_NAME}.gz").unlink(missing_ok=True)
+    (dest / _FASTA_DOWNLOAD).unlink(missing_ok=True)
     if fai.is_file() and fai.stat().st_size == entry.get("fai_bytes"):
         return
     fai.unlink(missing_ok=True)  # it may be cut short
@@ -555,7 +560,14 @@ def fetch_reference(
     if dest.exists() and not dest.is_dir():
         raise DestinationError(f"{dest.name}: exists and is not a directory")
     dest.mkdir(parents=True, exist_ok=True)
-    names = (_FASTA_NAME, f"{_FASTA_NAME}.gz", f"{_FASTA_NAME}.fai", _CHAIN_NAME, _REFERENCE_INFO)
+    names = (
+        _FASTA_NAME,
+        f"{_FASTA_NAME}.fai",
+        _FASTA_DOWNLOAD,
+        _FASTA_UNPACKED,
+        _CHAIN_NAME,
+        _REFERENCE_INFO,
+    )
     _refuse_links(dest, [*names, *(f"{name}.part" for name in names)])
     info = _load_info(dest)
     paths = {"fasta": dest / _FASTA_NAME, "fai": dest / f"{_FASTA_NAME}.fai"}
