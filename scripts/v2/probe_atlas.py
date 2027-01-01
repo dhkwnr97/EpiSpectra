@@ -11,7 +11,7 @@ step goes to stderr.
 
 The client cannot receive a message over 4 MB, and all scorers together are about
 0.68 MB per variant. So intervals (32 bp, 96 variants per request) ask for one small
-scorer only, and every scorer is asked about with ``query_variants``, which sends
+scorer only (with up to two fallbacks), and every scorer is asked about with ``query_variants``, which sends
 one request per variant.
 
 Exit status: 0 report written and a throughput run succeeded; 1 no report (no key,
@@ -48,6 +48,11 @@ SNVS_PER_INTERVAL = PROBE_WIDTH * 3
 
 MESSAGE_LIMIT_BYTES = 4 * 1024 * 1024  # gRPC default receive limit of the client
 FALLBACK_LIGHT_SCORER = "AVI_SCORE"  # used only if the scorer metadata cannot be read
+# If the light scorer's intervals give no variants, up to two more scorers are tried.
+# Their size is estimated from the first real run (65 MB for 96 variants x 9440 tracks).
+MAX_LIGHT_ATTEMPTS = 3
+ESTIMATED_BYTES_PER_TRACK = 72
+SIZE_SAFETY_FACTOR = 2
 N_SCORER_SAMPLE = 3
 PROFILE_VARIANTS = 20
 PROFILE_WORKERS = 10
@@ -85,8 +90,22 @@ def _progress(step: str) -> None:
     print(f"probe: {step}", file=sys.stderr, flush=True)
 
 
+def _why_no_variants(intervals: list[dict[str, Any]]) -> str:
+    """Say whether the interval queries failed or came back empty."""
+    failed = sum("error_type" in entry for entry in intervals)
+    if failed == len(intervals):
+        return "every interval query failed"
+    if failed == 0:
+        return "the interval queries returned no variants"
+    return f"{failed} interval queries failed and the rest returned no variants"
+
+
 def _probe_lookups(
-    client: Any, genome: Any, ref_bases: dict[int, str], scorers: list[str]
+    client: Any,
+    genome: Any,
+    ref_bases: dict[int, str],
+    scorers: list[str],
+    intervals: list[dict[str, Any]],
 ) -> dict[str, dict[str, str | None]]:
     """Look up an SNV with a wrong REF and a 1 bp deletion, built from real REF bases."""
 
@@ -105,7 +124,7 @@ def _probe_lookups(
         _progress("failing lookup: " + ("wrong REF" if build is mismatch else "1 bp deletion"))
         try:
             if not ref_bases:
-                raise RuntimeError("no reference bases: every interval query failed")
+                raise RuntimeError(f"no reference bases: {_why_no_variants(intervals)}")
             result = client.query_variants([build()], requested_scorers=scorers, progress_bar=False)
             rows = sum(data.n_obs for data in result.values())
         except Exception as error:  # the exception type is the measurement
@@ -147,6 +166,54 @@ def _query_intervals(
         found.values(), key=lambda v: (v.position, v.reference_bases, v.alternate_bases)
     )
     return entries, ordered
+
+
+def _light_candidates(metadata: Any, names: list[str], first: str) -> list[str]:
+    """``first``, then the smallest other scorers whose 32 bp chunk surely fits."""
+
+    def fits(name: str) -> bool:
+        size = len(metadata[name].track_metadata) * SNVS_PER_INTERVAL * ESTIMATED_BYTES_PER_TRACK
+        return 0 < size * SIZE_SAFETY_FACTOR <= MESSAGE_LIMIT_BYTES
+
+    others = sorted(
+        (name for name in names if name != first and fits(name)),
+        key=lambda name: len(metadata[name].track_metadata),
+    )
+    return [first, *others][:MAX_LIGHT_ATTEMPTS]
+
+
+def _find_light_scorer(
+    client: Any, genome: Any, count: int, candidates: list[str]
+) -> tuple[str, list[dict[str, Any]], list[Any], list[dict[str, Any]]]:
+    """Try each candidate until its intervals return variants.
+
+    Returns the scorer to use (the first candidate if none worked), the interval
+    entries and variants of the attempt used (else the last), and every attempt.
+    """
+    attempts: list[dict[str, Any]] = []
+    intervals: list[dict[str, Any]] = []
+    for index, scorer in enumerate(candidates):
+        _progress(f"light scorer attempt {index + 1}/{len(candidates)}")
+        intervals, variants = _query_intervals(client, genome, count, scorer)
+        attempt = {"scorer": scorer, "intervals_tried": len(intervals), "n_variants": len(variants)}
+        failed = next((entry for entry in intervals if "error_type" in entry), None)
+        if failed:
+            attempt.update({key: failed[key] for key in ("error_type", "error_message")})
+        attempts.append(attempt)
+        if variants:
+            return scorer, intervals, variants, attempts
+    return candidates[0], intervals, [], attempts
+
+
+def _time_metadata(client: Any) -> tuple[float | None, dict[str, str] | None]:
+    """Time one metadata request; every ``query_variants`` call makes one too."""
+    _progress("timing one metadata request")
+    try:
+        started = time.perf_counter()
+        client.scorer_metadata()
+        return time.perf_counter() - started, None
+    except Exception as error:
+        return None, _error(error)
 
 
 def _timed_lookup(
@@ -349,6 +416,7 @@ def build_report(
     except Exception as error:
         metadata_error = _error(error)
         names = []
+    metadata_seconds, metadata_seconds_error = _time_metadata(client)
 
     def n_tracks(name: str) -> float:
         return len(metadata[name].track_metadata) or math.inf  # no table: size unknown
@@ -359,8 +427,11 @@ def build_report(
 
     extra = min(n_variants, PROFILE_VARIANTS)
     needed = N_SCORER_SAMPLE + len(workers) * n_variants + 2 * extra
-    intervals, variants = _query_intervals(
-        client, genome, math.ceil(needed / SNVS_PER_INTERVAL), light
+    light, intervals, variants, attempts = _find_light_scorer(
+        client,
+        genome,
+        math.ceil(needed / SNVS_PER_INTERVAL),
+        _light_candidates(metadata, names, light),
     )
     sample, rest = variants[:N_SCORER_SAMPLE], variants[N_SCORER_SAMPLE:]
     extra = min(extra, len(rest) // (len(workers) + 2))
@@ -404,7 +475,7 @@ def build_report(
     ]
 
     ref_bases = {v.position: v.reference_bases for v in variants}
-    lookups = _probe_lookups(client, genome, ref_bases, [light])
+    lookups = _probe_lookups(client, genome, ref_bases, [light], intervals)
 
     return {
         "package_version": version("alphagenome"),
@@ -412,6 +483,9 @@ def build_report(
         "scorers": metadata_error or described,
         "avi_scorer": avi,
         "light_scorer": light,
+        "light_scorer_attempts": attempts,
+        "metadata_seconds": metadata_seconds,
+        "metadata_seconds_error": metadata_seconds_error,
         "n_scorer_sample": len(sample),
         "n_variants_per_run": per_run,
         "throughput": throughput,

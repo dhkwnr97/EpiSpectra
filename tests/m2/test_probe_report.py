@@ -110,6 +110,7 @@ class FakeAtlasClient:
         fail_intervals: Sequence[int] = (),
         fail_metadata: bool = False,
         fail_scorers: Sequence[str] = (),
+        empty_scorers: Sequence[str] = (),
     ) -> None:
         self.tracks = dict(TRACKS)
         if extra_scorer is not None:  # it stands in for every AVI scorer
@@ -120,6 +121,8 @@ class FakeAtlasClient:
         self.fail_intervals = set(fail_intervals)
         self.fail_metadata = fail_metadata
         self.fail_scorers = set(fail_scorers)
+        # Scorers whose interval queries succeed and return nothing.
+        self.empty_scorers = set(empty_scorers)
         self.intervals: list[genome.Interval] = []
         self.interval_scorers: list[list[str]] = []
         self.calls: list[_Call] = []  # every query_variants call
@@ -153,6 +156,8 @@ class FakeAtlasClient:
         ]
         assert interval.width <= 32  # one RPC
         self._check_size(len(variants), requested_scorers, ontology_terms)
+        if set(requested_scorers) <= self.empty_scorers:
+            return {}
         return self._scores(variants, requested_scorers, ontology_terms)
 
     def query_variants(
@@ -391,7 +396,7 @@ def test_failed_interval_shrinks_every_slice() -> None:
 
 
 def test_report_survives_when_every_interval_fails() -> None:
-    client = FakeAtlasClient(fail_intervals=[0])
+    client = FakeAtlasClient(fail_intervals=[0, 1, 2])
     rep = build_report(client, workers=(1, 2), n_variants=4)
     assert client.calls == []
     assert rep["interval_query"]["error_type"] == "TimeoutError"
@@ -400,6 +405,8 @@ def test_report_survives_when_every_interval_fails() -> None:
     assert rep["cache_check"]["seconds_repeat"] is None
     assert rep["indel_error"]["error_type"] == "RuntimeError"
     assert rep["missing_variant_error"]["error_type"] == "RuntimeError"
+    assert "every interval query failed" in rep["indel_error"]["error_message"]
+    assert [a["error_type"] for a in rep["light_scorer_attempts"]] == ["TimeoutError"] * 3
     assert rep["bytes_per_variant"] is None
     json.dumps(rep, allow_nan=False)
 
@@ -413,7 +420,7 @@ def test_report_survives_failed_scorer_metadata() -> None:
 
 @pytest.mark.parametrize(
     ("failure", "code"),
-    [({"fail_workers": 3}, 0), ({"fail_intervals": [0]}, 3)],
+    [({"fail_workers": 3}, 0), ({"fail_intervals": [0, 1, 2]}, 3)],
 )
 def test_main_exit_code_follows_throughput(
     failure: dict[str, Any],
@@ -585,6 +592,75 @@ def test_progress_lines_name_steps_without_secrets(
     assert all(line.startswith("probe: ") and len(line) < 100 for line in lines)
     assert FAKE_KEY not in printed.err
     assert "chr1" not in printed.err
+
+
+def _patch_create(monkeypatch: pytest.MonkeyPatch, client: FakeAtlasClient) -> None:
+    from alphagenome.atlas import atlas
+
+    def create(api_key: str, **_: object) -> FakeAtlasClient:
+        return client
+
+    monkeypatch.setattr(atlas, "create", create)
+    monkeypatch.setenv("ALPHAGENOME_API_KEY", FAKE_KEY)
+
+
+def test_next_light_scorer_is_used_when_the_first_returns_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client = FakeAtlasClient(empty_scorers=["AVI_SCORE"])
+    _patch_create(monkeypatch, client)
+    out = tmp_path / "probe.json"
+    assert main(["--out", str(out), "--workers", "1", "2", "--n-variants", "4"]) == 0
+    rep = json.loads(out.read_text(encoding="utf-8"))
+    assert rep["light_scorer_attempts"] == [
+        {"scorer": "AVI_SCORE", "intervals_tried": 1, "n_variants": 0},
+        {"scorer": "SPLICE_SITES", "intervals_tried": 1, "n_variants": 96},
+    ]
+    assert rep["light_scorer"] == "SPLICE_SITES"
+    assert rep["avi_scorer"] == "AVI_SCORE"
+    assert rep["interval_query"]["scorer"] == "SPLICE_SITES"
+    assert [q["scorer"] for q in rep["interval_queries"]] == ["SPLICE_SITES"]
+    assert all(run["seconds"] > 0 for run in rep["throughput"])
+    assert all(run["scorers"] == ["SPLICE_SITES"] for run in rep["throughput"])
+    assert rep["indel_error"]["error_type"] == "ValueError"
+
+
+def test_three_attempts_then_exit_3_when_no_scorer_returns_variants(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client = FakeAtlasClient(empty_scorers=list(TRACKS))
+    _patch_create(monkeypatch, client)
+    out = tmp_path / "probe.json"
+    assert main(["--out", str(out), "--workers", "1", "--n-variants", "2"]) == 3
+    rep = json.loads(out.read_text(encoding="utf-8"))
+    tried = ["AVI_SCORE", "SPLICE_SITES", "PROCAP_ACTIVE"]
+    assert [a["scorer"] for a in rep["light_scorer_attempts"]] == tried
+    assert all(a["n_variants"] == 0 for a in rep["light_scorer_attempts"])
+    assert rep["light_scorer"] == "AVI_SCORE"
+    assert rep["interval_query"]["scorer"] == "PROCAP_ACTIVE"
+    for field in ("indel_error", "missing_variant_error"):
+        assert "returned no variants" in rep[field]["error_message"]
+        assert "failed" not in rep[field]["error_message"]
+
+
+def test_fallback_skips_scorers_too_large_for_one_interval() -> None:
+    client = FakeAtlasClient(empty_scorers=list(TRACKS))
+    # 2 x 96 variants x 72 bytes per track fits 4 MB up to 303 tracks.
+    client.tracks = {n: TRACKS[n] for n in ("AVI_SCORE", "CHIP_TF", "SPLICE_SITE_USAGE", "ATAC")}
+    rep = build_report(client, workers=(1,), n_variants=2)
+    assert [a["scorer"] for a in rep["light_scorer_attempts"]] == ["AVI_SCORE", "ATAC"]
+
+
+def test_metadata_request_is_timed_alone(fake_atlas_client: FakeAtlasClient) -> None:
+    rep = build_report(fake_atlas_client, workers=(1,), n_variants=2)
+    assert rep["metadata_seconds"] >= 0
+    assert rep["metadata_seconds_error"] is None
+
+
+def test_failed_metadata_timing_is_recorded() -> None:
+    rep = build_report(FakeAtlasClient(fail_metadata=True), workers=(1,), n_variants=2)
+    assert rep["metadata_seconds"] is None
+    assert rep["metadata_seconds_error"]["error_type"] == "TimeoutError"
 
 
 def test_importing_the_script_does_not_import_alphagenome() -> None:
