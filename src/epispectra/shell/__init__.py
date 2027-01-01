@@ -1,5 +1,5 @@
-"""FastMCP server, pydantic schemas, PydanticAI agent, CLI parity (M5).
+"""v1 agent shell, not yet connected to the v2 pipeline."""
 
-The shell is a UX layer — NOT part of the scientific novelty claim
-(`docs/v2_05 §5`).
-"""
+raise ImportError(
+    "epispectra.shell is not wired to the v2 pipeline yet; the v1 shell is at tag v1-final"
+)

@@ -36,7 +36,7 @@ def test_python_random_seed_byte_identical() -> None:
 @pytest.mark.math
 def test_torch_seed_byte_identical_when_available() -> None:
     pytest.importorskip("torch")
-    import torch
+    import torch  # pyright: ignore[reportMissingImports]
 
     set_global_seed(SEED)
     a = torch.rand(1000)

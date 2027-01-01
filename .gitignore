@@ -11,9 +11,6 @@ CLAUDE.md
 .cursor/
 .agents/
 
-# Test files
-tests/
-
 # Environment files
 manifests/*
 !manifests/data_versions.yaml

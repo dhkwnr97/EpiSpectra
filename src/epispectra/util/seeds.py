@@ -34,7 +34,7 @@ def set_global_seed(seed: int = SEED) -> None:
     os.environ["PYTHONHASHSEED"] = str(seed)
 
     try:
-        import torch
+        import torch  # pyright: ignore[reportMissingImports]
     except ImportError:
         return
 

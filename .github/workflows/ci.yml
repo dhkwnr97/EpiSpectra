@@ -1,0 +1,21 @@
+name: ci
+on: [push, pull_request]
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        python: ["3.11", "3.12"]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      # setup-uv publishes no moving major tag after v7, so pin the full release.
+      - uses: astral-sh/setup-uv@v10.4.2
+        with:
+          # Sets UV_PYTHON so that `uv run` does not fall back to .python-version.
+          python-version: ${{ matrix.python }}
+      - run: uv sync --python ${{ matrix.python }} --extra dev --extra research
+      - run: uv run pytest -q -m "not live and not perf"
+      - run: uv run ruff check .
+      - run: uv run pyright

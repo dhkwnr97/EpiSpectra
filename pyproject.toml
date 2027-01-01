@@ -1,7 +1,7 @@
 [project]
 name = "epispectra"
-version = "0.1.0"
-description = "Spectral-trinity non-coding variant interpretation with conformal uncertainty quantification, on CPU."
+version = "2.0.0"
+description = "Functionally informed fine-mapping with an evidence ledger and mechanism cards on top of AlphaGenome."
 readme = "README.md"
 requires-python = ">=3.11,<3.13"
 license = { text = "MIT" }
@@ -17,62 +17,24 @@ classifiers = [
     "Topic :: Scientific/Engineering :: Bio-Informatics",
 ]
 
-# Pins follow docs/v2_07_reproducibility_and_execution.md §1 and
-# .claude/rules/reproducibility.md. Do not loosen without a manifest entry.
 dependencies = [
-    # Numerics
-    "numpy>=2.0",
-    "scipy>=1.14",
-    # Tabular + cache
-    "polars>=1.0",
-    "duckdb>=1.0",
-    "pyarrow>=16",
-    "zarr>=3.0",
-    # ML
-    "scikit-learn>=1.7.0,<1.8.0",
-    "lightgbm>=4.6.0",
-    "flaml[automl]>=2.3",
-    # L5 default backend (v0.3.x): AutoGluon. Was an opt-in extra previously;
-    # promoted to core so the plain `uv sync` install can run the default
-    # `--backend autogluon`. FLAML+LightGBM stays available as a non-default
-    # backend (lightgbm is still a core dep above; used for SHAP too).
-    "autogluon.tabular>=1.5",
-    "mapie>=1.3,<2.0",
-    "shap>=0.46",
-    "onnxruntime>=1.18",
-    "onnxmltools>=1.12",
-    "skl2onnx>=1.16",
-    # Graph
-    "torch>=2.4",
-    "torch-geometric>=2.6",
-    # Wavelet — L1b GPW + L2b AGW (v0.3.1, replaces fSuSiE)
-    "pywavelets>=1.6",
-    # Genomics I/O
-    "pyranges",
-    "pysam>=0.22",
-    "cooler>=0.10",
-    "pyBigWig>=0.3.22",
-    # AlphaGenome SDK (DeepMind) — substrate model L2
-    "alphagenome>=0.1",
-    # Shell + agent
-    "pydantic>=2.7",
-    "pydantic-ai>=0.0.14",
-    "pydantic-ai-slim[mcp]",
-    "fastmcp>=0.4",
-    "fastapi>=0.110",
-    "typer>=0.12",
-    # Misc
-    "pyyaml>=6.0",
-    "pandas>=2.0",  # only for pyranges interop; never used directly in EpiSpectra code
-    "openpyxl>=3.1.5",
-    "crossmap>=0.7.3",
+    "numpy>=2.0", "scipy>=1.14", "polars>=1.0", "pyarrow>=16",
+    "pydantic>=2.7", "pyyaml>=6.0", "typer>=0.12",
+    "httpx>=0.27", "jinja2>=3.1", "zstandard>=0.23",
+    "pyfaidx>=0.8", "pyliftover>=0.4",
+    "alphagenome>=2.1",
 ]
 
 [project.optional-dependencies]
-# v0.3.x: AutoGluon (the default L5 backend) is now a CORE dependency above.
-# Only CatBoost (the A6 ablation backend) remains opt-in:
-#   uv sync --extra catboost
-catboost = ["catboost>=1.2"]
+dev = [
+    "pytest>=8.0", "pytest-cov>=4.1", "hypothesis>=6.100", "ruff>=0.4", "pyright>=1.1",
+    "scikit-learn>=1.7", "huggingface-hub>=0.24",
+    "cyvcf2>=0.31; sys_platform == 'linux'",
+]
+research = ["pywavelets>=1.6"]
+shell = ["fastmcp>=0.4", "pydantic-ai>=0.0.14", "fastapi>=0.110"]
+susie = []
+bundle-build = ["pyBigWig>=0.3.22; sys_platform == 'linux'"]
 
 [project.scripts]
 epispectra = "epispectra.cli:app"
@@ -82,25 +44,12 @@ Homepage = "https://github.com/epispectra/epispectra"
 Documentation = "https://github.com/epispectra/epispectra/tree/main/docs"
 Issues = "https://github.com/epispectra/epispectra/issues"
 
-[dependency-groups]
-dev = [
-    "pytest>=8.0",
-    "pytest-cov>=4.1",
-    "ruff>=0.4",
-    "pyright>=1.1",
-    "hypothesis>=6.100",
-    "statsmodels>=0.14",
-]
-
 [build-system]
 requires = ["hatchling>=1.24"]
 build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/epispectra"]
-
-[tool.uv]
-default-groups = ["dev"]
 
 [tool.ruff]
 line-length = 100
@@ -123,11 +72,19 @@ ignore = [
 
 [tool.ruff.lint.per-file-ignores]
 "tests/**/*.py" = ["PLR2004", "S101"]
+# v1 code kept outside the pipeline: matrix and spectrum names follow the math.
+"src/epispectra/{research,susie,shell}/**/*.py" = ["N803", "N815"]
 
 [tool.pyright]
 typeCheckingMode = "strict"
 pythonVersion = "3.11"
 include = ["src", "tests"]
+# Guarded v1 shell modules: they import deleted modules and uninstalled extras.
+exclude = [
+    "src/epispectra/shell/agent.py",
+    "src/epispectra/shell/mcp_server.py",
+    "src/epispectra/shell/transport.py",
+]
 reportMissingTypeStubs = false
 reportUnknownMemberType = false
 reportUnknownArgumentType = false
@@ -139,5 +96,6 @@ addopts = "-q --strict-markers --strict-config"
 markers = [
     "math: mathematical / statistical rigor tests per docs/implementation_roadmap.md §0.5",
     "slow: tests that take > 10s",
-    "smoke: end-to-end smoke tests requiring populated data",
+    "live: tests that call external services; excluded in CI",
+    "perf: performance and resource measurements; excluded in CI",
 ]

@@ -8,8 +8,8 @@ P1-P5 sanity record.
 from __future__ import annotations
 
 import logging
-from datetime import UTC, datetime
 from collections.abc import Mapping
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -41,7 +41,7 @@ def get_logger(name: str) -> logging.Logger:
     return logger
 
 
-def _to_yaml_safe(obj: Any) -> Any:
+def _to_yaml_safe(obj: Any) -> Any:  # noqa: PLR0911
     """Convert numpy / pathlib / container objects into yaml.safe_dump-safe types."""
     # Handle NumPy objects before Python scalar isinstance checks.
     # In some NumPy/Python combinations, isinstance(np.float64(...), float) is True.

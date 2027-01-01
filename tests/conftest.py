@@ -14,7 +14,7 @@ from epispectra.util.seeds import SEED, set_global_seed
 
 
 @pytest.fixture(autouse=True)
-def _seed_every_test() -> None:
+def _seed_every_test() -> None:  # pyright: ignore[reportUnusedFunction]
     """Reset the global seed before every test for byte-level reproducibility."""
     set_global_seed(SEED)
 

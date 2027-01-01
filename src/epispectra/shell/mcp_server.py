@@ -103,7 +103,7 @@ def find_credible_set(
     """Return the L1a SuSiE-RSS credible set for a locus (v0.3.1).
 
     Currently raises NotImplementedError pending the M5-extension wiring of
-    the R bridge (`epispectra.finemap.bridge.SusieRssBridge`) with pre-
+    the R bridge (`epispectra.susie.bridge.SusieRssBridge`) with pre-
     extracted (z, R) per locus. See `docs/known_caveats.md §M2.1` for the
     LD-mismatch caveat.
     """
