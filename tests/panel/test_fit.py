@@ -5,6 +5,7 @@
 # ruff: noqa: B905, E702
 """Trait batches, the pooled fit and the files that it writes."""
 
+import dataclasses
 import functools
 import json
 import math
@@ -246,6 +247,18 @@ def test_output_contents(tmp_path, small_fit, mini):
     per_trait = pl.read_csv(tmp_path / "per_trait.tsv", separator="\t")
     assert per_trait.columns == ["trait_id", "weight", "estimate", "n_loci"] and per_trait.height == 6
     assert per_trait["estimate"][0] == small_fit.per_trait["t0"]["ctx_active"]
+
+
+def test_largest_odds_with_a_negative_local_weight_is_written(tmp_path, small_fit):
+    values = small_fit.theta.values | {"ctx_active": -2.0, "e2g_linked": -0.5}
+    # The intervals of the fit stay; the report only prints them.
+    fit = dataclasses.replace(small_fit, theta=dataclasses.replace(small_fit.theta, values=values))
+    write_panel_outputs(fit, TRAITS, VALIDATION, tmp_path)
+    data = json.loads((tmp_path / "theta_frozen.json").read_text(encoding="utf-8"))
+    # Only the sequence effect raises the prior: ag_impact, pre-specified log 4.
+    assert data["max_noncoding_prior_odds"] == pytest.approx(4.0)
+    report = (tmp_path / "panel_report.md").read_text(encoding="utf-8")
+    assert "(max_noncoding_prior_odds): 4.0000." in report
 
 
 def test_report_without_a_check_and_with_missing_estimates(tmp_path):

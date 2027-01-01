@@ -63,9 +63,15 @@ class Theta:
         return Theta(values=values, source=dict(self.source), version=self.version)
 
     def max_noncoding_prior_odds(self) -> float:
-        """Largest prior odds a non-coding variant can receive over an unannotated one."""
-        names = ("ctx_active", "e2g_linked", "ag_impact", "ag_x_ctx")
-        return math.exp(sum(self.values[name] for name in names))
+        """Largest prior odds a non-coding variant can receive over an unannotated one.
+
+        The score is affine in each of ``ctx_active``, ``e2g_linked`` and ``ag_impact``
+        in [0, 1] (``ag_x_ctx`` is their product), so its maximum is at a vertex.
+        """
+        link, ctx, impact, both = (
+            self.values[name] for name in ("e2g_linked", "ctx_active", "ag_impact", "ag_x_ctx")
+        )
+        return math.exp(max(0.0, link) + max(0.0, ctx, impact, ctx + impact + both))
 
 
 def prespecified_theta() -> Theta:

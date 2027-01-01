@@ -1,8 +1,10 @@
 # The test bodies are kept verbatim from the task brief, which leaves parameters unannotated.
 # pyright: reportMissingParameterType=false, reportUnknownParameterType=false
+import itertools
 import json
 import math
 
+import numpy as np
 import pytest
 
 from epispectra.core.theta import (
@@ -34,6 +36,40 @@ def test_default_r_and_odds():
     t = prespecified_theta()
     assert math.isclose(t.lookup_sum(), math.log(8))
     assert math.isclose(t.max_noncoding_prior_odds(), 36.0)
+
+
+def _theta(**changes: float) -> Theta:
+    return Theta(values=PRESPECIFIED | changes, source={}, version="test")
+
+
+def test_negative_link_weight_does_not_lower_the_largest_odds():
+    assert math.isclose(_theta(e2g_linked=-1.0).max_noncoding_prior_odds(), 24.0)
+    assert _theta(e2g_linked=-1.0).max_noncoding_prior_odds() == _theta(
+        e2g_linked=0.0
+    ).max_noncoding_prior_odds()
+
+
+def test_largest_odds_leaves_out_a_strongly_negative_context_weight():
+    # ctx_active + ag_x_ctx < 0: the best variant is outside active elements.
+    theta = _theta(ctx_active=-2.0, e2g_linked=0.3)
+    assert math.isclose(theta.max_noncoding_prior_odds(), math.exp(0.3 + math.log(4)))
+
+
+def test_largest_odds_against_brute_force():
+    rng = np.random.default_rng(0)
+
+    def odds(theta: Theta, c, e, g):
+        v = theta.values
+        return np.exp(
+            v["ctx_active"] * c + v["e2g_linked"] * e + v["ag_impact"] * g + v["ag_x_ctx"] * g * c
+        )
+
+    vertices = np.array(list(itertools.product((0.0, 1.0), repeat=3))).T
+    for _ in range(300):
+        theta = _theta(**{name: float(rng.uniform(*BOUNDS[name])) for name in ANNOTATIONS})
+        largest = theta.max_noncoding_prior_odds()
+        assert math.isclose(largest, odds(theta, *vertices).max())
+        assert odds(theta, *rng.random((3, 200))).max() <= largest * (1 + 1e-12)
 
 
 def test_scaled_clips():
