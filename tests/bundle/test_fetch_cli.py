@@ -12,6 +12,7 @@ from epispectra.bundle import fetch as fetch_module
 from epispectra.bundle.download import FetchError
 from epispectra.bundle.fetch import DestinationError
 from epispectra.bundle.manifest import BundleError
+from epispectra.bundle_build import build as build_module
 from epispectra.bundle_build.assemble import assemble
 from epispectra.cli import app
 from epispectra.config import load_config
@@ -41,10 +42,10 @@ def calls(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> list[tuple[object,
     monkeypatch.setattr(fetch_module, "fetch_bundle", bundle)
     monkeypatch.setattr(fetch_module, "fetch_reference", reference)
 
-    def nothing_unbuilt(dest: Path) -> list[str]:
-        return []
+    def nothing_missing(dest: Path) -> tuple[list[str], list[str]]:
+        return [], []
 
-    monkeypatch.setattr(fetch_module, "unbuilt_components", nothing_unbuilt)
+    monkeypatch.setattr(build_module, "missing_components", nothing_missing)
     return seen
 
 
@@ -88,14 +89,14 @@ def test_default_record_and_unbuilt_components(
 ) -> None:
     monkeypatch.setattr(fetch_module, "DEFAULT_RECORD", "9")
 
-    def two_unbuilt(dest: Path) -> list[str]:
-        return ["e2g", "motifs"]
+    def two_missing(dest: Path) -> tuple[list[str], list[str]]:
+        return ["e2g", "motifs"], []
 
     def size(dest: Path, components: Sequence[str]) -> int:
         assert components == ["e2g", "motifs"]
         return 1234567
 
-    monkeypatch.setattr(fetch_module, "unbuilt_components", two_unbuilt)
+    monkeypatch.setattr(build_module, "missing_components", two_missing)
     monkeypatch.setattr(fetch_module, "source_bytes", size)
     result = cli(["bundle", "fetch"])
     assert result.exit_code == 0 and calls == [("bundle", "9", Path("bundle"), False)]

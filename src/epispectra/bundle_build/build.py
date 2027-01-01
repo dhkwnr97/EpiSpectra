@@ -50,6 +50,7 @@ from epispectra.bundle.manifest import (
 from epispectra.bundle_build.assemble import COMPONENT_PATHS, assemble, write_prespecified_theta
 from epispectra.bundle_build.ccre import build_ccre
 from epispectra.bundle_build.config import (
+    BUILT_COMPONENTS,
     BuildPlan,
     ConfigError,
     MatrixRecipe,
@@ -91,7 +92,7 @@ _INPUTS: dict[str, dict[str, str]] = {
     "signals": {"ccre.parquet": "ccre", "biosamples.parquet": "biosamples"},
     "e2g": {"genes.parquet": "genes", "biosamples.parquet": "biosamples"},
 }
-_COMPONENTS = tuple(step for step in STEPS if step in COMPONENT_PATHS)
+_COMPONENTS = tuple(step for step in STEPS if step in BUILT_COMPONENTS)
 _LOG_NAME = "build.log"
 _DOWNLOADS = "downloads.json"  # in ``state/``
 _LOG = logging.getLogger(__name__)
@@ -669,8 +670,6 @@ def build_bundle(
         plan = load_plan(config or sources.parent / "build.yaml", sources, version)
         for message in plan.messages:
             _LOG.info("%s", message)
-        for component in sorted(set(plan.sources) & set(COMPONENT_PATHS) - set(_STEP_PATHS)):
-            _LOG.warning("%s: this version has no step that builds it", component)
         steps = _Steps(work, plan.recipe, plan.sources, shared, plan=plan)
         ran: list[str] = []
         for step in selected:
@@ -813,6 +812,20 @@ def _source_rows(bundle: Path, manifest: BundleManifest, recipe: Recipe) -> dict
     return rows
 
 
+def missing_components(bundle: Path) -> tuple[list[str], list[str]]:
+    """The components that a fetched bundle still lacks and this version can build, and
+    those that it lacks and this version has no step for, whether optional or not."""
+    unbuilt = unbuilt_components(bundle)
+    recorded = load_local_files(bundle)
+    other = [
+        c.component
+        for c in load_manifest(bundle).fetch_from_source
+        if c.component not in _COMPONENTS
+        and (c.component in unbuilt or not any(covers(c.paths, name) for name in recorded))
+    ]
+    return [component for component in unbuilt if component in _COMPONENTS], other
+
+
 def _to_build(
     bundle: Path, manifest: BundleManifest, components: Sequence[str] | None
 ) -> list[str]:
@@ -825,6 +838,9 @@ def _to_build(
             f"not a component to build for this bundle: {', '.join(unknown)}; "
             f"these are: {', '.join(declared) or 'none'}"
         )
+    without_step = sorted(set(wanted) - set(_COMPONENTS))
+    if components is not None and without_step:
+        raise ConfigError(f"this version cannot build: {', '.join(without_step)}")
     missing = set(unbuilt_components(bundle))
     local = load_local_files(bundle)
     fatal: list[str] = []
@@ -858,14 +874,24 @@ def build_from_source(
     source files are downloaded into ``work_dir``, the results are moved into
     ``bundle_dir`` and recorded in ``local_files.json``. A call after an interruption
     continues; one on a complete bundle does nothing. ``work_dir`` is not removed.
+    Components that only a later version can build are left out, with a warning.
     """
     check_work_dir(work_dir, bundle_dir)
     manifest = load_manifest(bundle_dir)
     todo = _to_build(bundle_dir, manifest, components)
-    if todo:
+    _, without_step = missing_components(bundle_dir)
+
+    def warn_left_out() -> None:
+        if components is None and without_step:
+            _LOG.warning("skipped, this version cannot build: %s", ", ".join(without_step))
+
+    if not todo:
+        warn_left_out()
+    else:
         recipe = load_recipe(bundle_dir)
         rows = _source_rows(bundle_dir, manifest, recipe)
         with _logging_to(work_dir), _client_or_new(client) as shared:
+            warn_left_out()  # here, so that build.log has it too
             if recipe.epispectra_version != __version__:
                 _LOG.warning(
                     "the bundle was built with EpiSpectra %s and this is %s; the files built "
@@ -881,8 +907,9 @@ def build_from_source(
                     _LOG.error("%s: failed: %s", step, _reason(error))
                     raise
             _publish(steps, bundle_dir, manifest, todo)
-    # A component that was not asked for may still be missing.
-    complete = components is None or not unbuilt_components(bundle_dir)
+    # A component that was not asked for, or has no step here, may still be missing.
+    unbuilt = set(unbuilt_components(bundle_dir))
+    complete = not unbuilt or (components is None and unbuilt <= set(_COMPONENTS))
     problems = verify_bundle(bundle_dir, complete=complete)
     if problems:
         raise BundleError(f"the bundle does not verify: {'; '.join(problems)}")

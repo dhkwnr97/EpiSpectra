@@ -169,13 +169,17 @@ def _work_dir(dest: Path, work: Path | None, keep: bool) -> Path:
 
 def _report_unbuilt(dest: Path) -> None:
     """Say what a fetched bundle lacks, and how to get it."""
-    unbuilt = fetch.unbuilt_components(dest)
+    from epispectra.bundle_build import build
+
+    unbuilt, without_step = build.missing_components(dest)
     if unbuilt:
         typer.echo(
             "The bundle is not complete yet. Still to be built from their sources: "
             f"{', '.join(unbuilt)}\nThis downloads {fetch.source_bytes(dest, unbuilt):,} bytes. "
             "To do it, add --build-from-source."
         )
+    if without_step:
+        typer.echo(f"Cannot be built by this version: {', '.join(without_step)}")
 
 
 def _check_record(record: str | None, dest: Path, reference: bool, build_from_source: bool) -> None:
@@ -201,7 +205,11 @@ def _build_components(dest: Path, work: Path, keep: bool) -> None:
     if not keep:
         build.remove_work(work)
     typer.echo(f"Built from their sources: {', '.join(built) or 'nothing was missing'}")
-    typer.echo("The bundle is complete")
+    unbuilt = fetch.unbuilt_components(dest)
+    if unbuilt:
+        typer.echo(f"The bundle still lacks what this version cannot build: {', '.join(unbuilt)}")
+    else:
+        typer.echo("The bundle is complete")
 
 
 # The default directories are those of the config that `init` writes.

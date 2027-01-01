@@ -109,7 +109,7 @@ URL pattern (change `target.label`): https://www.encodeproject.org/search/?type=
 **Processed data exists**, so `compartments.parquet` can be built (it stays optional).
 
 - ENCODE output type "genome compartments", bigWig, GRCh38, released: 1,064 files, 2,089,085,431 bytes (the assay facet lists intact Hi-C 564, in situ Hi-C 364 and dilution Hi-C 24, which leaves 112 without a listed assay). **[read]**
-- preferred_default only: **97 files, 246,463,656 bytes**, 86 experiments, 47 biosample terms. **[read]** These are the TSV rows.
+- preferred_default only: **97 files, 246,463,656 bytes**, 86 experiments, 47 biosample terms. **[read]** These are the 97 rows of `SOURCES.compartments.tsv`; they are kept out of the draft because no build step makes them yet.
 - Not checked: bin size, and what the sign of the value means.
 - URL: https://www.encodeproject.org/search/?type=File&assembly=GRCh38&status=released&output_type=genome+compartments
 

@@ -288,6 +288,11 @@ def _two_ccre_rows(world: World) -> None:
     world.files["more.bed"] = ("ccre", b"x")
 
 
+def _compartments(world: World) -> None:
+    for name in ("a.bigWig", "b.bigWig"):
+        world.files[name] = ("compartments", b"x")
+
+
 @pytest.mark.parametrize(
     ("change", "message"),
     [
@@ -314,6 +319,7 @@ def _two_ccre_rows(world: World) -> None:
         (_append("biosamples.tsv", "a/b", "bad", "CL:1", ""), "a/b"),
         (_stated_mark, "BS_B: has_ctcf is 'true'"),
         (_two_ccre_rows, "2 rows of component 'ccre'"),
+        (_compartments, r"2 rows of component 'compartments'.*take them out"),
     ],
 )
 def test_wrong_configuration_is_refused_before_any_download(
@@ -353,6 +359,16 @@ def test_template_of_the_repository_parses() -> None:
     assert all((directory / path).is_file() for path in named)
     listed = (directory / "SOURCES.draft.tsv").read_text(encoding="utf-8")
     assert all(m.source in listed for m in config.signals.matrices.values())
+
+
+def test_source_lists_of_the_repository_hold_the_compartments_apart() -> None:
+    directory = REPO / "design" / "v2" / "bundle"
+    names = ("SOURCES.draft.tsv", "SOURCES.compartments.tsv")
+    draft, apart = ((directory / name).read_text(encoding="utf-8").splitlines() for name in names)
+    assert draft[0] == apart[0] and len(draft) == 1 + 1469 and len(apart) == 1 + 97
+    assert {line.split("\t")[0] for line in apart[1:]} == {"compartments"}
+    assert "compartments" not in {line.split("\t")[0] for line in draft}
+    assert len(load_sources(directory / names[1])) == 97
 
 
 # --- the build ------------------------------------------------------------------------
@@ -654,21 +670,6 @@ def test_new_weights_need_only_the_assembly(tmp_path: Path, world: World) -> Non
     assert world.build(work, only=["assemble"]) == ["assemble"]
 
 
-def test_source_without_a_step_is_reported(tmp_path: Path, world: World) -> None:
-    world.restricted = ("compartments",)
-    world.files["compartments.bigWig"] = ("compartments", b"x")
-    world.write()
-    world.build(tmp_path / "w")
-    bundle = tmp_path / "w" / "bundle"
-    assert "compartments: this version has no step" in (tmp_path / "w" / "build.log").read_text(
-        encoding="utf-8"
-    )
-    assert [c.component for c in load_manifest(bundle).fetch_from_source] == ["compartments"]
-    # It is optional and nothing builds it, so a user is not told to build it.
-    assert unbuilt_components(bundle) == [] and verify_bundle(bundle) == []
-    assert build_from_source(bundle, tmp_path / "u") == []
-
-
 # --- the checksums of the sources -----------------------------------------------------
 
 
@@ -777,6 +778,17 @@ class Fetched:
     def refetch(self) -> None:
         fetch_bundle(RECORD, self.dest, client=serve(self.record).client)
 
+    def declare(self, component: str, path: str) -> None:
+        """Let the record name one more component to build, as a later version may."""
+        data = json.loads(self.record["bundle_manifest.json"])
+        source = {"source": "s", "url": f"{URL}later", "assembly": "GRCh38", "file_format": "x"}
+        data["fetch_from_source"].append(
+            {"component": component, "paths": [path], "sources": [{**source, "bytes": 5000}]}
+        )
+        self.record["bundle_manifest.json"] = json.dumps(data).encode()
+        shutil.rmtree(self.dest)
+        self.refetch()
+
     def build(self, **options: Any) -> list[str]:
         return build_from_source(self.dest, self.work, client=self.world.client(), **options)
 
@@ -823,6 +835,48 @@ def test_components_one_after_the_other(tmp_path: Path) -> None:
     assert fetched.build(components=["e2g"]) == ["e2g"]
     assert fetched.build() == ["signals"]
     fetched.check("ccre", "signals", "e2g")
+
+
+LATER = [("compartments", "compartments.parquet"), ("loops", "loops.parquet")]  # optional; not
+
+
+@pytest.mark.parametrize(("component", "path"), LATER)
+def test_component_that_this_version_cannot_build(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, component: str, path: str
+) -> None:
+    fetched = Fetched(tmp_path, "e2g")
+    fetched.declare(component, path)
+    with pytest.raises(ConfigError, match=f"cannot build: {component}"):
+        fetched.build(components=[component])
+    caplog.clear()
+    assert fetched.build() == ["e2g"]
+    assert caplog.text.count(f"cannot build: {component}") == 1
+    assert component in (fetched.work / "build.log").read_text(encoding="utf-8")
+    caplog.clear()
+    assert fetched.build() == []
+    assert caplog.text.count(f"cannot build: {component}") == 1
+
+
+@pytest.mark.parametrize(("component", "path"), LATER)
+def test_fetch_command_names_what_it_cannot_build_apart(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, component: str, path: str
+) -> None:
+    fetched = Fetched(tmp_path, "e2g")
+    fetched.declare(component, path)
+    _serve_everything(monkeypatch, fetched.world, fetched.record)
+    call = ("fetch", "--record", RECORD, "--dest", fetched.dest)
+    size = sum(len(data) for c, data in fetched.world.files.values() if c == "e2g")
+    plain = cli(*call)
+    assert (
+        plain.exit_code == 0 and f"Cannot be built by this version: {component}\n" in plain.stdout
+    )
+    assert "from their sources: e2g\n" in plain.stdout and f" {size:,} bytes" in plain.stdout
+    built = cli(*call, "--build-from-source")
+    assert built.exit_code == 0 and "Built from their sources: e2g\n" in built.stdout
+    assert ("The bundle is complete" in built.stdout) == (component == "compartments")
+    again = cli(*call)  # nothing is left that could be built
+    assert again.exit_code == 0 and "--build-from-source" not in again.stdout
+    assert f"Cannot be built by this version: {component}\n" in again.stdout
 
 
 def test_interrupted_download_resumes(tmp_path: Path) -> None:

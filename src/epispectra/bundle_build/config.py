@@ -39,6 +39,8 @@ RECIPE_SCHEMA = 1
 _METADATA = ("biosample_id", "name", "ontology_id", "organ")
 # Components that are made from exactly one source file.
 _SINGLE_FILE = ("ccre", "genes", "motifs")
+# The components that a step builds; the others of ``COMPONENT_PATHS`` have none yet.
+BUILT_COMPONENTS = (*_SINGLE_FILE, "signals", "e2g")
 
 
 class ConfigError(ValueError):
@@ -383,13 +385,18 @@ def _by_component(sources: Path) -> dict[str, list[Source]]:
     unknown = sorted(set(found) - set(COMPONENT_PATHS) - {NEVER_SHIPPED})
     if unknown:
         raise ConfigError(f"{sources.name}: unknown component {', '.join(unknown)}")
+    for component in sorted(set(found) - set(BUILT_COMPONENTS) - {NEVER_SHIPPED}):
+        raise ConfigError(
+            f"{sources.name}: {len(found[component])} rows of component {component!r}, which "
+            "this version has no step for; take them out"
+        )
     for component in _SINGLE_FILE:
         if len(found.get(component, [])) != 1:
             raise ConfigError(
                 f"{sources.name}: {len(found.get(component, []))} rows of component "
                 f"{component!r}, expected 1"
             )
-    for component in (*_SINGLE_FILE, "signals", "e2g"):
+    for component in BUILT_COMPONENTS:
         seen: set[str] = set()
         for row in found.get(component, []):
             url = row.accession_or_url

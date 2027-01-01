@@ -4,7 +4,7 @@
 
 ## Fill in
 
-1. `SOURCES.tsv`: copy `SOURCES.draft.tsv` and fill in the five empty `bytes` cells (`scripts/v2/survey_bundle_sources.py` reads the sizes). Set `redistribution` as decided with the data owners. Leave out the `compartments` rows: no step builds them yet.
+1. `SOURCES.tsv`: copy `SOURCES.draft.tsv` and fill in the five empty `bytes` cells (`scripts/v2/survey_bundle_sources.py` reads the sizes). Set `redistribution` as decided with the data owners. The `compartments` rows are in `SOURCES.compartments.tsv`, because no step builds them yet; a list that holds them is refused.
 2. `biosamples.tsv`: one row per biosample with `biosample_id`, `name`, `ontology_id` and `organ` (may be empty). An id may hold letters, digits, `.`, `_` and `-`. Which marks a biosample has follows from the column tables. Columns `has_<mark>` with `true` or `false` may be added and are then compared with them.
 3. `columns_<mark>.tsv`: `label` (as in the matrix) and `biosample_id`. At most one column per biosample and mark; a label that is not listed is skipped, a listed one that the matrix lacks is an error.
 4. `e2g_files.tsv`: `accession_or_url` and `biosample_id`, one line for every `e2g` row of the source list.
