@@ -13,6 +13,9 @@ import numpy as np
 import polars as pl
 
 _BLOCK = 1 << 25  # bytes of text parsed at a time
+# Bytes looked at a time when nothing is parsed. The C allocator may keep the memory of
+# a freed block, which is to add little to the peak of a file that is then read whole.
+_CHECK_BLOCK = 1 << 16
 _QUOTE, _NEWLINE, _RETURN = ord('"'), ord("\n"), ord("\r")
 _BOM = b"\xef\xbb\xbf"
 
@@ -59,8 +62,8 @@ def _end_of_records(text: bytes, quoted: bool) -> int:
     return int(outside[-1]) + 1 if outside.size else 0
 
 
-def _blocks(path: Path, separator: str | None) -> Iterator[bytes]:
-    """The text of a plain or gzip file in blocks that end at a line end.
+def _blocks(path: Path, separator: str | None, size: int) -> Iterator[bytes]:
+    """The text of a plain or gzip file in blocks of about ``size`` bytes that end at a line end.
 
     With a ``separator`` fields may be quoted: a block then ends at a record end, and
     ``IrregularQuotingError`` is raised for quotes that do not surround fields.
@@ -74,13 +77,13 @@ def _blocks(path: Path, separator: str | None) -> Iterator[bytes]:
 
     opener = gzip.open if is_gzip(path) else open
     with opener(path, "rb") as handle:
-        rest = handle.read(_BLOCK).removeprefix(_BOM)
-        while piece := handle.read(_BLOCK):
+        rest = handle.read(size).removeprefix(_BOM)
+        while piece := handle.read(size):
             end = _end_of_records(rest, quoted)
             if end:
                 yield checked(rest[:end])
                 rest = rest[end:] + piece
-            elif quoted and len(rest) > 4 * _BLOCK and _QUOTE in rest:
+            elif quoted and len(rest) > 4 * size and _QUOTE in rest:
                 raise IrregularQuotingError  # no record ends: a quote is never closed
             else:
                 rest += piece
@@ -88,17 +91,35 @@ def _blocks(path: Path, separator: str | None) -> Iterator[bytes]:
             yield checked(rest)
 
 
-def delimited_tables(path: Path, separator: str) -> Iterator[pl.DataFrame]:
-    """The tables of a file whose first line names its columns, every field as a string."""
+def _delimited_texts(path: Path, separator: str, size: int) -> Iterator[bytes]:
+    """The blocks of a delimited file, each with the line of column names in front."""
     header = b""
-    for block in _blocks(path, separator):
+    for block in _blocks(path, separator, size):
         if not header:
             header = block[: block.find(b"\n") + 1 or len(block)]
             if header.count(b'"') % 2:
                 raise IrregularQuotingError
-            text = block
+            yield block
         else:
-            text = header + block
+            yield header + block
+
+
+def has_regular_quoting(path: Path, separator: str) -> bool:
+    """Whether ``delimited_tables`` can read the file: a pass over it that parses nothing.
+
+    Asked first, so that no tables are held when a file must be read whole after all.
+    """
+    try:
+        for _ in _delimited_texts(path, separator, min(_BLOCK, _CHECK_BLOCK)):
+            pass
+    except IrregularQuotingError:
+        return False
+    return True
+
+
+def delimited_tables(path: Path, separator: str) -> Iterator[pl.DataFrame]:
+    """The tables of a file whose first line names its columns, every field as a string."""
+    for text in _delimited_texts(path, separator, _BLOCK):
         yield pl.read_csv(text, separator=separator, infer_schema=False)
 
 
@@ -107,7 +128,7 @@ def whitespace_tables(path: Path) -> Iterator[pl.DataFrame]:
     names: list[str] = []
     done = 0  # data lines of the blocks before
     empty = True
-    for block in _blocks(path, None):
+    for block in _blocks(path, None, _BLOCK):
         # One column per line first: the separator is a control character no file holds.
         frame = pl.read_csv(
             block,

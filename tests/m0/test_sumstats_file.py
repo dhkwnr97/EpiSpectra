@@ -1,7 +1,9 @@
 """The block-wise parser gives the table that parsing the whole file gives."""
 
+import gc
 import gzip
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import polars as pl
@@ -61,6 +63,32 @@ def test_quotes_inside_a_field_are_read_by_the_whole_file_parser(tmp_path: Path)
     out = read_sumstats(path, {})
     assert out.height == 30 and out.columns == list(STANDARD)
     assert_frame_equal(out.select("chrom", "ea", "nea"), _expected(path, "\t"))
+
+
+def _live_tables() -> list[pl.DataFrame]:
+    gc.collect()
+    return [item for item in gc.get_objects() if isinstance(item, pl.DataFrame)]
+
+
+def test_no_parsed_part_is_held_while_the_whole_file_is_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rows = [["1", str(i), "A", "C", "x"] for i in range(30)]
+    rows[-1][4] = 'x"'  # known to be irregular only at the end of the file
+    path = tmp_path / "s.tsv"
+    path.write_text("".join("\t".join(r) + "\n" for r in [_HEADER, *rows]), encoding="utf-8")
+    before = {id(table) for table in _live_tables()}
+    held: list[int] = []  # tables alive when a read of the whole file starts
+    read_csv = pl.read_csv
+
+    def spy(source: Any, *args: Any, **kwargs: Any) -> pl.DataFrame:
+        if isinstance(source, Path):
+            held.append(sum(id(table) not in before for table in _live_tables()))
+        return read_csv(source, *args, **kwargs)
+
+    monkeypatch.setattr(pl, "read_csv", spy)
+    assert read_sumstats(path, {}).height == 30
+    assert held == [0]
 
 
 def test_a_line_with_too_many_fields_in_a_later_block_is_an_error(tmp_path: Path) -> None:

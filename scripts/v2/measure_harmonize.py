@@ -7,7 +7,9 @@ genome has the autosome lengths of hg38. Every step that holds data runs in its 
 process under an address-space limit, and the files, in a temporary directory outside
 the repository, are removed at the end.
 
-``--gzip`` compresses the GWAS file, as GWAS files usually are. ``--src DIR`` measures another version of the code, for example one extracted with
+``--gzip`` compresses the GWAS file, as GWAS files usually are. ``--stray-quote`` puts a
+quote inside the last field of the last line, so that the file is read whole.
+``--read-only`` stops after ``read_sumstats``. ``--src DIR`` measures another version of the code, for example one extracted with
 ``git archive 13f1b98 src | tar -x -C DIR`` (then ``--src DIR/src``).
 """
 
@@ -214,6 +216,9 @@ def work(directory: Path, mode: str) -> None:
         raw = m0.read_sumstats(cfg.input.sumstats, cfg.input.columns)
         result |= {"read_s": time.perf_counter() - started, "read_gb": _status("VmHWM")}
         result["raw_table_gb"] = raw.estimated_size() / 1e9
+        if mode == "read":
+            print(json.dumps(result))
+            return
         Path("/proc/self/clear_refs").write_text("5")  # restart the peak from here
         started = time.perf_counter()
         chain = cfg.reference.chain
@@ -248,6 +253,13 @@ def limited(arguments: list[str], source: Path | None) -> str:
     return done.stdout
 
 
+def add_stray_quote(path: Path) -> None:
+    """End the last field of the plain file ``path`` with a quote that opens nothing."""
+    with path.open("r+b") as handle:
+        handle.seek(-1, os.SEEK_END)  # the last line end
+        handle.write(b'"\n')
+
+
 def load_sumstats_path(directory: Path) -> Path:
     config = yaml.safe_load((directory / "config.yaml").read_text(encoding="utf-8"))
     return Path(config["input"]["sumstats"])
@@ -258,6 +270,8 @@ def main() -> None:
     parser.add_argument("--rows", type=int, nargs="+", default=[5_000_000, 10_000_000, 20_000_000])
     parser.add_argument("--build", nargs="+", default=["hg19", "hg38"])
     parser.add_argument("--gzip", action="store_true", help="compress the GWAS file")
+    parser.add_argument("--stray-quote", action="store_true", help="see above; not with --gzip")
+    parser.add_argument("--read-only", action="store_true", help="measure read_sumstats only")
     parser.add_argument("--src", type=Path, help="measure the code under this src directory")
     parser.add_argument("--keep", type=Path, help="write the files here and keep them")
     parser.add_argument("--worker", nargs=2, help=argparse.SUPPRESS)
@@ -271,6 +285,8 @@ def main() -> None:
         work(Path(args.worker[0]), args.worker[1])
         return
 
+    if args.stray_quote and args.gzip:
+        parser.error("--stray-quote needs a plain file")
     directory = args.keep or Path(tempfile.mkdtemp(prefix="measure_m0_"))
     directory.mkdir(parents=True, exist_ok=True)
     try:
@@ -285,9 +301,11 @@ def main() -> None:
                 if "failed" in done:
                     raise SystemExit(done)
                 path = load_sumstats_path(directory)
+                if args.stray_quote:
+                    add_stray_quote(path)
                 size = path.stat().st_size / 1e9
                 print(f"rows={rows:,} build={build} {path.name}={size:.2f} GB", flush=True)
-                for mode in ("library", "stage"):
+                for mode in ("read",) if args.read_only else ("library", "stage"):
                     print(limited(["--worker", str(directory), mode], args.src).strip(), flush=True)
                     shutil.rmtree(directory / "run", ignore_errors=True)
     finally:

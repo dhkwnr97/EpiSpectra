@@ -27,8 +27,8 @@ from epispectra.core.abf import approx_variance
 from epispectra.m0.liftover import Lifter
 from epispectra.m0.refseq import RefGenome
 from epispectra.m0.sumstats_file import (
-    IrregularQuotingError,
     delimited_tables,
+    has_regular_quoting,
     is_gzip,
     whitespace_tables,
 )
@@ -114,11 +114,11 @@ def read_sumstats(path: Path, columns: Mapping[str, str]) -> pl.DataFrame:
     separator = "\t" if "\t" in header else "," if "," in header else None
     if separator is None:
         return _standard_columns(whitespace_tables(path), path, columns)
-    try:
+    if has_regular_quoting(path, separator):
         return _standard_columns(delimited_tables(path, separator), path, columns)
-    except IrregularQuotingError:  # only the parser that reads the whole file can tell the fields
-        table = pl.read_csv(path, separator=separator, infer_schema=False)
-        return _standard_columns([table], path, columns)
+    # Only the parser that reads the whole file can tell where its fields end.
+    table = pl.read_csv(path, separator=separator, infer_schema=False)
+    return _standard_columns([table], path, columns)
 
 
 def _standard_columns(
