@@ -334,6 +334,11 @@ def _write_motifs(directory: Path) -> None:
     with zipfile.ZipFile(directory / "pwms.npz", "w") as archive:
         entry = zipfile.ZipInfo("logodds.npy", date_time=(1980, 1, 1, 0, 0, 0))
         archive.writestr(entry, array.getvalue())
+    (directory / "release.json").write_text(
+        json.dumps({"n_matrices": len(rows), "release": "mini"}, indent=2) + "\n",
+        encoding="utf-8",
+        newline="\n",
+    )
 
 
 def _write_manifest(root: Path, major: int) -> None:

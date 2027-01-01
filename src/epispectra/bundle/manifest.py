@@ -5,18 +5,42 @@ A manifest with a name that could lead out of the root is refused as a whole, be
 it may come from a download.
 An ``optional`` entry names a file that may be absent; one that ends in ``/`` covers
 every file below that directory.
+
+A usable bundle holds ``REQUIRED_FILES``. A component that may not be redistributed is
+not in the download: ``fetch_from_source`` names it, the paths it produces and its
+source files. The files that are then built locally are listed in ``local_files.json``,
+which has the form of ``files``.
 """
 
 import json
+from collections.abc import Iterable
 from pathlib import Path
 from typing import Any, cast
 
-from pydantic import BaseModel, ConfigDict, ValidationError, field_validator
+from pydantic import BaseModel, ConfigDict, TypeAdapter, ValidationError, field_validator
 
 from epispectra.provenance import sha256_file
 
 SUPPORTED_BUNDLE_MAJOR = 2
 MANIFEST_NAME = "bundle_manifest.json"
+LOCAL_FILES_NAME = "local_files.json"
+# A name that ends in "/" asks for at least one ``<chrom>.parquet`` in that directory.
+REQUIRED_FILES: tuple[str, ...] = (
+    "ccre.parquet",
+    "ccre_group_signal.parquet",
+    "ccre_top_biosamples.parquet",
+    "groups.parquet",
+    "biosamples.parquet",
+    "genes.parquet",
+    "tss.parquet",
+    "exons.parquet",
+    "splice_sites.parquet",
+    "theta_frozen.json",
+    "motifs/motifs.parquet",
+    "motifs/pwms.npz",
+    "motifs/release.json",
+    "e2g_links/",
+)
 
 
 class BundleError(Exception):
@@ -47,6 +71,36 @@ class BundleFile(BaseModel):
     bytes: int
 
 
+class SourceFile(BaseModel):
+    """One row of the source list of a component that is built locally."""
+
+    model_config = ConfigDict(strict=True, frozen=True)
+
+    source: str
+    url: str
+    assembly: str
+    file_format: str
+    bytes: int
+    sha256: str | None = None
+
+
+class FetchComponent(BaseModel):
+    """A component that is not shipped; a path that ends in ``/`` is a directory."""
+
+    model_config = ConfigDict(strict=True, frozen=True)
+
+    component: str
+    paths: list[str]
+    sources: list[SourceFile]
+
+    @field_validator("paths")
+    @classmethod
+    def _check_paths(cls, paths: list[str]) -> list[str]:
+        for path in paths:
+            _check_name(path, path.removesuffix("/"))
+        return paths
+
+
 class BundleManifest(BaseModel):
     model_config = ConfigDict(strict=True, frozen=True)
 
@@ -57,6 +111,7 @@ class BundleManifest(BaseModel):
     files: dict[str, BundleFile]
     optional: list[str]
     notes: list[str]
+    fetch_from_source: list[FetchComponent] = []
 
     @field_validator("files")
     @classmethod
@@ -74,10 +129,36 @@ class BundleManifest(BaseModel):
 
     def is_optional(self, name: str) -> bool:
         """Whether the file may be absent from a bundle."""
-        return any(
-            name == entry or (entry.endswith("/") and name.startswith(entry))
-            for entry in self.optional
-        )
+        return covers(self.optional, name)
+
+    def is_fetched(self, name: str) -> bool:
+        """Whether the file is built from its source instead of being shipped."""
+        return any(covers(component.paths, name) for component in self.fetch_from_source)
+
+
+def covers(entries: Iterable[str], name: str) -> bool:
+    """Whether ``name`` is one of ``entries`` or lies below one that ends in ``/``."""
+    return any(
+        name == entry or (entry.endswith("/") and name.startswith(entry)) for entry in entries
+    )
+
+
+def _holds(names: Iterable[str], required: str) -> bool:
+    """Whether ``names`` satisfy one entry of ``REQUIRED_FILES``."""
+    if not required.endswith("/"):
+        return required in names
+    return any(
+        name.startswith(required)
+        and name.endswith(".parquet")
+        and "/" not in name.removeprefix(required)
+        for name in names
+    )
+
+
+def _is_there(root: Path, required: str) -> bool:
+    if not required.endswith("/"):
+        return (root / required).is_file()
+    return any(path.is_file() for path in (root / required).glob("*.parquet"))
 
 
 def load_manifest(root: Path) -> BundleManifest:
@@ -120,26 +201,91 @@ def _file_problem(path: Path, expected: BundleFile, checksums: bool) -> str | No
     return None
 
 
-def verify_bundle(root: Path, checksums: bool = True) -> list[str]:
-    """Check the files that the manifest lists and return one ``name: reason`` per problem.
+_FILES = TypeAdapter(dict[str, BundleFile])
 
-    An empty list means that the bundle is complete. With ``checksums=False`` only the
-    presence and size of each file are checked.
+
+def _load_local_files(root: Path) -> dict[str, BundleFile]:
+    """The entries of ``local_files.json``, or none when there is no such file."""
+    try:
+        text = (root / LOCAL_FILES_NAME).read_text(encoding="utf-8")
+        files = _FILES.validate_json(text, strict=True)
+    except FileNotFoundError:
+        return {}
+    except ValidationError as error:
+        raise BundleError(
+            f"{LOCAL_FILES_NAME}: not a list of files with sha256 and bytes"
+        ) from error
+    except (OSError, ValueError) as error:
+        raise BundleError(f"{LOCAL_FILES_NAME}: cannot read ({type(error).__name__})") from error
+    for name in files:
+        if not is_safe_name(name):
+            raise BundleError(
+                f"{LOCAL_FILES_NAME}: {name!r} is not a relative path inside the bundle"
+            )
+    return files
+
+
+def _listed_problem(
+    root: Path, name: str, expected: BundleFile, manifest: BundleManifest, checksums: bool
+) -> str | None:
+    path = root / name
+    try:
+        if path.is_file():
+            return _file_problem(path, expected, checksums)
+        return None if manifest.is_optional(name) else "missing"
+    except OSError as error:  # the message of the error would hold the full path
+        return f"unreadable ({type(error).__name__})"
+
+
+def _required_problem(
+    root: Path, required: str, manifest: BundleManifest, complete: bool
+) -> str | None:
+    """What is wrong with one required name, apart from the checks of listed files."""
+    if _holds(manifest.files, required):
+        return None
+    if not manifest.is_fetched(required):
+        return "not listed in the manifest"
+    try:
+        if not complete or _is_there(root, required):
+            return None
+    except OSError as error:
+        return f"unreadable ({type(error).__name__})"
+    return "not built yet; build it from its source with `epispectra bundle fetch`"
+
+
+def verify_bundle(root: Path, checksums: bool = True, *, complete: bool = True) -> list[str]:
+    """Check the files of a bundle and return one ``name: reason`` per problem.
+
+    An empty list means that the bundle is usable. With ``checksums=False`` only the
+    presence and size of each file are checked. With ``complete=False`` a component
+    that is built from its source may still be missing, as right after a download.
     """
     try:
         manifest = load_manifest(root)
     except BundleError as error:
         return [str(error)]
-    problems: list[str] = []
-    for name, expected in sorted(manifest.files.items()):
-        path = root / name
-        try:
-            if path.is_file():
-                problem = _file_problem(path, expected, checksums)
-            else:
-                problem = None if manifest.is_optional(name) else "missing"
-        except OSError as error:  # the message of the error would hold the full path
-            problem = f"unreadable ({type(error).__name__})"
+    problems: list[tuple[str, str]] = []
+    files = dict(manifest.files)
+    try:
+        local = _load_local_files(root)
+    except BundleError as error:
+        local = {}
+        name, _, reason = str(error).partition(": ")
+        problems.append((name, reason))
+    for name, expected in local.items():
+        if name in files:
+            problems.append((name, f"listed in both {MANIFEST_NAME} and {LOCAL_FILES_NAME}"))
+        else:
+            files[name] = expected
+    for name, expected in files.items():
+        problem = _listed_problem(root, name, expected, manifest, checksums)
         if problem is not None:
-            problems.append(f"{name}: {problem}")
-    return problems
+            problems.append((name, problem))
+    for required in REQUIRED_FILES:
+        # A file of local_files.json that is gone has its own line already.
+        if any(covers([required], name) for name, _ in problems):
+            continue
+        problem = _required_problem(root, required, manifest, complete)
+        if problem is not None:
+            problems.append((required, problem))
+    return [f"{name}: {problem}" for name, problem in sorted(problems)]

@@ -18,6 +18,7 @@ import epispectra.cli as cli_module
 from epispectra.config import Config, load_config
 from epispectra.pipeline import STAGE_FUNCS, RunContext
 from epispectra.schemas import M5_POSTERIOR
+from tests.fixtures.mini_bundle import MiniBundle
 from tests.fixtures.runs import last_run, raising_stage, with_patch, write_yaml
 
 Cli = Callable[[Sequence[str]], Result]
@@ -190,3 +191,29 @@ def test_template_runs_after_the_paths_are_filled(
         text = text.replace(old, new.as_posix() if isinstance(new, Path) else new)
     path.write_text(text, encoding="utf-8")
     assert cli(["run", str(path), "--dry-run"]).exit_code == 0
+
+
+def test_bundle_verify_cli_exit_code(mini, cli):
+    assert cli(["bundle", "verify", str(mini.root)]).exit_code == 0
+    (mini.root / "ccre.parquet").unlink()
+    assert cli(["bundle", "verify", str(mini.root)]).exit_code == 1
+
+
+def test_bundle_verify_prints_one_line_per_problem(
+    mini: MiniBundle, cli: Callable[[Sequence[str]], Result], tmp_path: Path
+) -> None:
+    moved = mini.root.rename(tmp_path / "my bundle 묶음")
+    ok = cli(["bundle", "verify", str(moved)])
+    assert ok.exit_code == 0 and len(ok.stdout.splitlines()) == 1
+    (moved / "ccre.parquet").unlink()
+    (moved / "tss.parquet").unlink()
+    result = cli(["bundle", "verify", str(moved)])
+    assert result.stdout.splitlines() == ["ccre.parquet: missing", "tss.parquet: missing"]
+
+
+def test_bundle_verify_without_a_manifest(
+    cli: Callable[[Sequence[str]], Result], tmp_path: Path
+) -> None:
+    for directory in (tmp_path, tmp_path / "absent"):
+        result = cli(["bundle", "verify", str(directory)])
+        assert result.exit_code == 1 and result.stdout.startswith("bundle_manifest.json: ")

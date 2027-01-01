@@ -1,0 +1,9 @@
+component	source	accession_or_url	assembly	file_format	bytes	license	redistribution	citation
+ccre	Synthetic cCRE	https://example.org/ccre.bed	GRCh38	bed	100	synthetic test licence	yes	Test citation Synthetic cCRE
+signals	Synthetic DNase matrix	https://example.org/dnase.txt.gz	GRCh38	txt.gz	100	synthetic test licence	yes	Test citation Synthetic DNase matrix
+signals	Synthetic H3K27ac matrix	https://example.org/h3k27ac.txt.gz	GRCh38	txt.gz	100	synthetic test licence	yes	Test citation Synthetic H3K27ac matrix
+e2g	Synthetic links, B cell	https://example.org/links_b.bed.gz	GRCh38	bed.gz	100	synthetic test licence	yes	Test citation Synthetic links, B cell
+e2g	Synthetic links, T cell	https://example.org/links_t.bed.gz	GRCh38	bed.gz	100	synthetic test licence	yes	Test citation Synthetic links, T cell
+genes	Synthetic genes	https://example.org/genes.gtf.gz	GRCh38	gtf.gz	100	synthetic test licence	yes	Test citation Synthetic genes
+motifs	Synthetic motifs	https://example.org/motifs.txt	GRCh38	jaspar	100	synthetic test licence	yes	Test citation Synthetic motifs
+reference	Synthetic genome	https://example.org/genome.fa.gz	GRCh38	fa.gz	100	synthetic test licence	no	Test citation Synthetic genome

@@ -17,11 +17,14 @@ import typer
 import yaml
 
 from epispectra import __version__
+from epispectra.bundle.manifest import verify_bundle
 from epispectra.config import load_config
 from epispectra.pipeline import STAGES, RunContext, UsageError, dry_run_report, run_pipeline
 from epispectra.provenance import API_KEY_ENV, redact
 
 app = typer.Typer(no_args_is_help=True)
+bundle_app = typer.Typer(no_args_is_help=True, help="Work with an annotation bundle.")
+app.add_typer(bundle_app, name="bundle")
 
 
 def _print_version(value: bool) -> None:
@@ -109,3 +112,17 @@ def run(
     except Exception as error:  # typer would print a traceback with local variables
         _fail(f"{type(error).__name__}: {error}", 1)
     typer.echo(str(run_dir))
+
+
+@bundle_app.command("verify")
+def bundle_verify(
+    directory: Annotated[Path, typer.Argument(metavar="DIR", help="Bundle directory.")],
+) -> None:
+    """Check the files of a bundle; print one line per problem and exit 1 if there is one."""
+    problems = verify_bundle(directory)
+    for problem in problems:
+        typer.echo(problem)
+    if problems:
+        raise typer.Exit(1)
+    # Without the path: a console may not be able to print every character of it.
+    typer.echo("Bundle verified: no problems found")
