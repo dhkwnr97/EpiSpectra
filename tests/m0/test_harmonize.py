@@ -12,6 +12,7 @@ from typing import Any
 import polars as pl
 import pytest
 from polars.testing import assert_frame_equal
+from scipy.special import ndtri_exp
 from scipy.stats import norm
 
 from epispectra.config import config_hash, load_config
@@ -122,6 +123,57 @@ def test_strand_flip_and_indels(genome, ssf_cfg):
     assert out["variant_id"][0] == f"chr1:220000:{ref}:{other_base(ref)}"
     assert "strand_flipped" in out["flags"][0].to_list()
     assert (out["ref"][1], out["alt"][1], out["ea_is_alt"][1]) == (long_ref, long_ref[0], True)
+
+
+def test_indel_is_not_retried_on_the_other_strand(genome, ssf_cfg):
+    long_ref = genome.fetch("chr1", 230_099, 230_103)
+    reverse = long_ref.translate(str.maketrans("ACGT", "TGCA"))[::-1]
+    assert reverse != long_ref
+    alleles = {"ea": _COMPLEMENT[long_ref[0]], "nea": reverse}  # match only once complemented
+    raw = frame([{"chrom": "1", "pos": 230_100, "beta": 0.1, "se": 0.02} | alleles])
+    out, why = harmonize(raw, ssf_cfg, genome, None)
+    assert why == {"ref_mismatch": 1} and out.height == 0
+
+
+def _p_only_file(tmp_path: Path, genome: RefGenome, p: str, beta: str = "NA") -> pl.DataFrame:
+    ref = ref_at(genome, 240_000)
+    path = tmp_path / "p.tsv"
+    header = "chromosome\tbase_pair_location\teffect_allele\tother_allele\tbeta\tp_value\teffect_allele_frequency"
+    row = f"1\t240000\t{other_base(ref)}\t{ref}\t{beta}\t{p}\t0.3"
+    path.write_text(f"{header}\n{row}\n", encoding="utf-8")
+    return read_sumstats(path, {})
+
+
+@pytest.mark.parametrize(
+    ("p", "ln_p"),
+    [
+        ("1e-400", -400 * math.log(10)),
+        ("2.5E-400", math.log(2.5) - 400 * math.log(10)),
+        ("0." + "0" * 399 + "1", -400 * math.log(10)),
+        ("1e-320", -320 * math.log(10)),  # a subnormal float has lost precision
+    ],
+)
+def test_p_below_the_float_range_is_read_from_the_text(tmp_path, genome, ssf_cfg, p, ln_p):
+    expected = -ndtri_exp(ln_p - math.log(2))
+    out, why = harmonize(_p_only_file(tmp_path, genome, p), ssf_cfg, genome, None)
+    assert why == {} and out["z"][0] == pytest.approx(expected, rel=1e-9)
+    assert "direction_unknown" in out["flags"][0].to_list()
+    out, why = harmonize(_p_only_file(tmp_path, genome, p, beta="-0.2"), ssf_cfg, genome, None)
+    assert why == {} and out["z"][0] == pytest.approx(-expected, rel=1e-9)
+    assert "direction_unknown" not in out["flags"][0].to_list()
+
+
+@pytest.mark.parametrize("p", ["0", "0.0", "0e0", "-0", "-1e-400", "-0.5", "1.5", "nan", "x", "NA"])
+def test_unusable_p(tmp_path, genome, ssf_cfg, p):
+    _, why = harmonize(_p_only_file(tmp_path, genome, p), ssf_cfg, genome, None)
+    assert why == {"no_usable_statistic": 1}
+
+
+@pytest.mark.parametrize("p", [5e-8, 1e-3, 0.5, 0.999, 1e-300])
+def test_ordinary_p_agrees_with_isf(tmp_path, genome, ssf_cfg, p):
+    for raw in (_p_only_file(tmp_path, genome, repr(p)), frame([snv(genome, 240_000, beta=None, se=None, p=p, eaf=0.3)])):
+        out, _ = harmonize(raw, ssf_cfg, genome, None)
+        assert abs(out["z"][0]) == pytest.approx(norm.isf(p / 2), rel=1e-9)
 
 
 def test_direction_ambiguous_flag(genome, ssf_cfg):

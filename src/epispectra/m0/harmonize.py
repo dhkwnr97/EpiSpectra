@@ -6,15 +6,17 @@ on the effect allele; ``ea_is_alt`` tells which allele that is.
 """
 
 import gzip
+import sys
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from decimal import Decimal
 from pathlib import Path
 
 import numpy as np
 import polars as pl
 from numpy.typing import NDArray
-from scipy.stats import norm
+from scipy.special import ndtri_exp
 
 from epispectra.config import InputConfig, config_hash
 from epispectra.core.abf import approx_variance
@@ -44,7 +46,9 @@ GWAS_SSF: dict[str, str] = {
 }
 
 _REQUIRED = ("chrom", "pos", "ea", "nea")
-_STRINGS = ("chrom", "pos", "ea", "nea")  # pos is parsed by harmonize, which counts bad ones
+# Kept as text for harmonize: it counts bad positions, and a p below the float range is
+# read from its digits.
+_STRINGS = ("chrom", "pos", "ea", "nea", "p")
 _NUMBERS = tuple(name for name in STANDARD if name not in _STRINGS)
 _MAX_POS = 2**40  # far beyond any chromosome; larger values are not positions
 _AUTOSOMES = {str(i): f"chr{i}" for i in range(1, 23)}
@@ -185,6 +189,24 @@ def _clean_variants(table: pl.DataFrame, filters: Filters, counts: dict[str, int
     return table.with_columns(pl.col("pos").cast(pl.Int64))
 
 
+def _log_p(text: pl.Series) -> NDArray[np.float64]:
+    """ln p where p is in (0, 1], NaN elsewhere.
+
+    A positive p too small for a float (it parses as 0 or as a subnormal with few
+    digits) gets its logarithm from the text.
+    """
+    value = text.cast(pl.Float64, strict=False).to_numpy()
+    result: NDArray[np.float64] = np.full(len(value), np.nan)
+    ordinary = (value >= sys.float_info.min) & (value <= 1)
+    result[ordinary] = np.log(value[ordinary])
+    tiny = np.flatnonzero((value >= 0) & (value < sys.float_info.min))
+    for row, digits in zip(tiny, text.gather(tiny).to_list(), strict=True):
+        exact = Decimal(digits)
+        if exact > 0:
+            result[row] = float(exact.ln())
+    return result
+
+
 def _add_z(table: pl.DataFrame, counts: dict[str, int]) -> pl.DataFrame:
     """Steps 3 and 4: beta from the odds ratio, then z from z, beta and SE, or p."""
     odds = pl.col("odds_ratio")
@@ -195,10 +217,8 @@ def _add_z(table: pl.DataFrame, counts: dict[str, int]) -> pl.DataFrame:
         .then(pl.col("se"))
         .alias("se"),
     )
-    p = table["p"].to_numpy()
-    usable = (p > 0) & (p <= 1)  # false for null (NaN)
-    size: NDArray[np.float64] = np.full(table.height, np.nan)
-    size[usable] = norm.isf(p[usable] / 2)
+    # |z| = isf(p / 2), computed from ln p so that no p underflows.
+    size = -ndtri_exp(_log_p(table["p"]) - np.log(2)) + 0.0  # + 0.0 turns -0.0 into 0.0
     table = table.with_columns(pl.Series("abs_z_p", size).fill_nan(None))
     ratio = pl.col("beta") / pl.col("se")
     from_p = pl.when(pl.col("beta") < 0).then(-pl.col("abs_z_p")).otherwise(pl.col("abs_z_p"))
@@ -311,7 +331,11 @@ def _reverse_complement(name: str) -> pl.Expr:
 
 
 def _orient(table: pl.DataFrame, genome: RefGenome, counts: dict[str, int]) -> pl.DataFrame:
-    """Step 7: take REF and ALT from the reference, trying the other strand last."""
+    """Step 7: take REF and ALT from the reference, trying the other strand last.
+
+    Only single bases are tried on the other strand. A reverse-complemented indel is
+    anchored at its other end, so a match at the same position is a different variant.
+    """
     table = table.with_columns(nea_rc=_reverse_complement("nea"), ea_rc=_reverse_complement("ea"))
     candidates = ("nea", "ea", "nea_rc", "ea_rc")  # possible REF alleles, in order of preference
     hits: NDArray[np.bool_] = np.zeros((len(candidates), table.height), dtype=np.bool_)
@@ -325,6 +349,8 @@ def _orient(table: pl.DataFrame, genome: RefGenome, counts: dict[str, int]) -> p
             hit[rows] = _matches_reference(genome, lengths, chrom, pos0[rows], alleles)
 
     nea, ea, nea_rc, ea_rc = (pl.lit(pl.Series(hit)) for hit in hits)
+    snv = (pl.col("ea").str.len_chars() == 1) & (pl.col("nea").str.len_chars() == 1)
+    nea_rc, ea_rc = nea_rc & snv, ea_rc & snv
     direct = nea | ea
     table = table.with_columns(
         pl.when(nea)
