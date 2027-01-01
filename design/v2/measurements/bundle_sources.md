@@ -2,7 +2,7 @@
 
 All pages and API answers below were read on 2027-01-01. The survey was done with web scrape and search tools, because the development machine's shell cannot reach the data hosts. `scripts/v2/survey_bundle_sources.py` has therefore not been run against the network; it is tested only against hand-made answers.
 
-Each number is marked **[read]** (taken from a page or API answer, or summed from one) or **[est]** (estimated, with the method). GB means 10^9 bytes. Sizes that a web listing shows rounded are marked "rounded".
+Each number is marked **[read]** (taken from a page or API answer, or summed from one) or **[est]** (estimated, with the method). GB means 10^9 bytes. Sizes that a web listing or page shows rounded, with K, M or G, are marked "rounded". Their unit base is not stated: this document writes them as shown, and where one enters a sum it reads M as 10^6 and gives the 1024-based reading beside it. Directory listings are probably 1024-based (938M would then be about 984 million bytes).
 
 ## Decisions in brief
 
@@ -86,13 +86,15 @@ URL pattern (change `target.label`): https://www.encodeproject.org/search/?type=
 - The paper (https://www.nature.com/articles/s41586-026-10781-4 , article licence CC BY 4.0) reports 92,176,227 links over 1,458 biosamples and 369 cell types, with the threshold at 70% recall on the CRISPR training data. **[read]** The portal has 1,460 sets; the difference of two is unexplained.
 - **Redistribution: `unknown`.** The wording, at https://www.encodeproject.org/help/citing-encode/ (updated 2019-01-30) and https://registry.opendata.aws/encode-project/ : "External data users may freely download, analyze and publish results based on any ENCODE data without restrictions." It does not name redistribution of the files. The paper's CC BY covers the article, not the portal files.
 - The owner can settle it: either decide that the sentence covers a bundle of derived tables, or ask ENCODE (encode-help@lists.stanford.edu, listed on the AWS page). The same answer applies to cCRE signals and compartments. The cCRE BED comes from wenglab, whose pages state no licence, so ask about it too.
+- **What `unknown` or `no` means under the plan** (Task 20): those rows are not put into the published bundle. `bundle_manifest.json` lists them under `fetch_from_source`, and `bundle fetch` (with the same conversion code as `bundle build`) downloads them from their source and converts them on the user's machine. As the TSV stands, each user would download about **33.8 GB** for the cCRE BED, the four signal matrices and the preferred rE2G files (33,815,691,786 bytes, taking the BED's rounded 129.1 MB as 10^6; 33.8 GB either way), plus 0.25 GB if compartments are wanted. P7 aimed at a download of about 2 GB. The hg38 FASTA and chain file are fetched from UCSC with `--reference` in any case (P2).
 - Search URL: https://www.encodeproject.org/search/?type=Annotation&annotation_type=element+gene+regulatory+interaction+predictions&assembly=GRCh38&status=released&software_used.software.name=distal-regulation-encode_re2g
 
 ## 5. GENCODE
 
 - Current release: **50** (GRCh38.p14). **[read]** Pin release 50.
 - File: `https://ftp.ebi.ac.uk/pub/databases/gencode/Gencode_human/release_50/gencode.v50.basic.annotation.gtf.gz`, 76M rounded, listing dated 2026-06-09. **[read]** An `MD5SUMS` file is in the same folder. The comprehensive file is 119M rounded.
-- Terms: "All the GENCODE project data is open access" (https://www.gencodegenes.org/pages/data_access.html). EMBL-EBI (revised 2026-10-14, https://www.ebi.ac.uk/about/terms-of-use) "places no additional restrictions on the use or redistribution of the data ... other than those provided by the original data owners". Redistribution: `yes`.
+- Terms: EMBL-EBI, which hosts the files (revised 2026-10-14, https://www.ebi.ac.uk/about/terms-of-use): "EMBL-EBI itself places no additional restrictions on the use or redistribution of the data available via its Data Resources and Tools other than those provided by the original data owners, unless otherwise specified in these Terms of Use." The data owner's own statement, "All the GENCODE project data is open access" (https://www.gencodegenes.org/pages/data_access.html), adds no restriction on that page. Redistribution: `yes`.
+- Why this differs from ENCODE: the EMBL-EBI sentence names redistribution; the ENCODE sentence (question 4) does not. The same page warns that third parties may claim rights in contributed data and expects attribution. Nothing restrictive was found, so GENCODE is not part of the owner's question.
 - URLs: https://www.gencodegenes.org/human/ , https://ftp.ebi.ac.uk/pub/databases/gencode/Gencode_human/release_50/
 
 ## 6. JASPAR
@@ -114,7 +116,7 @@ URL pattern (change `target.label`): https://www.encodeproject.org/search/?type=
 ## 8. 1000 Genomes high-coverage EAS genotypes (for V2)
 
 - Folder: https://ftp.1000genomes.ebi.ac.uk/vol1/ftp/data_collections/1000G_2504_high_coverage/working/20220422_3202_phased_SNV_INDEL_SV/
-- Per chromosome `1kGP_high_coverage_Illumina.chrN.filtered.SNV_INDEL_SV_phased_panel.vcf.gz` plus `.tbi`, 3,202 samples, dated 2022-04-25. **[read]** Autosomes add up to about 27.7 in the listing's G unit. **[est]** (sum of 22 rounded sizes). chrX is a `v2` file of 2.5G.
+- Per chromosome `1kGP_high_coverage_Illumina.chrN.filtered.SNV_INDEL_SV_phased_panel.vcf.gz` plus `.tbi`, 3,202 samples, dated 2022-04-25. **[read]** Autosomes add up to about 27.7 in the listing's G unit, that is 27.7 GB if G is 10^9 and about 29.7 GB if it is 1024^3. **[est]** (sum of 22 rounded sizes). chrX is a `v2` file of 2.5G.
 - Sample list with population codes, used to select EAS: https://ftp.1000genomes.ebi.ac.uk/vol1/ftp/data_collections/1000G_2504_high_coverage/20130606_g1k_3202_samples_ped_population.txt (95K rounded).
 - Terms: https://www.internationalgenome.org/IGSR_disclaimer and the data reuse README in the collection folder (`20200526_1000G_2504plus698_high_cov_data_reuse_README.txt`): cite Byrska-Bishop et al.
 - Validation input only, so it has no row in the TSV.
@@ -135,6 +137,7 @@ URL pattern (change `target.label`): https://www.encodeproject.org/search/?type=
 - All **[read]**. `md5sum.txt` files are in both folders.
 - The chain file was **replaced on 2026-12-15** (the 2013 file is kept with a `.replaced` name). Pin its md5.
 - The chain README says the files are property of the Regents of the University of California, free for non-commercial use by independent researchers and nonprofit organizations; other use needs a commercial licence; downloading or using them indicates acceptance of https://genome.ucsc.edu/license/EULA.pdf ; redistribution must include the README. So `epispectra bundle fetch --reference` would make the user accept a licence by downloading. **The owner should decide how that is shown to the user before Task 20.**
+- **Why the chain file is `no`:** the licence does allow redistribution, but only on conditions: the files are for non-commercial use by independent researchers and nonprofit organizations (other use needs a commercial licence), and "redistribution of UCSC Chain Files by you must include this README file with these license restrictions, in the same archive or directory with the chain files". `no` is the conservative value, because a bundle published for anyone cannot keep it to non-commercial users.
 - The FASTA page says NCBI places no restrictions on GenBank data, but some submitters may claim rights.
 
 ## 11. cCRE BED layout
@@ -195,7 +198,7 @@ URL pattern (change `target.label`): https://www.encodeproject.org/search/?type=
 | GENCODE basic GTF | 76,000,000 | 34,138,155,442 | read, rounded |
 | hg38 FASTA (if the build needs it) | 938,000,000 | 35,076,155,442 | read, rounded |
 
-JASPAR's file and the chain file are a few MB or less and are left out. **[est]** The total was summed twice (the running column, and once in Python): **35.1 GB**.
+JASPAR's file and the chain file are a few MB or less and are left out. **[est]** The total was summed twice (the running column, and once in Python): **35.1 GB**. Reading the three rounded sizes as 1024-based instead (cCRE 135,371,162; GENCODE 79,691,776; FASTA 983,564,288 bytes) gives 35,131,682,668 bytes, still **35.1 GB**.
 
 **Disk [est]:** 35.1 GB of inputs, under 10 GB of outputs (the spec's 2–6 GB signals and 1–3 GB links), and room for scratch: under 80 GB even if nothing is deleted. Using z-score matrices as well adds 70.5 GB (105.6 GB of inputs). Well within 300 GB.
 
@@ -207,11 +210,23 @@ JASPAR's file and the chain file are a few MB or less and are left out. **[est]*
 
 ## (b) To confirm with the survey script (and by hand)
 
-Run `uv run python scripts/v2/survey_bundle_sources.py --out design/v2/measurements/bundle_sources.json`. It answers:
+Run `uv run python scripts/v2/survey_bundle_sources.py --out design/v2/measurements/bundle_sources.json`.
 
-- Exact bytes of the cCRE BED, GENCODE GTF, JASPAR file, hg38 FASTA and chain file. Their `bytes` cells in the TSV are empty.
-- Whether every URL answers, and the dates of the UCSC files.
-- The counts and sums of questions 3, 4 and 7 and the matrix file sizes of question 2.
+**What it computes:**
+
+- For each file in its table: HTTP status, size and last-modified date (when the server sends them). The table holds the cCRE BED and CTCF-bound BED, the eight matrix files, the GENCODE GTF and MD5SUMS, the JASPAR file, the hg38 FASTA and chain file, two UCSC md5 lists, the 1000 Genomes sample list and the chromosome 1–22 VCF and index files. This gives the sizes for the five empty `bytes` cells.
+- For each of the seven bigWig sets of question 3: file count, total bytes, experiments, biosample terms, and the preferred_default and one-per-experiment sums.
+- For the signal matrix annotations and the rE2G annotations: annotation count, biosample terms, and file count and bytes by output type (files are listed one by one only when there are 100 or fewer).
+- For compartments: the file count, bytes, experiments and biosample terms of all files, and the file count and bytes of the preferred_default ones.
+- The number of cCRE annotation objects on the portal (not the number of cCREs).
+
+An answer that is cut off, or has a file without a size, is listed under `failed`.
+
+**What it does not compute:**
+
+- The smallest-file-per-biosample-term sum (364 GB) in question 3.
+- The 86 experiments and 47 biosample terms of the preferred compartment files, and the split by Hi-C assay.
+- The cCRE count and class counts, the GENCODE and JASPAR release numbers and matrix count, the Zenodo limits and any licence text.
 
 It reads no file contents, so these need a person with the files:
 
@@ -227,7 +242,7 @@ It reads no file contents, so these need a person with the files:
 ## (c) What contradicts an assumption of the plan or spec
 
 1. **TSV `bytes`.** The brief says to leave unknown sizes empty, but `bundle_build.sources.load_sources` rejects an empty `bytes`. Five rows are empty (cCRE BED, GENCODE, JASPAR, FASTA, chain); the draft does not load until the script's numbers are filled in. Every other column loads.
-2. **Redistribution of ENCODE data.** The spec treats only rE2G as unconfirmed. By the licence text, every ENCODE-derived component is equally unconfirmed. With `unknown`, Task 20 would publish little more than gene and motif tables.
+2. **Redistribution of ENCODE data.** The spec treats only rE2G as unconfirmed. By the licence text, every ENCODE-derived component is equally unconfirmed. With `unknown`, Task 20 would publish little more than gene and motif tables, and each user would download and convert about 33.8 GB (question 4).
 3. **H3K4me1 and H3K27me3** are in the spec's `ccre_signal/` list; they exceed P15 and have no matrix.
 4. **Per-biosample download** (spec "Build", and P7 and Task 19 as far as they assume bigWigs): the matrices replace it. Task 19's single `SignalSource` should be the matrix reader. The matrices are one file per mark, so per-biosample delete and resume does not apply.
 5. **Accessibility "DNase or ATAC":** the matrix route covers DNase only.
