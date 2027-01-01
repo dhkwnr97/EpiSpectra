@@ -46,7 +46,9 @@ Objective value: {{ fit.fit.objective | num }}. Converged: {{ "yes" if fit.fit.c
 
 ## Rows of the files
 
-Rows that harmonisation read and kept, and those it dropped, by reason. A wrong build or a wrong column shows here.
+Rows that harmonisation read and kept, those it dropped, by reason, and under strand_flipped the kept rows that match the reference on the other strand only.
+
+A harmonised file on the right build has about 0% of both `ref_mismatch` and `strand_flipped`. A wrong build, or a wrong position or allele column, does not show as `ref_mismatch` alone: at a position that is not the variant's own, a SNV whose alleles are not a complementary pair (A/T, C/G) matches the reference directly or on the other strand with probability one half each. About 43% of the rows are then strand_flipped and only about 7% are ref_mismatch, from the complementary pairs (about 15% of SNVs).
 
 | Trait |{% for name in count_columns %} {{ name }} |{% endfor %}
 

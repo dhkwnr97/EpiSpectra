@@ -12,7 +12,7 @@ import logging
 import os
 import re
 import sys
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from importlib import resources
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Literal, NoReturn
@@ -34,6 +34,7 @@ from epispectra.pipeline import STAGES, RunContext, UsageError, dry_run_report, 
 from epispectra.provenance import API_KEY_ENV, redact
 
 if TYPE_CHECKING:
+    from epispectra.panel.fit import M0Counts
     from epispectra.panel.traits import PanelTrait
 
 app = typer.Typer(no_args_is_help=True)
@@ -461,6 +462,58 @@ def _panel_files(
     return files, columns, builds
 
 
+def _percent(part: int, whole: int) -> str:
+    return f"{part / whole if whole else 0:.1%}"
+
+
+def _row_counts(name: str, counts: M0Counts) -> str:
+    """One line on what harmonisation did with the rows of a trait."""
+    mismatched = counts.dropped.get("ref_mismatch", 0)
+    return (
+        f"{name}: {counts.rows_read} rows read, {counts.rows_kept} kept, "
+        f"{mismatched} ref_mismatch ({_percent(mismatched, counts.rows_read)} of read), "
+        f"{counts.strand_flipped} strand_flipped "
+        f"({_percent(counts.strand_flipped, counts.rows_kept)} of kept)"
+    )
+
+
+def _report_trait(name: str, counts: M0Counts, n_loci: int, estimation: bool) -> None:
+    """Say what a trait gave; its rows only once, in the pass for the estimation."""
+    if estimation:
+        typer.echo(_row_counts(name, counts))
+    typer.echo(f"{name}: {n_loci} {'estimation' if estimation else 'validation'} loci")
+
+
+def _check_strands(counts: Mapping[str, M0Counts], limit: float) -> None:
+    """Stop if too many rows of a trait match the reference on the other strand only."""
+    over = {
+        name: found
+        for name, found in counts.items()
+        if found.strand_flipped > limit * found.rows_kept
+    }
+    if not over:
+        return
+    for name, found in over.items():
+        typer.echo(
+            f"{name}: {_percent(found.strand_flipped, found.rows_kept)} of the kept rows "
+            "are strand_flipped",
+            err=True,
+        )
+    _fail(
+        f"more than --max-strand-flipped ({limit:g}) of the kept rows match the reference "
+        "on the other strand only: the positions are on another genome build than stated, "
+        "or the position or allele columns are the wrong ones. A file that really reports "
+        "alleles on mixed strands needs the option raised. Nothing was estimated",
+        1,
+    )
+
+
+def _fraction(value: float) -> float:
+    if not 0 <= value <= 1:  # also true of nan
+        raise typer.BadParameter("a number from 0 to 1 is needed")
+    return value
+
+
 @panel_app.command("fit")
 def panel_fit(
     traits: Annotated[Path, typer.Option(metavar="TSV", help="Table of the panel traits.")],
@@ -485,11 +538,19 @@ def panel_fit(
         Path | None,
         typer.Option(metavar="FILE", help="hg19 to hg38 chain file; needed if a file is on hg19."),
     ] = None,
+    max_strand_flipped: Annotated[
+        float,
+        typer.Option(
+            metavar="FRACTION",
+            callback=_fraction,
+            help="Stop if a larger share of a trait's kept rows matches the reference on "
+            "the other strand only, the sign of a wrong build or column; 1 turns it off.",
+        ),
+    ] = 0.05,
 ) -> None:
     """Estimate the local prior weights from a panel of GWAS."""
     # Imported here so that the other commands do not load the estimation.
     from epispectra.panel.fit import (
-        M0Counts,
         build_trait_batch,
         fit_panel,
         validation_table,
@@ -525,7 +586,6 @@ def panel_fit(
 
     def build(chroms: tuple[str, ...]) -> dict[str, LocusBatch]:
         found: dict[str, LocusBatch] = {}
-        kind = "estimation" if chroms == EST_CHROMS else "validation"
         for trait in panel:  # one at a time, which bounds the memory
             name = trait.trait_id
             try:
@@ -544,10 +604,11 @@ def panel_fit(
                 _fail(f"trait {name}: {type(error).__name__}: {error}", 2)
             except Exception as error:
                 _fail(f"trait {name}: {type(error).__name__}: {error}", 1)
-            typer.echo(f"{name}: {found[name].n_loci} {kind} loci")
+            _report_trait(name, counts[name], found[name].n_loci, chroms == EST_CHROMS)
         return found
 
     estimation = build(EST_CHROMS)
+    _check_strands(counts, max_strand_flipped)
     try:
         violations = check_panel_conditions(
             panel,
@@ -556,8 +617,7 @@ def panel_fit(
             reference_trait,
         )
         if violations:
-            for violation in violations:
-                typer.echo(violation, err=True)
+            typer.echo("\n".join(violations), err=True)
             _fail("the panel conditions are violated; nothing was estimated", 1)
         fit = fit_panel(estimation, {t.trait_id: t.ancestry for t in panel})
         del estimation

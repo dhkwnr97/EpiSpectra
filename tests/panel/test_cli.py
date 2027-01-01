@@ -198,7 +198,8 @@ def test_the_build_of_the_description_replaces_that_of_the_table(
     _describe(args, "a", build="GRCh38")  # b says nothing, so the table decides
     # Lifting would move chr1 by 1000 bases and drop chr2.
     chain = make_chain(tmp_path, [("chr1", 0, 200_000_000, "chr1", 1000, "+")])
-    result = _run(args, ["--chain", str(chain)])
+    # b is read wrongly on purpose, so the stop on flipped rows is turned off.
+    result = _run(args, ["--chain", str(chain), "--max-strand-flipped", "1"])
     assert result.exit_code == 0, result.output
     assert "a: 2 estimation loci" in result.stdout and "a: 2 validation loci" in result.stdout
     assert "b: 0 validation loci" in result.stdout
@@ -465,3 +466,97 @@ def test_the_traits_table_is_not_overwritten(
     other.write_text(text, encoding="utf-8")
     assert _run(args | {"--traits": other}).exit_code == 0
     assert "meets_conditions" not in table.read_text(encoding="utf-8")
+
+
+def _edit_sumstats(args: dict[str, Path | str], *edits: pl.Expr) -> int:
+    """Change columns of the file of trait a; returns its number of rows."""
+    path = Path(args["--sumstats-dir"]) / "a.tsv"
+    table = pl.read_csv(path, separator="\t").with_columns(*edits)
+    table.write_csv(path, separator="\t")
+    return table.height
+
+
+def _complemented(args: dict[str, Path | str], share: float) -> int:
+    """Report this share of the rows of a on the other strand; returns how many."""
+    path = Path(args["--sumstats-dir"]) / "a.tsv"
+    table = pl.read_csv(path, separator="\t")
+    pair = pl.concat_str("effect_allele", "other_allele")
+    usable = ~pair.is_in(["AT", "TA", "CG", "GC"])  # these cannot tell the strands apart
+    count = int(share * table.height)
+    chosen = usable & (usable.cum_sum() <= count)
+    complement = {"A": "T", "C": "G", "G": "C", "T": "A"}
+    _edit_sumstats(
+        args,
+        *(
+            pl.when(chosen).then(pl.col(name).replace(complement)).otherwise(name).alias(name)
+            for name in ("effect_allele", "other_allele")
+        ),
+    )
+    return count
+
+
+def test_a_file_on_the_right_build_has_no_flipped_rows(
+    monkeypatch: pytest.MonkeyPatch, args: dict[str, Path | str]
+) -> None:
+    _no_violations(monkeypatch)
+    rows = _edit_sumstats(args)
+    result = _run(args)
+    assert result.exit_code == 0, result.output
+    line = (
+        f"a: {rows} rows read, {rows} kept, 0 ref_mismatch (0.0% of read), "
+        "0 strand_flipped (0.0% of kept)"
+    )
+    assert result.stdout.count(line) == 1  # once, not again for the validation chromosomes
+    assert "b: " in result.stdout
+    assert _per_trait(args)["strand_flipped"].to_list() == [0] * 6
+
+
+def test_a_file_read_on_the_wrong_build_stops_the_run(
+    monkeypatch: pytest.MonkeyPatch, args: dict[str, Path | str]
+) -> None:
+    _no_violations(monkeypatch)
+    # Every position of a is one base off, so the reference there is another one.
+    _edit_sumstats(args, pl.col("base_pair_location") + 1)
+    result = _run(args)
+    assert result.exit_code == 1, result.output
+    assert not (Path(args["--out"]) / "theta_frozen.json").exists()
+    assert "validation" not in result.stdout
+    [named] = [line for line in result.stderr.splitlines() if line.startswith("a: ")]
+    share = float(named.split()[1].removesuffix("%"))
+    # A third of the fixture's SNVs are complementary pairs; of the others half flip.
+    assert 35 < share < 45, named
+    assert f"({share}% of kept)" in result.stdout
+    for part in ("another genome build", "--max-strand-flipped"):
+        assert part in result.stderr
+    assert "b: " not in result.stderr
+    result = _run(args, ["--max-strand-flipped", "1"])
+    assert result.exit_code == 0, result.output
+    assert (_per_trait(args)["strand_flipped"] > 1000).any()
+
+
+@pytest.mark.parametrize(("share", "code"), [(0.04, 0), (0.06, 1)])
+def test_the_default_limit_of_flipped_rows(
+    monkeypatch: pytest.MonkeyPatch, args: dict[str, Path | str], share: float, code: int
+) -> None:
+    _no_violations(monkeypatch)
+    count = _complemented(args, share)
+    result = _run(args)
+    assert result.exit_code == code, result.output
+    assert f"{count} strand_flipped" in result.stdout
+
+
+@pytest.mark.parametrize("value", ["-0.1", "1.5", "nan"])
+def test_a_limit_outside_0_to_1_is_a_usage_error(args: dict[str, Path | str], value: str) -> None:
+    result = _run(args, ["--max-strand-flipped", value])
+    assert result.exit_code == 2, result.output
+    assert "--max-strand-flipped" in result.output and "loci" not in result.stdout
+
+
+def test_the_rows_are_printed_also_when_a_panel_condition_stops_the_run(
+    args: dict[str, Path | str],
+) -> None:
+    result = _run(args)
+    assert result.exit_code == 1, result.output
+    assert "panel conditions" in result.stderr
+    for name in ("a", "b"):
+        assert f"{name}: " in result.stdout and "strand_flipped" in result.stdout

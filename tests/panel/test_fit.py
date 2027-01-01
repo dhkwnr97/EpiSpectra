@@ -248,7 +248,7 @@ def test_output_contents(tmp_path, small_fit, mini):
     per_trait = pl.read_csv(tmp_path / "per_trait.tsv", separator="\t")
     assert per_trait.columns == [
         "trait_id", "weight", "estimate", "n_loci", "build", "build_source",
-        "rows_read", "rows_kept", *REASONS,
+        "rows_read", "rows_kept", *REASONS, "strand_flipped",
     ]
     assert per_trait["rows_read"].null_count() == 6  # no counts were given
     assert per_trait.height == 6 and set(per_trait["build_source"]) == {"traits table"}
@@ -288,6 +288,7 @@ def test_batch_holds_what_harmonisation_counted(panel_inputs):
     assert counts.rows_read == table.height + 5
     assert counts.dropped["non_autosomal"] == 2 and counts.dropped["unsupported_allele"] == 3
     assert counts.rows_kept == counts.rows_read - sum(counts.dropped.values()) > 0
+    assert counts.strand_flipped == 0
 
 
 def test_counts_are_written_with_zero_for_a_reason_that_dropped_nothing(tmp_path, small_fit):
@@ -296,6 +297,7 @@ def test_counts_are_written_with_zero_for_a_reason_that_dropped_nothing(tmp_path
     rows = pl.read_csv(tmp_path / "per_trait.tsv", separator="\t").unique("trait_id", maintain_order=True)
     assert rows["rows_read"].to_list() == [10, 5] and rows["rows_kept"].to_list() == [7, 5]
     assert rows["ref_mismatch"].to_list() == [3, 0] and rows["duplicate"].to_list() == [0, 0]
+    assert rows["strand_flipped"].to_list() == [0, 0]
     report = (tmp_path / "panel_report.md").read_text(encoding="utf-8")
     assert "## Rows of the files" in report and "| ref_mismatch |" in report
     zeros = ["0"] * len(REASONS)

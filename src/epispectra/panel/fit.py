@@ -49,6 +49,7 @@ class M0Counts:
     rows_read: int
     rows_kept: int
     dropped: Mapping[str, int]  # by M0's reason; only the reasons that dropped a row
+    strand_flipped: int = 0  # kept rows that match the reference on the other strand only
 
 
 @dataclass(frozen=True)
@@ -92,7 +93,8 @@ def build_trait_batch(
     raw = [read_sumstats(sumstats, cfg.columns)]
     rows_read = raw[0].height
     variants, dropped = harmonize(raw.pop(), cfg, genome, lifter, Filters())
-    counts = M0Counts(rows_read, variants.height, dropped)
+    flipped = variants["flags"].list.contains("strand_flipped").sum()
+    counts = M0Counts(rows_read, variants.height, dropped, int(flipped))
     loci = define_loci(variants, LociConfig())
     use = pl.col("chrom").is_in(list(chroms))
     for chrom, start, end in exclude_windows:

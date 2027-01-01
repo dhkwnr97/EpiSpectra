@@ -26,7 +26,7 @@ from epispectra.panel.traits import (
 )
 
 _BUILD_NAMES = {"hg19": "GRCh37", "hg38": "GRCh38"}
-_COUNT_COLUMNS = ("rows_read", "rows_kept", *REASONS)
+_COUNT_COLUMNS = ("rows_read", "rows_kept", *REASONS, "strand_flipped")
 
 
 def _num(value: float) -> str:
@@ -41,7 +41,8 @@ def _counted(counts: M0Counts | None) -> list[str]:
     """The cells of ``_COUNT_COLUMNS``, empty if there are no counts."""
     if counts is None:
         return [""] * len(_COUNT_COLUMNS)
-    values = [counts.rows_read, counts.rows_kept, *(counts.dropped.get(r, 0) for r in REASONS)]
+    dropped = [counts.dropped.get(reason, 0) for reason in REASONS]
+    values = [counts.rows_read, counts.rows_kept, *dropped, counts.strand_flipped]
     return [str(value) for value in values]
 
 
