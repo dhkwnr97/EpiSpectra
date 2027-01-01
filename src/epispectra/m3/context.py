@@ -31,6 +31,9 @@ GROUPS_OUTPUT = "m3_groups.json"
 PROMOTER_CLASSES = frozenset({"PLS"})
 ENHANCER_CLASSES = frozenset({"pELS", "dELS"})
 
+# With fewer loci the bootstrap over loci gives a degenerate or far too narrow interval.
+AUTO_MIN_LOCI = 10
+
 _MARKS = ("access", "h3k27ac", "h3k4me1", "h3k4me3", "h3k27me3", "ctcf")
 _ACTIVE_MARKS = ("access", "h3k27ac")  # ctx_active is the larger of the two
 _BF_KEYS = ("locus_id", "variant_id", "chrom", "pos", "alpha_uniform")
@@ -273,12 +276,15 @@ def choose_groups(
 ) -> tuple[list[str], list[str]]:
     """The groups to use and the run-level flags.
 
+    A list of names that contains ``all`` means ``all``.
+
     ``"auto"`` takes the group with the largest enrichment among those whose interval
-    lies above 1 (of equal ones the first by name), and ``all`` if there is none.
+    lies above 1 (of equal ones the first by name), and ``all`` if there is none or the
+    table covers fewer than ``AUTO_MIN_LOCI`` loci.
     """
     if cfg_groups != "auto":
-        return bundle.resolve_groups(cfg_groups), []
-    above = enrichment.filter(pl.col("ci_low") > 1).sort(
+        return _without_redundant(bundle.resolve_groups(cfg_groups)), []
+    above = enrichment.filter((pl.col("n_loci") >= AUTO_MIN_LOCI) & (pl.col("ci_low") > 1)).sort(
         "enrichment", "group", descending=[True, False]
     )
     if above.is_empty():

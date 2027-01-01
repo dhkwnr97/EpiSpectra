@@ -16,6 +16,7 @@ from epispectra.bundle.manifest import BundleError
 from epispectra.bundle.reader import Bundle
 from epispectra.config import config_hash, load_config
 from epispectra.m3.context import (
+    AUTO_MIN_LOCI,
     SECTIONS,
     annotate_context,
     choose_groups,
@@ -315,9 +316,15 @@ def test_enrichment_without_a_locus(mini):
 
 
 def _enrichment(*rows: tuple[str, float | None, float | None]) -> pl.DataFrame:
+    """A table of (group, enrichment, ci_low) rows over 40 loci."""
     return pl.DataFrame(
-        rows,
-        schema={"group": pl.String, "enrichment": pl.Float64, "ci_low": pl.Float64},
+        [(*row, 40) for row in rows],
+        schema={
+            "group": pl.String,
+            "enrichment": pl.Float64,
+            "ci_low": pl.Float64,
+            "n_loci": pl.UInt32,
+        },
         orient="row",
     )
 
@@ -332,6 +339,26 @@ def test_choose_groups(mini):
     assert choose_groups("auto", nothing, bundle) == (["all"], ["context_unresolved"])
     with pytest.raises(BundleError, match="b_cell"):
         choose_groups(["bcell"], table, bundle)
+
+
+def test_a_list_with_all_is_all(mini):
+    bundle = Bundle(mini.root)
+    table = _enrichment(("b_cell", 2.0, 1.1))
+    assert choose_groups(["t_cell", "all"], table, bundle) == (["all"], [])
+    with pytest.raises(BundleError, match="b_cell"):
+        choose_groups(["all", "bcell"], table, bundle)
+
+
+def test_auto_needs_ten_loci(mini):
+    bundle = Bundle(mini.root)
+    assert AUTO_MIN_LOCI == 10
+    for n_loci, expected in (
+        (9, (["all"], ["context_unresolved"])),
+        (10, (["b_cell"], ["context_auto_selected"])),
+    ):
+        table = group_enrichment(bf_with_causals_in(mini, "b_cell", n_loci, seed=1), bundle)
+        assert table.row(0, named=True)["ci_low"] > 1  # the signal is there either way
+        assert choose_groups("auto", table, bundle) == expected
 
 
 # --- run ------------------------------------------------------------------------
@@ -401,6 +428,17 @@ def test_run_with_named_groups_still_writes_the_enrichment(tmp_path, mini):
         "flags": [],
     }
     assert pl.read_parquet(ctx.path("m3_enrichment.parquet")).height == 3
+
+
+def test_run_records_a_list_with_all_as_all(tmp_path, mini):
+    bf = _two_loci(mini).with_columns(log_bf=pl.lit(0.0))
+    ctx = _context(tmp_path, mini, bf, ["b_cell", "all"])
+    run(ctx)
+    assert ctx.read_json("m3_groups.json") == {
+        "requested": ["b_cell", "all"],
+        "groups": ["all"],
+        "flags": [],
+    }
 
 
 def test_run_without_a_kept_locus(tmp_path, mini):
