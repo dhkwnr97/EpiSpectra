@@ -1,0 +1,5 @@
+chrom	start	end	name	source
+chr1	108774967	109774968	SORT1	rs12740374; Musunuru et al. 2010, doi 10.1038/nature09266
+chr16	53267041	54267042	FTO	rs1421085; Claussnitzer et al. 2015, doi 10.1056/NEJMoa1502214
+chr2	59990907	60990908	BCL11A	rs1427407; Bauer et al. 2013, doi 10.1126/science.1242088
+chr6	137408902	138408903	TNFAIP3	rs200820567, with the TT>A indel rs148314165; Adrianto et al. 2011, doi 10.1038/ng.766
