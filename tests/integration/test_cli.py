@@ -183,8 +183,8 @@ def test_template_runs_after_the_paths_are_filled(
     text = path.read_text(encoding="utf-8")
     for old, new in (
         ("path/to/sumstats.tsv.gz", offline_cfg.input.sumstats),
-        ("path/to/hg38.fa", offline_cfg.reference.genome),
-        ("path/to/bundle", offline_cfg.reference.bundle),
+        ("reference/hg38.fa", offline_cfg.reference.genome),
+        ("bundle: bundle", f"bundle: {offline_cfg.reference.bundle.as_posix()}"),
         ("out_dir: runs", f"out_dir: {(tmp_path / 'runs').as_posix()}"),
     ):
         assert text.count(old) == 1

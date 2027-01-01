@@ -1,6 +1,7 @@
 # EpiSpectra run config. Replace the path/to/... placeholders and check the settings
 # marked "required"; every other key shows its default and may be left out.
 # Relative paths are resolved against the current working directory, not this file.
+# The reference and bundle paths are where `epispectra bundle fetch --reference` puts them.
 
 input:
   sumstats: path/to/sumstats.tsv.gz  # required: GWAS summary statistics, plain or gzip
@@ -12,9 +13,9 @@ input:
   columns: {}  # standard name: name in the file, such as {chrom: CHR, pos: BP}; default GWAS-SSF
 
 reference:
-  genome: path/to/hg38.fa  # required: hg38 reference sequence, FASTA
-  bundle: path/to/bundle  # required: directory of the EpiSpectra annotation bundle
-  chain: null  # hg19 to hg38 chain file, required when input.build is hg19
+  genome: reference/hg38.fa  # required: hg38 reference sequence, FASTA
+  bundle: bundle  # required: directory of the EpiSpectra annotation bundle
+  chain: null  # required when input.build is hg19, such as reference/hg19ToHg38.over.chain.gz
 
 loci:
   p_threshold: 5.0e-8  # p value below which a variant can lead a locus

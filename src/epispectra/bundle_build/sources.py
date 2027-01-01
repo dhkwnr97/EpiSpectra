@@ -17,7 +17,7 @@ from urllib.parse import unquote, urlsplit
 
 import httpx
 
-from epispectra.provenance import sha256_file
+from epispectra.bundle.download import FetchError, download, is_https
 
 _REQUIRED = (
     "component",
@@ -34,9 +34,6 @@ _OPTIONAL = ("sha256",)
 # The columns that together name one file; two rows with the same values are a duplicate.
 _IDENTITY = ("component", "source", "accession_or_url", "assembly", "file_format")
 
-_USER_AGENT = "bundle-build-fetch"
-_TIMEOUT = httpx.Timeout(60.0)
-_MAX_REDIRECTS = 10
 # Characters and device names that Windows does not take in a file name.
 _UNSAFE_CHARACTERS = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
 _DEVICE_NAMES = re.compile(r"(CON|PRN|AUX|NUL|COM[0-9]|LPT[0-9]) *(\..*)?", re.IGNORECASE)
@@ -54,10 +51,6 @@ class Source:
     redistribution: Literal["yes", "no", "unknown"]
     citation: str
     sha256: str | None
-
-
-class FetchError(Exception):
-    """A source file cannot be downloaded, or what arrived is not that file."""
 
 
 def load_sources(path: Path) -> list[Source]:
@@ -92,7 +85,7 @@ def load_sources(path: Path) -> list[Source]:
         if identity in seen:
             raise fail(number, f"same file as line {seen[identity]}")
         seen[identity] = number
-        if _is_https(source.accession_or_url):
+        if is_https(source.accession_or_url):
             name = _last_segment(source.accession_or_url)
             # Names that differ only in case are one file on Windows and macOS.
             if name:
@@ -159,42 +152,14 @@ def sources_hash(sources: Sequence[Source]) -> str:
 def fetch(source: Source, dest_dir: Path, client: httpx.Client | None = None) -> Path:
     """Download the file of ``source`` into ``dest_dir`` and return its path.
 
-    A file that is there with the right size (and sha256, when the source has one) is
-    not downloaded again. The download goes to ``<name>.part``, which a later call
-    resumes after an interruption, and gets its name only once it is complete. A
-    ``.part`` file of the wrong size or checksum is deleted. Only HTTPS is used, and
-    no cookies or credentials are sent.
+    The file is named after the URL and checked against the size (and the sha256, when
+    the source has one); ``download`` says how it is resumed.
     """
-    name = _file_name(source.accession_or_url)
-    destination = dest_dir / name
-    if destination.is_file() and _mismatch(destination, source) is None:
-        return destination
-    dest_dir.mkdir(parents=True, exist_ok=True)
-    part = dest_dir / f"{name}.part"
-    have = part.stat().st_size if part.is_file() else 0
-    if have > source.bytes:
-        part.unlink()
-        have = 0
-    if have < source.bytes or not part.is_file():
-        if client is None:
-            with httpx.Client() as own:
-                _download(source, part, have, own)
-        else:
-            _download(source, part, have, client)
-    problem = _mismatch(part, source)
-    if problem is not None:
-        part.unlink()
-        raise FetchError(f"{name}: {problem}")
-    part.replace(destination)
-    return destination
-
-
-def _is_https(url: str) -> bool:
-    try:
-        parts = urlsplit(url)
-    except ValueError:
-        return False
-    return parts.scheme == "https" and bool(parts.hostname) and "@" not in parts.netloc
+    destination = dest_dir / _file_name(source.accession_or_url)
+    checksum = None if source.sha256 is None else ("sha256", source.sha256)
+    return download(
+        source.accession_or_url, destination, client, size=source.bytes, checksum=checksum
+    )
 
 
 def _last_segment(url: str) -> str:
@@ -203,7 +168,7 @@ def _last_segment(url: str) -> str:
 
 def _file_name(url: str) -> str:
     """The last path segment of an HTTPS URL, if it is a plain file name on any system."""
-    if not _is_https(url):
+    if not is_https(url):
         # The text is not repeated: it may hold a password.
         raise FetchError(
             "accession_or_url is not an https:// URL without user name "
@@ -219,55 +184,3 @@ def _file_name(url: str) -> str:
     ):
         raise FetchError(f"the URL does not end in a plain file name: {name!r}")
     return name
-
-
-def _mismatch(path: Path, source: Source) -> str | None:
-    """How the file differs from what the source says, or None."""
-    size = path.stat().st_size
-    if size != source.bytes:
-        return f"has {size} bytes, expected {source.bytes}"
-    if source.sha256 is not None and sha256_file(path) != source.sha256.lower():
-        return "sha256 differs"
-    return None
-
-
-def _download(source: Source, part: Path, have: int, client: httpx.Client) -> None:
-    """Write the file to ``part``, after its first ``have`` bytes if the server can."""
-    url = source.accession_or_url
-    # Identity: the size, the checksum and the range are all of the bytes as stored.
-    headers = {"User-Agent": _USER_AGENT, "Accept-Encoding": "identity"}
-    if have:
-        headers["Range"] = f"bytes={have}-"
-    # Redirects are followed here, so that each target is checked before it is asked.
-    for _ in range(_MAX_REDIRECTS + 1):
-        request = client.build_request("GET", url, headers=headers, timeout=_TIMEOUT)
-        for header in ("Cookie", "Authorization"):
-            request.headers.pop(header, None)
-        response = client.send(request, stream=True, auth=None, follow_redirects=False)
-        try:
-            if response.has_redirect_location:
-                url = str(request.url.join(response.headers["Location"]))
-                if not _is_https(url):
-                    raise FetchError(f"{part.stem}: redirected to a URL that is not HTTPS")
-                continue
-            _write(response, part, have, source.bytes)
-            return
-        finally:
-            response.close()
-    raise FetchError(f"{part.stem}: more than {_MAX_REDIRECTS} redirects")
-
-
-def _write(response: httpx.Response, part: Path, have: int, size: int) -> None:
-    status = response.status_code
-    resumed = have > 0 and status == 206
-    if resumed and not response.headers.get("Content-Range", "").startswith(f"bytes {have}-"):
-        resumed = False
-    if not resumed and status != 200:
-        if status in (206, 416):  # the partial file does not fit what the server has
-            part.unlink(missing_ok=True)
-        raise FetchError(f"{part.stem}: the server answered {status}")
-    with part.open("ab" if resumed else "wb") as handle:
-        for chunk in response.iter_raw():
-            handle.write(chunk)
-            if handle.tell() > size:  # do not let a wrong answer fill the disk
-                break

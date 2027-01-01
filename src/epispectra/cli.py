@@ -9,6 +9,8 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
+import sys
 from importlib import resources
 from pathlib import Path
 from typing import Annotated, NoReturn
@@ -18,6 +20,8 @@ import yaml
 from polars.exceptions import PolarsError
 
 from epispectra import __version__
+from epispectra.bundle import fetch
+from epispectra.bundle.download import FetchError
 from epispectra.bundle.manifest import BundleError, verify_bundle
 from epispectra.bundle.reader import Bundle
 from epispectra.config import load_config
@@ -133,6 +137,104 @@ def bundle_verify(
         raise typer.Exit(1)
     # Without the path: a console may not be able to print every character of it.
     typer.echo("Bundle verified: no problems found")
+
+
+def _printable(text: object) -> str:
+    """Text that the console can print: a path may hold characters that it cannot."""
+    encoding = sys.stdout.encoding or "utf-8"
+    return str(text).encode(encoding, "backslashreplace").decode(encoding)
+
+
+_CHAIN_TERMS = (
+    "The chain file was not downloaded. UCSC chain files are free for non-commercial use by\n"
+    "independent researchers and nonprofit organizations; other use needs a commercial licence,\n"
+    f"and using them indicates acceptance of UCSC's terms: {fetch.CHAIN_LICENCE_URL}\n"
+    "To download it, add --accept-chain-terms."
+)
+
+
+# The default directories are those of the config that `init` writes.
+@bundle_app.command("fetch")
+def bundle_fetch(
+    record: Annotated[
+        str | None,
+        typer.Option(metavar="ID", help="Zenodo record of the bundle."),
+    ] = None,
+    dest: Annotated[Path, typer.Option(metavar="DIR", help="Directory of the bundle.")] = Path(
+        "bundle"
+    ),
+    optional: Annotated[
+        bool, typer.Option("--optional", help="Also download the optional files of the bundle.")
+    ] = False,
+    reference: Annotated[
+        bool, typer.Option("--reference", help="Also download the hg38 FASTA from UCSC.")
+    ] = False,
+    reference_dest: Annotated[
+        Path, typer.Option(metavar="DIR", help="Directory of the reference files.")
+    ] = Path("reference"),
+    accept_chain_terms: Annotated[
+        bool,
+        typer.Option(
+            "--accept-chain-terms",
+            help="With --reference: also download the hg19 to hg38 chain file, under "
+            "UCSC's licence for chain files.",
+        ),
+    ] = False,
+) -> None:
+    """Download the annotation bundle, and with --reference the reference genome."""
+    record = record if record is not None else fetch.DEFAULT_RECORD
+    if record is None and not reference:
+        _fail("no record is published yet; give one with --record ID", 2)
+    if record is not None and not re.fullmatch(r"[0-9]+", record):
+        _fail(f"record id {record!r} is not a number", 2)
+    try:
+        if record is not None:
+            fetch.fetch_bundle(record, dest, optional)
+            typer.echo(f"Bundle fetched into {_printable(dest)}")
+            unbuilt = fetch.unbuilt_components(dest)
+            if unbuilt:
+                typer.echo(
+                    "The bundle is not complete yet. Still to be built from their sources: "
+                    + ", ".join(unbuilt)
+                )
+        if reference:
+            paths = fetch.fetch_reference(reference_dest, accept_chain_terms)
+            for name, path in paths.items():
+                typer.echo(f"{name}: {_printable(path)}")
+            if not accept_chain_terms:
+                typer.echo(_CHAIN_TERMS)
+    except fetch.DestinationError as error:
+        _fail(str(error), 2)
+    except (FetchError, BundleError) as error:
+        _fail(str(error), 1)
+    except Exception as error:  # typer would print a traceback with local variables
+        _fail(f"{type(error).__name__}: {error}", 1)
+
+
+@bundle_app.command("pack")
+def bundle_pack(
+    directory: Annotated[Path, typer.Argument(metavar="DIR", help="Bundle directory.")],
+    out: Annotated[
+        Path, typer.Argument(metavar="OUT", help="Directory for the files of the record.")
+    ],
+) -> None:
+    """Pack a bundle into the files of a Zenodo record (bundle authors)."""
+    from epispectra.bundle_build.pack import pack_bundle
+
+    if not directory.is_dir():
+        _fail(f"{directory}: not a directory", 2)
+    try:
+        files = pack_bundle(directory, out)
+        sizes = [(path.name, path.stat().st_size) for path in files]
+    except ValueError as error:
+        _fail(str(error), 2)
+    except BundleError as error:
+        _fail(str(error), 1)
+    except Exception as error:  # typer would print a traceback with local variables
+        _fail(f"{type(error).__name__}: {error}", 1)
+    for name, size in sizes:
+        typer.echo(f"{name}\t{size:,} bytes")
+    typer.echo(f"total\t{sum(size for _, size in sizes):,} bytes in {len(sizes)} files")
 
 
 @panel_app.command("fit")
