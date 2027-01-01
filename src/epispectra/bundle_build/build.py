@@ -34,7 +34,7 @@ from numpy.typing import NDArray
 
 from epispectra import __version__
 from epispectra.bundle.download import FetchError
-from epispectra.bundle.fetch import files_below, unbuilt_components
+from epispectra.bundle.fetch import files_below, source_bytes, unbuilt_components
 from epispectra.bundle.manifest import (
     LOCAL_FILES_NAME,
     MANIFEST_NAME,
@@ -356,7 +356,7 @@ class _Steps:
             "biosamples": None if self._plan is None else self._plan.biosamples_hash,
         }
         rows = [*self._sources.get(step, ())]
-        if step == "signals" and self._needs_bed():
+        if step == "signals" and _needs_bed(self._recipe):
             rows += self._sources["ccre"]
         inputs = {name: self._find(name) for name in _INPUTS.get(step, {})}
         return _digest(
@@ -519,16 +519,12 @@ class _Steps:
             _named_row(by_url, u) for u in sorted({u for m in matrices for u in m.named_sources()})
         ]
 
-    def _needs_bed(self) -> bool:
-        matrices = self._recipe.signals.matrices.values()
-        return any(matrix.layout.key_kind == "rdhs" for matrix in matrices)
-
     def _signals(self, out: Path) -> None:
         recipe = self._recipe.signals
         rows = self._signal_rows()
         urls = [row.accession_or_url for row in rows]
         paths = dict(zip(urls, self._download("signals", rows), strict=True))
-        bed = self._single("ccre", recorded=True) if self._needs_bed() else None
+        bed = self._single("ccre", recorded=True) if _needs_bed(self._recipe) else None
         # The matrices are neither released nor deleted before the state is written.
         source = MatrixSignalSource(
             [_signal_matrix(mark, m, paths) for mark, m in recipe.matrices.items()],
@@ -605,6 +601,11 @@ class _Steps:
         self.save_state("theta", _digest(["theta", __version__]), {_THETA: entry})
         self._clean("theta")
         return created
+
+
+def _needs_bed(recipe: Recipe) -> bool:
+    """Whether the signals need the cCRE source file, which holds the rDHS accessions."""
+    return any(m.layout.key_kind == "rdhs" for m in recipe.signals.matrices.values())
 
 
 class _KeptSource:
@@ -801,9 +802,7 @@ def _source_rows(bundle: Path, manifest: BundleManifest, recipe: Recipe) -> dict
         ]
         for component in manifest.fetch_from_source
     }
-    if "ccre" not in rows and any(
-        m.layout.key_kind == "rdhs" for m in recipe.signals.matrices.values()
-    ):
+    if "ccre" not in rows and _needs_bed(recipe):
         # The cCRE table is shipped, but the rDHS accessions are only in its source file.
         try:
             listed = load_sources(bundle / "SOURCES.tsv")
@@ -825,6 +824,17 @@ def missing_components(bundle: Path) -> tuple[list[str], list[str]]:
         and (c.component in unbuilt or not any(covers(c.paths, name) for name in recorded))
     ]
     return [component for component in unbuilt if component in _COMPONENTS], other
+
+
+def download_bytes(bundle: Path, components: Sequence[str]) -> int:
+    """The size of the source files that building these components downloads."""
+    total = source_bytes(bundle, components)
+    if "signals" in components and "ccre" not in components:
+        recipe = load_recipe(bundle)
+        if _needs_bed(recipe):
+            rows = _source_rows(bundle, load_manifest(bundle), recipe)["ccre"]
+            total += sum(row.bytes for row in rows)
+    return total
 
 
 def _to_build(

@@ -97,7 +97,7 @@ def test_default_record_and_unbuilt_components(
         return 1234567
 
     monkeypatch.setattr(build_module, "missing_components", two_missing)
-    monkeypatch.setattr(fetch_module, "source_bytes", size)
+    monkeypatch.setattr(build_module, "download_bytes", size)
     result = cli(["bundle", "fetch"])
     assert result.exit_code == 0 and calls == [("bundle", "9", Path("bundle"), False)]
     assert "e2g, motifs" in result.stdout and "not complete yet" in result.stdout

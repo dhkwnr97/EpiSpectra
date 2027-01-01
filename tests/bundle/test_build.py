@@ -779,8 +779,8 @@ CASES = [("e2g",), ("signals",), ("ccre", "signals", "e2g"), ("genes", "motifs")
 class Fetched:
     """An author's build with restricted components, and a user's copy of its record."""
 
-    def __init__(self, tmp_path: Path, *restricted: str) -> None:
-        self.world = World(tmp_path / "author", restricted)
+    def __init__(self, tmp_path: Path, *restricted: str, world: World | None = None) -> None:
+        self.world = world or World(tmp_path / "author", restricted)
         self.world.build(tmp_path / "w")
         self.stage = tmp_path / "w" / "stage"
         packed = pack_bundle(tmp_path / "w" / "bundle", tmp_path / "record")
@@ -1146,6 +1146,28 @@ def test_fetch_command_builds_from_source(tmp_path: Path, monkeypatch: pytest.Mo
     )
     assert result.exit_code == 0 and (kept / "build.log").is_file()
     fetched.check("ccre", "signals", "e2g")
+
+
+@pytest.mark.parametrize("keyed", [True, False])
+@pytest.mark.parametrize("restricted", [("signals",), ("ccre", "signals")], ids="+".join)
+def test_fetch_command_counts_the_bed_that_the_signals_need(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, restricted: tuple[str, ...], keyed: bool
+) -> None:
+    world = World(tmp_path / "author", restricted)
+    if not keyed:  # no matrix is keyed by rDHS, so the BED is not needed for them
+        del world.data["signals"]["matrices"]["h3k27ac"], world.files["h3k27ac.txt.gz"]
+        world.write()
+    fetched = Fetched(tmp_path, world=world)
+    if "ccre" in restricted:
+        fetched.build(components=["ccre"])
+    seen: list[httpx.Request] = []
+    client = fetched.world.client(seen)
+    _serve_everything(monkeypatch, fetched.world, fetched.record)
+    printed = cli("fetch", "--record", RECORD, "--dest", fetched.dest).stdout
+    assert build_from_source(fetched.dest, tmp_path / "new", client=client) == ["signals"]
+    asked = {request.url.path.removeprefix("/") for request in seen}
+    assert ("ccre.bed" in asked) == keyed
+    assert f" {sum(len(fetched.world.files[name][1]) for name in asked):,} bytes" in printed
 
 
 def test_fetch_command_failures(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

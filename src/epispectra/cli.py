@@ -175,7 +175,7 @@ def _report_unbuilt(dest: Path) -> None:
     if unbuilt:
         typer.echo(
             "The bundle is not complete yet. Still to be built from their sources: "
-            f"{', '.join(unbuilt)}\nThis downloads {fetch.source_bytes(dest, unbuilt):,} bytes. "
+            f"{', '.join(unbuilt)}\nThis downloads {build.download_bytes(dest, unbuilt):,} bytes. "
             "To do it, add --build-from-source."
         )
     if without_step:
