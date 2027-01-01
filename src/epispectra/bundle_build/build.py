@@ -55,6 +55,7 @@ from epispectra.bundle_build.config import (
     ConfigError,
     MatrixRecipe,
     Recipe,
+    library_versions,
     load_plan,
     load_recipe,
 )
@@ -898,6 +899,18 @@ def build_from_source(
                     "here may differ from the author's",
                     recipe.epispectra_version,
                     __version__,
+                )
+            here = library_versions()
+            differing = [
+                f"{name} {version} (here {here.get(name, 'unknown')})"
+                for name, version in sorted(recipe.built_with.items())
+                if here.get(name) != version
+            ]
+            if differing:
+                _LOG.warning(
+                    "the bundle was built with %s; the files built here may differ from the "
+                    "author's",
+                    ", ".join(differing),
                 )
             steps = _Steps(work_dir, recipe, rows, shared, bundle=bundle_dir, local=todo)
             for step in todo:

@@ -11,9 +11,11 @@ from pathlib import Path
 from typing import Any
 
 import httpx
+import numpy as np
 import polars as pl
 import pytest
 import yaml
+import zstandard
 from click.testing import Result
 from typer.testing import CliRunner
 
@@ -439,7 +441,19 @@ def test_recipe(tmp_path: Path, world: World) -> None:
     world.build(tmp_path / "w")
     text = (tmp_path / "w" / "bundle" / "build_recipe.json").read_text(encoding="utf-8")
     data = json.loads(text)
-    assert set(data) == {"schema", "epispectra_version", "motifs", "signals", "e2g"}
+    assert set(data) == {
+        "schema",
+        "epispectra_version",
+        "built_with",
+        "motifs",
+        "signals",
+        "e2g",
+    }
+    assert data["built_with"] == {
+        "numpy": np.__version__,
+        "polars": pl.__version__,
+        "zstd": ".".join(map(str, zstandard.ZSTD_VERSION)),
+    }
     assert data["schema"] == 1 and data["motifs"] == {"release": "2026"}
     assert data["signals"]["top_k"] == 3
     access = data["signals"]["matrices"]["access"]
@@ -915,6 +929,31 @@ def test_other_content_of_the_same_size_is_refused(tmp_path: Path) -> None:
     with pytest.raises(FetchError, match=r"links_a\.bed\.gz: sha256 differs"):
         fetched.build()
     assert tree(fetched.dest) == before
+
+
+def test_other_library_versions_are_reported_once(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    fetched = Fetched(tmp_path, "ccre", "e2g")
+    caplog.clear()
+    fetched.build(components=["ccre"])
+    assert "was built with" not in caplog.text
+    data = json.loads(fetched.record["build_recipe.json"])
+    data["built_with"] |= {"polars": "0.1", "other": "7"}
+    recipe = json.dumps(data).encode()
+    manifest = json.loads(fetched.record["bundle_manifest.json"])
+    manifest["files"]["build_recipe.json"] = {"sha256": _sha(recipe), "bytes": len(recipe)}
+    fetched.record["build_recipe.json"] = recipe
+    fetched.record["bundle_manifest.json"] = json.dumps(manifest).encode()
+    shutil.rmtree(fetched.dest)
+    shutil.rmtree(fetched.work)
+    fetched.refetch()
+    caplog.clear()
+    assert fetched.build() == ["ccre", "e2g"]
+    warnings = [r.getMessage() for r in caplog.records if r.levelname == "WARNING"]
+    assert len(warnings) == 1
+    assert f"polars 0.1 (here {pl.__version__})" in warnings[0]
+    assert "other 7 (here unknown)" in warnings[0] and "zstd" not in warnings[0]
 
 
 def test_interrupted_move_resumes_without_building_again(

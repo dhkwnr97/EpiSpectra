@@ -17,8 +17,10 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal, Self, cast
 
+import numpy as np
 import polars as pl
 import yaml
+import zstandard
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
 from epispectra import __version__
@@ -173,6 +175,19 @@ class BuildConfig(_Model):
 # --- the recipe -----------------------------------------------------------------------
 
 
+def library_versions() -> dict[str, str]:
+    """The installed versions of the libraries that decide the bytes of the built files.
+
+    polars writes the Parquet files, zstd compresses the signal files and NumPy writes
+    the array of the motif matrices.
+    """
+    return {
+        "numpy": np.__version__,
+        "polars": pl.__version__,
+        "zstd": ".".join(map(str, zstandard.ZSTD_VERSION)),  # the library, not its binding
+    }
+
+
 class MatrixRecipe(_Matrix):
     columns: dict[str, str]  # column label -> biosample_id
 
@@ -200,6 +215,7 @@ class Recipe(_Model):
 
     schema_number: Literal[1] = Field(default=RECIPE_SCHEMA, alias="schema")
     epispectra_version: str
+    built_with: dict[str, str]  # library -> version, as in ``library_versions``
     motifs: MotifsConfig
     signals: SignalsRecipe
     e2g: E2gRecipe
@@ -494,6 +510,7 @@ def load_plan(config_path: Path, sources_path: Path, version: str | None = None)
 
     recipe = Recipe(
         epispectra_version=__version__,
+        built_with=library_versions(),
         motifs=config.motifs,
         signals=SignalsRecipe(
             top_k=config.signals.top_k,

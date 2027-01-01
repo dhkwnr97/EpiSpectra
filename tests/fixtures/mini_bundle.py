@@ -347,6 +347,7 @@ def _write_recipe(root: Path) -> None:
     recipe = {
         "schema": 1,
         "epispectra_version": "mini",
+        "built_with": {"polars": "mini"},
         "motifs": {"release": "mini"},
         "signals": {
             "top_k": 3,
