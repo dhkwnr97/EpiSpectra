@@ -1,0 +1,159 @@
+"""Write the result of the panel estimation: the weights, a report and two tables."""
+
+import math
+from collections import Counter
+from collections.abc import Sequence
+from importlib import resources
+from pathlib import Path
+
+import jinja2
+import polars as pl
+
+from epispectra import __version__
+from epispectra.core.theta import LOCAL, LOOKUP, save_theta_frozen
+from epispectra.panel.fit import PanelFit
+from epispectra.panel.traits import (
+    EST_CHROMS,
+    MIN_LOCI,
+    MIN_LOCI_PER_TRAIT,
+    MIN_TRAITS,
+    REQUIRED_ANCESTRY,
+    TRAIT_COLUMNS,
+    VAL_CHROMS,
+    PanelTrait,
+)
+
+_BUILD_NAMES = {"hg19": "GRCh37", "hg38": "GRCh38"}
+
+
+def _num(value: float) -> str:
+    return "n/a" if math.isnan(value) else f"{value:.4f}"
+
+
+def _cell(text: str) -> str:
+    return text.replace("|", "\\|")
+
+
+def _write(path: Path, text: str) -> None:
+    path.write_text(text, encoding="utf-8", newline="\n")
+
+
+def _field(trait: PanelTrait, name: str) -> str:
+    if name == "build":
+        return _BUILD_NAMES[trait.build]
+    if name == "context_groups":
+        return ";".join(trait.context_groups)
+    value = getattr(trait, name)
+    if value is None:
+        return ""
+    if isinstance(value, float) and value.is_integer():
+        return str(int(value))
+    return str(value)
+
+
+def _tsv(header: Sequence[str], rows: Sequence[Sequence[str]]) -> str:
+    return "".join("\t".join(row) + "\n" for row in [header, *rows])
+
+
+def write_panel_outputs(
+    fit: PanelFit,
+    traits: Sequence[PanelTrait],
+    validation: pl.DataFrame,
+    out_dir: Path,
+    *,
+    violations: Sequence[str] | None = None,
+    reference_trait: str | None = None,
+) -> None:
+    """Write ``theta_frozen.json``, ``panel_report.md``, ``panel_traits.tsv``, ``per_trait.tsv``.
+
+    ``traits`` may hold more than the panel; only the traits of ``fit`` are written.
+    ``violations`` is the result of ``check_panel_conditions``, None if it was not run.
+    """
+    used = sorted((t for t in traits if t.trait_id in fit.n_loci), key=lambda t: t.trait_id)
+    unknown = sorted(set(fit.n_loci) - {t.trait_id for t in used})
+    if unknown:
+        raise ValueError(f"no trait description for: {', '.join(unknown)}")
+    out_dir.mkdir(parents=True, exist_ok=True)
+    n_loci = sum(fit.n_loci.values())
+    save_theta_frozen(
+        fit.theta,
+        out_dir / "theta_frozen.json",
+        estimation={
+            "chromosomes": list(EST_CHROMS),
+            "objective": fit.fit.objective,
+            "converged": fit.fit.converged,
+            "multiple_optima": fit.fit.multiple_optima,
+            "n_traits": len(used),
+            "n_loci": n_loci,
+            "ridge_lambda": fit.ridge_lambda,
+            "n_boot": len(fit.boot) + fit.n_boot_failed,
+            "n_boot_failed": fit.n_boot_failed,
+            "seed": fit.seed,
+            "code_version": __version__,
+        },
+    )
+
+    intervals = fit.theta.intervals or {}
+    environment = jinja2.Environment(
+        trim_blocks=True,
+        lstrip_blocks=True,
+        keep_trailing_newline=True,
+        undefined=jinja2.StrictUndefined,
+        autoescape=False,  # Markdown, not HTML
+    )
+    environment.filters["num"] = _num
+    environment.filters["cell"] = _cell
+    template = resources.files("epispectra.panel") / "templates" / "panel_report.md.j2"
+    ranges: list[tuple[str, float, float]] = []
+    for name in LOCAL:
+        found = [v[name] for v in fit.leave_one_out.values() if not math.isnan(v[name])]
+        ranges.append((name, min(found, default=math.nan), max(found, default=math.nan)))
+    report = environment.from_string(template.read_text(encoding="utf-8")).render(
+        local=LOCAL,
+        estimates=[(n, fit.theta.values[n], *intervals[n]) for n in LOCAL],
+        lookup=[(n, fit.theta.values[n]) for n in LOOKUP],
+        fit=fit,
+        n_traits=len(used),
+        n_loci=n_loci,
+        n_boot=len(fit.boot) + fit.n_boot_failed,
+        ranges=ranges,
+        validation=validation.rows(named=True),
+        violations=violations,
+        reference_trait=reference_trait,
+        conditions=[
+            ("Traits", len(used), MIN_TRAITS),
+            ("Estimation loci", n_loci, MIN_LOCI),
+            ("Fewest estimation loci of a trait", min(fit.n_loci.values()), MIN_LOCI_PER_TRAIT),
+            (
+                f"{REQUIRED_ANCESTRY} traits",
+                Counter(t.ancestry for t in used)[REQUIRED_ANCESTRY],
+                1,
+            ),
+        ],
+        groups=sorted({g for t in used for g in t.context_groups}),
+        max_odds=fit.theta.max_noncoding_prior_odds(),
+        est_chroms=EST_CHROMS,
+        val_chroms=VAL_CHROMS,
+        version=__version__,
+    )
+    _write(out_dir / "panel_report.md", report)
+    _write(
+        out_dir / "panel_traits.tsv",
+        _tsv(TRAIT_COLUMNS, [[_field(t, name) for name in TRAIT_COLUMNS] for t in used]),
+    )
+    _write(
+        out_dir / "per_trait.tsv",
+        _tsv(
+            ("trait_id", "weight", "estimate", "n_loci"),
+            [
+                (
+                    t.trait_id,
+                    name,
+                    repr(fit.per_trait[t.trait_id][name]),
+                    str(fit.n_loci[t.trait_id]),
+                )
+                for t in used
+                for name in LOCAL
+            ],
+        ),
+    )

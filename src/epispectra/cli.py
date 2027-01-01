@@ -15,16 +15,23 @@ from typing import Annotated, NoReturn
 
 import typer
 import yaml
+from polars.exceptions import PolarsError
 
 from epispectra import __version__
-from epispectra.bundle.manifest import verify_bundle
+from epispectra.bundle.manifest import BundleError, verify_bundle
+from epispectra.bundle.reader import Bundle
 from epispectra.config import load_config
+from epispectra.core.eb import LocusBatch
+from epispectra.m0.liftover import Lifter
+from epispectra.m0.refseq import RefGenome
 from epispectra.pipeline import STAGES, RunContext, UsageError, dry_run_report, run_pipeline
 from epispectra.provenance import API_KEY_ENV, redact
 
 app = typer.Typer(no_args_is_help=True)
 bundle_app = typer.Typer(no_args_is_help=True, help="Work with an annotation bundle.")
 app.add_typer(bundle_app, name="bundle")
+panel_app = typer.Typer(no_args_is_help=True, help="Estimate prior weights (bundle authors).")
+app.add_typer(panel_app, name="panel")
 
 
 def _print_version(value: bool) -> None:
@@ -126,3 +133,112 @@ def bundle_verify(
         raise typer.Exit(1)
     # Without the path: a console may not be able to print every character of it.
     typer.echo("Bundle verified: no problems found")
+
+
+@panel_app.command("fit")
+def panel_fit(
+    traits: Annotated[Path, typer.Option(metavar="TSV", help="Table of the panel traits.")],
+    sumstats_dir: Annotated[
+        Path,
+        typer.Option(
+            metavar="DIR",
+            help="One file <trait_id>.* per trait, with an optional <trait_id>.yaml "
+            "that names its columns.",
+        ),
+    ],
+    bundle: Annotated[Path, typer.Option(metavar="DIR", help="Bundle directory.")],
+    genome: Annotated[Path, typer.Option(metavar="FASTA", help="hg38 reference sequence.")],
+    controls: Annotated[
+        Path, typer.Option(metavar="TSV", help="Windows to leave out: chrom, start, end, name.")
+    ],
+    reference_trait: Annotated[
+        str, typer.Option(metavar="NAME", help="Trait that must not be in the panel.")
+    ],
+    out: Annotated[Path, typer.Option(metavar="DIR", help="Output directory.")],
+    chain: Annotated[
+        Path | None, typer.Option(metavar="FILE", help="hg19 to hg38 chain file.")
+    ] = None,
+) -> None:
+    """Estimate the local prior weights from a panel of GWAS."""
+    # Imported here so that the other commands do not load the estimation.
+    from epispectra.panel.fit import build_trait_batch, fit_panel, validation_table
+    from epispectra.panel.report import write_panel_outputs
+    from epispectra.panel.traits import (
+        EST_CHROMS,
+        VAL_CHROMS,
+        check_panel_conditions,
+        find_sumstats,
+        load_columns,
+        load_controls,
+        load_panel_traits,
+    )
+
+    # Every input is looked at before the first trait is read.
+    try:
+        panel = load_panel_traits(traits)
+        windows = load_controls(controls)
+        annotations = Bundle(bundle)
+        groups = annotations.groups()
+        for trait in panel:
+            annotations.resolve_groups(trait.context_groups)
+        reference = RefGenome(genome)
+        lifter = None if chain is None else Lifter(chain)
+        if lifter is None and any(trait.build == "hg19" for trait in panel):
+            raise ValueError("--chain is required: the panel has hg19 summary statistics")
+        files = {t.trait_id: find_sumstats(sumstats_dir, t.trait_id) for t in panel}
+        columns = {t.trait_id: load_columns(sumstats_dir, t.trait_id) for t in panel}
+        out.mkdir(parents=True, exist_ok=True)
+    except Exception as error:  # whatever a reader raises, the input is at fault
+        _fail(f"{type(error).__name__}: {error}", 2)
+
+    def build(chroms: tuple[str, ...]) -> dict[str, LocusBatch]:
+        found: dict[str, LocusBatch] = {}
+        kind = "estimation" if chroms == EST_CHROMS else "validation"
+        for trait in panel:  # one at a time, which bounds the memory
+            name = trait.trait_id
+            try:
+                found[name] = build_trait_batch(
+                    trait,
+                    files[name],
+                    annotations,
+                    reference,
+                    lifter,
+                    windows,
+                    chroms,
+                    columns=columns[name],
+                ).batch
+            except (ValueError, OSError, EOFError, BundleError, PolarsError) as error:
+                _fail(f"trait {name}: {type(error).__name__}: {error}", 2)
+            except Exception as error:
+                _fail(f"trait {name}: {type(error).__name__}: {error}", 1)
+            typer.echo(f"{name}: {found[name].n_loci} {kind} loci")
+        return found
+
+    estimation = build(EST_CHROMS)
+    try:
+        violations = check_panel_conditions(
+            panel,
+            {name: batch.n_loci for name, batch in estimation.items()},
+            dict(groups.select("group", "family").iter_rows()),
+            reference_trait,
+        )
+        if violations:
+            for violation in violations:
+                typer.echo(violation, err=True)
+            _fail("the panel conditions are violated; nothing was estimated", 1)
+        fit = fit_panel(estimation, {t.trait_id: t.ancestry for t in panel})
+        del estimation
+        validation = validation_table(build(VAL_CHROMS), fit.theta)
+        write_panel_outputs(
+            fit,
+            panel,
+            validation,
+            out,
+            violations=violations,
+            reference_trait=reference_trait,
+        )
+    except typer.Exit:
+        raise
+    except Exception as error:  # typer would print a traceback with local variables
+        _fail(f"{type(error).__name__}: {error}", 1)
+    typer.echo(str(out))

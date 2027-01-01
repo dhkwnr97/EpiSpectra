@@ -1,0 +1,98 @@
+# Panel estimation of the local prior weights
+
+EpiSpectra {{ version }}. Traits: {{ n_traits }}. Estimation loci: {{ n_loci }}.
+Estimation chromosomes: {{ est_chroms | join(", ") }}.
+Ridge lambda: {{ fit.ridge_lambda }}. Bootstrap replicates: {{ n_boot }}, of which {{ fit.n_boot_failed }} failed. Seed: {{ fit.seed }}.
+
+## Estimates
+
+Weights are log prior odds. The interval is the 2.5% to 97.5% range of a two-stage bootstrap over traits and loci.
+
+| Weight | Estimate | 2.5% | 97.5% |
+| --- | ---: | ---: | ---: |
+{% for name, value, low, high in estimates %}
+| {{ name }} | {{ value | num }} | {{ low | num }} | {{ high | num }} |
+{% endfor %}
+
+The lookup weights are pre-specified and were not estimated.
+
+| Weight | Pre-specified value |
+| --- | ---: |
+{% for name, value in lookup %}
+| {{ name }} | {{ value | num }} |
+{% endfor %}
+
+Largest non-coding prior odds (max_noncoding_prior_odds): {{ max_odds | num }}.
+Objective value: {{ fit.fit.objective | num }}. Converged: {{ "yes" if fit.fit.converged else "no" }}. Multiple optima: {{ "yes" if fit.fit.multiple_optima else "no" }}.
+
+## Per trait
+
+| Trait | Loci |{% for name in local %} {{ name }} |{% endfor %}
+
+| --- | ---: |{% for name in local %} ---: |{% endfor %}
+
+{% for trait_id, values in fit.per_trait.items() %}
+| {{ trait_id | cell }} | {{ fit.n_loci[trait_id] }} |{% for name in local %} {{ values[name] | num }} |{% endfor %}
+
+{% endfor %}
+
+## Leave one trait out
+
+| Weight | Lowest | Highest |
+| --- | ---: | ---: |
+{% for name, low, high in ranges %}
+| {{ name }} | {{ low | num }} | {{ high | num }} |
+{% endfor %}
+
+## Per ancestry
+
+| Ancestry |{% for name in local %} {{ name }} |{% endfor %}
+
+| --- |{% for name in local %} ---: |{% endfor %}
+
+{% for group, values in fit.per_ancestry.items() %}
+| {{ group | cell }} |{% for name in local %} {{ values[name] | num }} |{% endfor %}
+
+{% endfor %}
+{% if fit.notes %}
+
+## Estimates that could not be made
+
+{% for note in fit.notes %}
+- {{ note }}
+{% endfor %}
+{% endif %}
+
+## Validation
+
+Mean log marginal likelihood per locus on {{ val_chroms | join(", ") }}, with the local annotations only.
+
+| Trait | Loci | Local weights | Uniform prior | Difference |
+| --- | ---: | ---: | ---: | ---: |
+{% for row in validation %}
+| {{ row.trait_id | cell }} | {{ row.n_loci }} | {{ row.mean_log_marginal_local | num }} | {{ row.mean_log_marginal_uniform | num }} | {{ row["diff"] | num }} |
+{% endfor %}
+
+## Panel conditions
+
+| Quantity | Found | Minimum |
+| --- | ---: | ---: |
+{% for name, found, minimum in conditions %}
+| {{ name }} | {{ found }} | {{ minimum }} |
+{% endfor %}
+
+Context groups used: {{ groups | join(", ") }}.
+{% if reference_trait is not none %}
+Reference trait, which must not be in the panel: {{ reference_trait }}.
+{% endif %}
+{% if violations is none %}
+The panel conditions were not checked.
+{% elif violations %}
+Violated conditions:
+
+{% for violation in violations %}
+- {{ violation }}
+{% endfor %}
+{% else %}
+No panel condition is violated.
+{% endif %}
