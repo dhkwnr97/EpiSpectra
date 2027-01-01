@@ -15,11 +15,12 @@ import pytest
 import yaml
 
 from epispectra.config import InputConfig
-from epispectra.m0.harmonize import GWAS_SSF
+from epispectra.m0.harmonize import GWAS_SSF, harmonize
 from epispectra.m0.refseq import RefGenome
 from epispectra.util.seeds import SEED, set_global_seed
 from tests.fixtures.genome import make_genome
 from tests.fixtures.mini_bundle import MiniBundle, make_mini_bundle
+from tests.fixtures.sumstats import SynthLocus, synth_sumstats
 
 
 @pytest.fixture(autouse=True)
@@ -60,6 +61,47 @@ def ssf_cfg(tmp_path: Path) -> InputConfig:
         trait_type="quantitative",
         n_total=100_000,
         columns=GWAS_SSF,
+    )
+
+
+@pytest.fixture
+def synth_m0(genome: RefGenome, ssf_cfg: InputConfig) -> pl.DataFrame:
+    """The ``M0_VARIANTS`` table of five synthetic loci on chr1 and chr2."""
+    loci = [
+        SynthLocus("chr1", 800_000, 8.0),
+        SynthLocus("chr1", 3_000_000, -7.5),
+        SynthLocus("chr2", 2_000_000, 9.0),
+        SynthLocus("chr1", 2_000_000, -10.0),
+        SynthLocus("chr2", 3_000_000, 7.0),
+    ]
+    names = {column: name for name, column in GWAS_SSF.items()}
+    raw = synth_sumstats(genome, loci).rename(names)
+    return harmonize(raw, ssf_cfg, genome, None)[0]
+
+
+def variant_at(chrom: str, pos: int, ref: str = "A", alt: str = "C") -> pl.DataFrame:
+    """A one-row ``M0_VARIANTS`` frame with the column types that M0 writes.
+
+    ``ref`` is nominal: it is not checked against the genome.
+    """
+    row: dict[str, tuple[object, pl.DataType | type[pl.DataType]]] = {
+        "variant_id": (f"{chrom}:{pos}:{ref}:{alt}", pl.String),
+        "chrom": (chrom, pl.String),
+        "pos": (pos, pl.Int64),
+        "ref": (ref, pl.String),
+        "alt": (alt, pl.String),
+        "ea_is_alt": (True, pl.Boolean),
+        "eaf": (0.3, pl.Float64),
+        "beta": (0.01, pl.Float64),
+        "se": (0.01, pl.Float64),
+        "z": (1.0, pl.Float64),
+        "v": (0.0001, pl.Float64),
+        "n": (100_000.0, pl.Float64),
+        "flags": ([], pl.List(pl.String)),
+    }
+    return pl.DataFrame(
+        {name: [value] for name, (value, _) in row.items()},
+        schema={name: dtype for name, (_, dtype) in row.items()},
     )
 
 

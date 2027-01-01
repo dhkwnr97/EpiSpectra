@@ -1,14 +1,16 @@
 """The context that every stage receives."""
 
+import json
 import logging
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any, cast
 
 import polars as pl
 
 from epispectra.config import Config
-from epispectra.schemas import validate_columns, write_parquet_atomic
+from epispectra.schemas import atomic_path, validate_columns, write_parquet_atomic
 
 
 @dataclass
@@ -36,3 +38,16 @@ class RunContext:
         """Check the ``required`` columns, then write the table atomically."""
         validate_columns(df, required, name)
         write_parquet_atomic(df, self.path(name))
+
+    def write_json(self, name: str, obj: Mapping[str, Any]) -> None:
+        """Write ``obj`` as JSON atomically; NaN and infinities are an error."""
+        text = json.dumps(obj, indent=2, sort_keys=True, allow_nan=False) + "\n"
+        with atomic_path(self.path(name)) as temporary:
+            temporary.write_text(text, encoding="utf-8", newline="\n")
+
+    def read_json(self, name: str) -> dict[str, Any]:
+        """The object in a JSON file of the run directory."""
+        data: object = json.loads(self.path(name).read_text(encoding="utf-8"))
+        if not isinstance(data, dict):
+            raise ValueError(f"{name} does not hold a JSON object")
+        return cast(dict[str, Any], data)

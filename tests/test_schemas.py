@@ -2,6 +2,7 @@
 # pyright: reportMissingParameterType=false, reportUnknownParameterType=false
 """Tests of the stage table contracts and of ``RunContext``."""
 
+import json
 import logging
 from pathlib import Path
 
@@ -71,3 +72,28 @@ def test_run_context_reads_and_writes_checked_tables(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="pip"):
         ctx.write("u.parquet", frame, ("pip",))
     assert not ctx.path("u.parquet").exists()
+
+
+def test_run_context_writes_and_reads_json(tmp_path: Path) -> None:
+    ctx = RunContext(load_config(write_cfg(tmp_path)), tmp_path / "run", logging.getLogger("t"))
+    ctx.write_json("a.json", {"b": ["한글"], "a": 1.5})
+    text = ctx.path("a.json").read_bytes().decode("utf-8")
+    assert text == json.dumps({"b": ["한글"], "a": 1.5}, indent=2, sort_keys=True) + "\n"
+    assert ctx.read_json("a.json") == {"a": 1.5, "b": ["한글"]}
+
+
+def test_write_json_keeps_the_old_file_for_an_unwritable_value(tmp_path: Path) -> None:
+    ctx = RunContext(load_config(write_cfg(tmp_path)), tmp_path / "run", logging.getLogger("t"))
+    ctx.write_json("a.json", {"a": 1})
+    with pytest.raises(ValueError, match="JSON compliant"):
+        ctx.write_json("a.json", {"a": float("nan")})
+    assert ctx.read_json("a.json") == {"a": 1}
+    assert [p.name for p in (tmp_path / "run").iterdir()] == ["a.json"]
+
+
+def test_read_json_wants_an_object(tmp_path: Path) -> None:
+    ctx = RunContext(load_config(write_cfg(tmp_path)), tmp_path / "run", logging.getLogger("t"))
+    ctx.run_dir.mkdir()
+    ctx.path("a.json").write_text("[1]", encoding="utf-8")
+    with pytest.raises(ValueError, match=r"a\.json"):
+        ctx.read_json("a.json")
