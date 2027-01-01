@@ -1,0 +1,192 @@
+# The test bodies from the task brief are kept verbatim and leave parameters unannotated.
+# pyright: reportMissingParameterType=false, reportUnknownParameterType=false
+# pyright: reportUnknownArgumentType=false, reportUnknownVariableType=false
+"""The commands ``epispectra run`` and ``epispectra init``: output and exit codes."""
+
+import json
+import re
+from collections.abc import Callable, Sequence
+from importlib import resources
+from pathlib import Path
+
+import polars as pl
+import pytest
+import yaml
+from click.testing import Result
+
+import epispectra.cli as cli_module
+from epispectra.config import Config, load_config
+from epispectra.pipeline import STAGE_FUNCS, RunContext
+from epispectra.schemas import M5_POSTERIOR
+from tests.fixtures.runs import last_run, raising_stage, with_patch, write_yaml
+
+Cli = Callable[[Sequence[str]], Result]
+
+
+def test_no_significant_locus_exits_cleanly(offline_cfg_null, cli, tmp_path):         # Review Focus 2
+    res = cli(["run", str(write_yaml(tmp_path, offline_cfg_null))])
+    rd = Path(res.stdout.strip().splitlines()[-1])
+    assert res.exit_code == 0
+    assert pl.read_parquet(rd / "m1_loci.parquet").height == 0 and pl.read_parquet(rd / "m5_posterior.parquet").height == 0
+    assert pl.read_parquet(rd / "m5_posterior.parquet").columns[: len(M5_POSTERIOR)] == list(M5_POSTERIOR)
+    m = json.loads((rd / "manifest.json").read_text())
+    assert m["n_loci"] == 0 and m["backend"]["lookups"] == 0
+
+
+def test_all_loci_in_excluded_region_exits_cleanly(offline_cfg, cli, tmp_path):   # Review Focus 2
+    cfg = with_patch(offline_cfg, loci={"exclude_regions": ["chr1:1-4000000", "chr2:1-4000000"]})
+    res = cli(["run", str(write_yaml(tmp_path, cfg))])
+    assert res.exit_code == 0 and json.loads((last_run(res) / "manifest.json").read_text())["n_loci"] == 0
+
+
+def test_dry_run_stops_after_pass1_and_reports(offline_cfg, cli, tmp_path):
+    res = cli(["run", str(write_yaml(tmp_path, offline_cfg)), "--dry-run"])
+    assert res.exit_code == 0 and "expected_lookups" in res.stdout and not (last_run(res) / "m5_posterior.parquet").exists()
+
+
+def test_config_error_exit_code(cli, tmp_path):
+    bad = tmp_path / "c.yaml"; bad.write_text("input: {sumstats: x}\nunknown: 1\n")  # noqa: E702
+    assert cli(["run", str(bad)]).exit_code == 2
+
+
+def test_init_writes_loadable_template(cli, tmp_path):
+    p = tmp_path / "config.yaml"
+    assert cli(["init", str(p)]).exit_code == 0 and cli(["init", str(p)]).exit_code == 2
+    assert set(yaml.safe_load(p.read_text())) == {"input", "reference", "loci", "finemap", "prior", "context", "sequence", "cards", "runtime"}
+
+
+# --- run -------------------------------------------------------------------------
+
+
+def test_run_prints_only_the_run_directory_and_resumes(cli: Cli, offline_cfg_path: Path) -> None:
+    first = cli(["run", str(offline_cfg_path)])
+    assert first.exit_code == 0 and first.stdout.strip().splitlines() == [str(last_run(first))]
+    again = cli(["run", str(offline_cfg_path), "--resume"])
+    assert again.exit_code == 0 and last_run(again) == last_run(first)
+
+
+def test_dry_run_prints_json_before_the_directory(cli: Cli, offline_cfg_path: Path) -> None:
+    res = cli(["run", str(offline_cfg_path), "--dry-run"])
+    report = json.loads("\n".join(res.stdout.strip().splitlines()[:-1]))
+    assert report["n_loci"] == 5 and report["expected_lookups"] == 0
+    assert "24 hours" not in res.stderr
+
+
+def test_dry_run_warns_about_a_run_of_more_than_a_day(
+    cli: Cli, offline_cfg_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def long_run(ctx: RunContext) -> dict[str, float]:
+        return {"hours_high": 24.5}
+
+    monkeypatch.setattr(cli_module, "dry_run_report", long_run)
+    res = cli(["run", str(offline_cfg_path), "--dry-run"])
+    assert res.exit_code == 0 and "24 hours" in res.stderr and "24 hours" not in res.stdout
+
+
+def test_stage_option_restricts_the_run(cli: Cli, offline_cfg_path: Path) -> None:
+    res = cli(["run", str(offline_cfg_path), "--stage", "m1_bf", "--stage", "m0"])
+    assert res.exit_code == 0
+    assert {p.stem for p in (last_run(res) / "stages").iterdir()} == {"m0", "m1_bf"}
+
+
+def test_usage_errors_exit_with_2(cli: Cli, offline_cfg: Config, tmp_path: Path) -> None:
+    path = str(write_yaml(tmp_path, offline_cfg))
+    unknown = cli(["run", path, "--stage", "m9"])
+    assert unknown.exit_code == 2 and "m9" in unknown.stderr and "m1_pass1" in unknown.stderr
+    assert cli(["run", str(tmp_path / "absent.yaml")]).exit_code == 2
+    (tmp_path / "broken.yaml").write_text("a: [", encoding="utf-8")
+    assert cli(["run", str(tmp_path / "broken.yaml")]).exit_code == 2
+    absent = tmp_path / "absent"
+    for patch in (
+        {"input": {"sumstats": absent}},
+        {"reference": {"genome": absent}},
+        {"reference": {"bundle": absent}},
+    ):
+        res = cli(["run", str(write_yaml(tmp_path, with_patch(offline_cfg, **patch)))])
+        assert res.exit_code == 2 and res.stdout == "" and res.stderr
+    manifest = offline_cfg.reference.bundle / "bundle_manifest.json"
+    text = manifest.read_text(encoding="utf-8").replace('"schema_major": 2', '"schema_major": 3')
+    manifest.write_text(text, encoding="utf-8")
+    res = cli(["run", str(write_yaml(tmp_path, offline_cfg))])
+    assert res.exit_code == 2 and "bundle major 3" in res.stderr
+    assert not offline_cfg.runtime.out_dir.exists()
+
+
+def test_failures_while_running_exit_with_1(
+    cli: Cli, offline_cfg: Config, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    lookup = with_patch(offline_cfg, sequence={"backend": "atlas"})
+    res = cli(["run", str(write_yaml(tmp_path, lookup))])
+    assert res.exit_code == 1 and "not available in this version" in res.stderr
+    path = str(write_yaml(tmp_path, offline_cfg))
+    res = cli(["run", path, "--resume"])
+    assert res.exit_code == 1 and "no earlier run" in res.stderr
+    monkeypatch.setitem(STAGE_FUNCS, "m0", raising_stage)
+    res = cli(["run", path])
+    assert res.exit_code == 1 and res.stdout == "" and "the stage failed" in res.stderr
+
+
+def test_error_message_holds_no_api_key(
+    cli: Cli, offline_cfg_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    key = "FAKE-KEY-9d1c"
+    monkeypatch.setenv("ALPHAGENOME_API_KEY", key)
+
+    def fail(ctx: RunContext) -> None:
+        raise RuntimeError(f"refused {key}")
+
+    monkeypatch.setitem(STAGE_FUNCS, "m0", fail)
+    res = cli(["run", str(offline_cfg_path)])
+    assert res.exit_code == 1 and key not in res.output and "refused [REDACTED]" in res.stderr
+
+
+# --- init ------------------------------------------------------------------------
+
+
+def test_init_defaults_to_config_yaml_and_never_overwrites(
+    cli: Cli, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    assert cli(["init"]).exit_code == 0
+    path = tmp_path / "config.yaml"
+    assert b"\r" not in path.read_bytes()
+    path.write_text("mine", encoding="utf-8")
+    res = cli(["init"])
+    assert res.exit_code == 2 and "exists" in res.stderr
+    assert path.read_text(encoding="utf-8") == "mine"
+
+
+def test_template_holds_every_key_with_its_default_and_a_comment() -> None:
+    template = resources.files("epispectra") / "templates" / "config.template.yaml"
+    with resources.as_file(template) as path:
+        cfg = load_config(path)
+        lines = path.read_text(encoding="utf-8").splitlines()
+    data = yaml.safe_load("\n".join(lines))
+    for name, section in cfg:
+        model = type(section)
+        assert set(data[name]) == set(model.model_fields), name
+        for key, field in model.model_fields.items():
+            if not field.is_required():
+                assert getattr(section, key) == field.default, f"{name}.{key}"
+    keys = [line for line in lines if re.match(r"\s+\w+:", line)]
+    assert all(" # " in line for line in keys)
+    assert "current working directory" in "\n".join(lines)
+
+
+def test_template_runs_after_the_paths_are_filled(
+    cli: Cli, offline_cfg: Config, tmp_path: Path
+) -> None:
+    path = tmp_path / "filled.yaml"
+    assert cli(["init", str(path)]).exit_code == 0
+    assert cli(["run", str(path)]).exit_code == 2  # the placeholders name no files
+    text = path.read_text(encoding="utf-8")
+    for old, new in (
+        ("path/to/sumstats.tsv.gz", offline_cfg.input.sumstats),
+        ("path/to/hg38.fa", offline_cfg.reference.genome),
+        ("path/to/bundle", offline_cfg.reference.bundle),
+        ("out_dir: runs", f"out_dir: {(tmp_path / 'runs').as_posix()}"),
+    ):
+        assert text.count(old) == 1
+        text = text.replace(old, new.as_posix() if isinstance(new, Path) else new)
+    path.write_text(text, encoding="utf-8")
+    assert cli(["run", str(path), "--dry-run"]).exit_code == 0
