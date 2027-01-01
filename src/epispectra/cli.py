@@ -481,7 +481,12 @@ def panel_fit(
     """Estimate the local prior weights from a panel of GWAS."""
     # Imported here so that the other commands do not load the estimation.
     from epispectra.panel.fetch import check_record
-    from epispectra.panel.fit import build_trait_batch, fit_panel, validation_table
+    from epispectra.panel.fit import (
+        M0Counts,
+        build_trait_batch,
+        fit_panel,
+        validation_table,
+    )
     from epispectra.panel.report import write_panel_outputs
     from epispectra.panel.traits import (
         EST_CHROMS,
@@ -510,13 +515,15 @@ def panel_fit(
     except Exception as error:  # whatever a reader raises, the input is at fault
         _fail(f"{type(error).__name__}: {error}", 2)
 
+    counts: dict[str, M0Counts] = {}  # the same for both sets of chromosomes
+
     def build(chroms: tuple[str, ...]) -> dict[str, LocusBatch]:
         found: dict[str, LocusBatch] = {}
         kind = "estimation" if chroms == EST_CHROMS else "validation"
         for trait in panel:  # one at a time, which bounds the memory
             name = trait.trait_id
             try:
-                found[name] = build_trait_batch(
+                built = build_trait_batch(
                     dataclasses.replace(trait, build=on_file[name]),
                     files[name],
                     annotations,
@@ -525,7 +532,8 @@ def panel_fit(
                     windows,
                     chroms,
                     columns=columns[name],
-                ).batch
+                )
+                found[name], counts[name] = built.batch, built.counts
             except (ValueError, OSError, EOFError, BundleError, PolarsError) as error:
                 _fail(f"trait {name}: {type(error).__name__}: {error}", 2)
             except Exception as error:
@@ -557,6 +565,7 @@ def panel_fit(
             reference_trait=reference_trait,
             file_builds=file_builds,
             traits_file=traits,
+            m0_counts=counts,
         )
     except typer.Exit:
         raise

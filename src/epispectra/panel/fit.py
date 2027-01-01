@@ -43,9 +43,19 @@ _LOCI_COLUMNS = ("locus_id", "chrom", "start", "end")
 
 
 @dataclass(frozen=True)
+class M0Counts:
+    """What harmonisation did with the rows of a file, genome-wide."""
+
+    rows_read: int
+    rows_kept: int
+    dropped: Mapping[str, int]  # by M0's reason; only the reasons that dropped a row
+
+
+@dataclass(frozen=True)
 class TraitBatch:
     batch: LocusBatch  # names == LOCAL, every variant of each locus window
     loci: pl.DataFrame  # locus_id, chrom, start, end (BED), in the order of the batch
+    counts: M0Counts
 
 
 def build_trait_batch(
@@ -78,7 +88,11 @@ def build_trait_batch(
         ancestry=trait.ancestry,
         columns=dict(columns or {}),
     )
-    variants, _ = harmonize(read_sumstats(sumstats, cfg.columns), cfg, genome, lifter, Filters())
+    # Held by the list alone, so that harmonize can free the input as it goes.
+    raw = [read_sumstats(sumstats, cfg.columns)]
+    rows_read = raw[0].height
+    variants, dropped = harmonize(raw.pop(), cfg, genome, lifter, Filters())
+    counts = M0Counts(rows_read, variants.height, dropped)
     loci = define_loci(variants, LociConfig())
     use = pl.col("chrom").is_in(list(chroms))
     for chrom, start, end in exclude_windows:
@@ -93,7 +107,7 @@ def build_trait_batch(
             offsets=np.zeros(1, dtype=np.int64),
             names=LOCAL,
         )
-        return TraitBatch(empty, loci.select(_LOCI_COLUMNS))
+        return TraitBatch(empty, loci.select(_LOCI_COLUMNS), counts)
 
     bf = compute_bf(assigned, resolve_w(FinemapConfig(), trait.trait_type))
     slices = locus_slices(bf)
@@ -115,6 +129,7 @@ def build_trait_batch(
     return TraitBatch(
         batch,
         order.join(loci.select(_LOCI_COLUMNS), on="locus_id", how="left", maintain_order="left"),
+        counts,
     )
 
 

@@ -12,7 +12,8 @@ import polars as pl
 
 from epispectra import __version__
 from epispectra.core.theta import LOCAL, LOOKUP, save_theta_frozen
-from epispectra.panel.fit import PanelFit
+from epispectra.m0.harmonize import REASONS
+from epispectra.panel.fit import M0Counts, PanelFit
 from epispectra.panel.traits import (
     EST_CHROMS,
     MIN_LOCI,
@@ -25,6 +26,7 @@ from epispectra.panel.traits import (
 )
 
 _BUILD_NAMES = {"hg19": "GRCh37", "hg38": "GRCh38"}
+_COUNT_COLUMNS = ("rows_read", "rows_kept", *REASONS)
 
 
 def _num(value: float) -> str:
@@ -33,6 +35,14 @@ def _num(value: float) -> str:
 
 def _cell(text: str) -> str:
     return text.replace("|", "\\|")
+
+
+def _counted(counts: M0Counts | None) -> list[str]:
+    """The cells of ``_COUNT_COLUMNS``, empty if there are no counts."""
+    if counts is None:
+        return [""] * len(_COUNT_COLUMNS)
+    values = [counts.rows_read, counts.rows_kept, *(counts.dropped.get(r, 0) for r in REASONS)]
+    return [str(value) for value in values]
 
 
 def _write(path: Path, text: str) -> None:
@@ -66,6 +76,7 @@ def write_panel_outputs(
     reference_trait: str | None = None,
     file_builds: Mapping[str, Literal["hg19", "hg38"]] | None = None,
     traits_file: Path | None = None,
+    m0_counts: Mapping[str, M0Counts] | None = None,
 ) -> None:
     """Write ``theta_frozen.json``, ``panel_report.md``, ``panel_traits.tsv``, ``per_trait.tsv``.
 
@@ -74,6 +85,7 @@ def write_panel_outputs(
     ``file_builds`` holds the traits whose ``<trait_id>.yaml`` states the build of the
     file; for the others the build of the traits table was used. ``traits_file`` is the
     table that ``traits`` was read from; ``panel_traits.tsv`` is not written onto it.
+    ``m0_counts`` holds what harmonisation did with the rows of each trait's file.
     """
     used = sorted((t for t in traits if t.trait_id in fit.n_loci), key=lambda t: t.trait_id)
     unknown = sorted(set(fit.n_loci) - {t.trait_id for t in used})
@@ -107,6 +119,7 @@ def write_panel_outputs(
         )
         for t in used
     }
+    counted = {t.trait_id: _counted((m0_counts or {}).get(t.trait_id)) for t in used}
     intervals = fit.theta.intervals or {}
     environment = jinja2.Environment(
         trim_blocks=True,
@@ -125,6 +138,8 @@ def write_panel_outputs(
     report = environment.from_string(template.read_text(encoding="utf-8")).render(
         local=LOCAL,
         builds=builds,
+        count_columns=_COUNT_COLUMNS,
+        counted=counted,
         estimates=[(n, fit.theta.values[n], *intervals[n]) for n in LOCAL],
         lookup=[(n, fit.theta.values[n]) for n in LOOKUP],
         fit=fit,
@@ -159,7 +174,7 @@ def write_panel_outputs(
     _write(
         out_dir / "per_trait.tsv",
         _tsv(
-            ("trait_id", "weight", "estimate", "n_loci", "build", "build_source"),
+            ("trait_id", "weight", "estimate", "n_loci", "build", "build_source", *_COUNT_COLUMNS),
             [
                 (
                     t.trait_id,
@@ -167,6 +182,7 @@ def write_panel_outputs(
                     repr(fit.per_trait[t.trait_id][name]),
                     str(fit.n_loci[t.trait_id]),
                     *builds[t.trait_id],
+                    *counted[t.trait_id],
                 )
                 for t in used
                 for name in LOCAL

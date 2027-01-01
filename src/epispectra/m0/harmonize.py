@@ -74,8 +74,8 @@ _OTHER_CHROMS = {
 }
 _CHROM_ORDER = {name: i for i, name in enumerate([*_AUTOSOMES.values(), "chrX", "chrY", "chrM"])}
 _CHUNK = 1_000_000  # rows cleaned and lifted at a time
-# The order in which the steps run, which is the order of the counts.
-_REASONS = (
+# Why a row is dropped, in the order in which the steps run, which is that of the counts.
+REASONS = (
     "non_autosomal",
     "bad_position",
     "unsupported_allele",
@@ -489,7 +489,7 @@ def harmonize(
     ]
     if not done:  # no rows: the same steps give the columns their types
         done = [_finish(empty, "chr1", genome, 0, filters, counts)]
-    ordered = {reason: counts[reason] for reason in _REASONS if reason in counts}
+    ordered = {reason: counts[reason] for reason in REASONS if reason in counts}
     # One chunk per chromosome: joining them would hold the whole table twice.
     return pl.concat(done), ordered
 

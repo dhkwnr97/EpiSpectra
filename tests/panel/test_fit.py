@@ -20,8 +20,9 @@ from epispectra.bundle.reader import Bundle
 from epispectra.config import LociConfig
 from epispectra.core.eb import LocusBatch, mean_log_marginal
 from epispectra.core.theta import LOCAL, LOOKUP, PRESPECIFIED, load_theta_frozen
+from epispectra.m0.harmonize import REASONS
 from epispectra.panel import fit as fit_module
-from epispectra.panel.fit import build_trait_batch, fit_panel, validation_table
+from epispectra.panel.fit import M0Counts, build_trait_batch, fit_panel, validation_table
 from epispectra.panel.report import write_panel_outputs
 from epispectra.panel.traits import EST_CHROMS, VAL_CHROMS, load_panel_traits
 from tests.conftest import variant_at
@@ -245,7 +246,11 @@ def test_output_contents(tmp_path, small_fit, mini):
 
     assert load_panel_traits(tmp_path / "panel_traits.tsv") == TRAITS
     per_trait = pl.read_csv(tmp_path / "per_trait.tsv", separator="\t")
-    assert per_trait.columns == ["trait_id", "weight", "estimate", "n_loci", "build", "build_source"]
+    assert per_trait.columns == [
+        "trait_id", "weight", "estimate", "n_loci", "build", "build_source",
+        "rows_read", "rows_kept", *REASONS,
+    ]
+    assert per_trait["rows_read"].null_count() == 6  # no counts were given
     assert per_trait.height == 6 and set(per_trait["build_source"]) == {"traits table"}
     assert per_trait["estimate"][0] == small_fit.per_trait["t0"]["ctx_active"]
 
@@ -269,3 +274,30 @@ def test_report_without_a_check_and_with_missing_estimates(tmp_path):
     report = (tmp_path / "out" / "panel_report.md").read_text(encoding="utf-8")
     assert "were not checked" in report and "## Estimates that could not be made" in report
     assert "| t1 | 0 | n/a | n/a | n/a |" in report
+
+
+def test_batch_holds_what_harmonisation_counted(panel_inputs):
+    path = panel_inputs["sumstats"]
+    table = pl.read_csv(path, separator="\t", infer_schema=False)
+    extra = pl.concat([
+        table.head(2).with_columns(chromosome=pl.lit("X")),
+        table.head(3).with_columns(effect_allele=pl.lit("<DEL>")),
+    ])
+    pl.concat([table, extra]).write_csv(path, separator="\t")
+    counts = build_trait_batch(**panel_inputs, exclude_windows=[]).counts
+    assert counts.rows_read == table.height + 5
+    assert counts.dropped["non_autosomal"] == 2 and counts.dropped["unsupported_allele"] == 3
+    assert counts.rows_kept == counts.rows_read - sum(counts.dropped.values()) > 0
+
+
+def test_counts_are_written_with_zero_for_a_reason_that_dropped_nothing(tmp_path, small_fit):
+    counts = {"t0": M0Counts(10, 7, {"ref_mismatch": 3}), "t1": M0Counts(5, 5, {})}
+    write_panel_outputs(small_fit, TRAITS, VALIDATION, tmp_path, m0_counts=counts)
+    rows = pl.read_csv(tmp_path / "per_trait.tsv", separator="\t").unique("trait_id", maintain_order=True)
+    assert rows["rows_read"].to_list() == [10, 5] and rows["rows_kept"].to_list() == [7, 5]
+    assert rows["ref_mismatch"].to_list() == [3, 0] and rows["duplicate"].to_list() == [0, 0]
+    report = (tmp_path / "panel_report.md").read_text(encoding="utf-8")
+    assert "## Rows of the files" in report and "| ref_mismatch |" in report
+    zeros = ["0"] * len(REASONS)
+    zeros[REASONS.index("ref_mismatch")] = "3"
+    assert f"| t0 | 10 | 7 | {' | '.join(zeros)} |" in report

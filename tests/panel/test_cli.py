@@ -203,7 +203,19 @@ def test_the_build_of_the_description_replaces_that_of_the_table(
     assert "a: 2 estimation loci" in result.stdout and "a: 2 validation loci" in result.stdout
     assert "b: 0 validation loci" in result.stdout
     table = _per_trait(args)
-    assert table.columns == ["trait_id", "weight", "estimate", "n_loci", "build", "build_source"]
+    assert table.columns[:6] == [
+        "trait_id",
+        "weight",
+        "estimate",
+        "n_loci",
+        "build",
+        "build_source",
+    ]
+    # b was lifted on a chain that moves chr1 and lacks chr2: the counts show it.
+    rows = {row["trait_id"]: row for row in table.to_dicts()}
+    assert rows["a"]["liftover_failed"] == 0 and rows["b"]["liftover_failed"] > 0
+    assert rows["b"]["ref_mismatch"] > 0 and rows["b"]["rows_kept"] < rows["a"]["rows_kept"]
+    assert rows["a"]["rows_read"] >= rows["a"]["rows_kept"] > 0
     assert set(table.select("trait_id", "build", "build_source").unique().rows()) == {
         ("a", "GRCh38", "a.yaml"),
         ("b", "GRCh37", "traits table"),

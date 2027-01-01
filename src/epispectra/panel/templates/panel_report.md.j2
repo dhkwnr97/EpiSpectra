@@ -44,6 +44,19 @@ Objective value: {{ fit.fit.objective | num }}. Converged: {{ "yes" if fit.fit.c
 | {{ trait_id | cell }} | {{ build }} | {{ source | cell }} |
 {% endfor %}
 
+## Rows of the files
+
+Rows that harmonisation read and kept, and those it dropped, by reason. A wrong build or a wrong column shows here.
+
+| Trait |{% for name in count_columns %} {{ name }} |{% endfor %}
+
+| --- |{% for name in count_columns %} ---: |{% endfor %}
+
+{% for trait_id, cells in counted.items() %}
+| {{ trait_id | cell }} |{% for value in cells %} {{ value or "n/a" }} |{% endfor %}
+
+{% endfor %}
+
 ## Leave one trait out
 
 | Weight | Lowest | Highest |
