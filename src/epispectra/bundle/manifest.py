@@ -1,6 +1,8 @@
 """``bundle_manifest.json``: the bundle version, its compatibility and the file checksums.
 
 File names in the manifest are paths relative to the bundle root, with forward slashes.
+A manifest with a name that could lead out of the root is refused as a whole, because
+it may come from a download.
 An ``optional`` entry names a file that may be absent; one that ends in ``/`` covers
 every file below that directory.
 """
@@ -9,7 +11,7 @@ import json
 from pathlib import Path
 from typing import Any, cast
 
-from pydantic import BaseModel, ConfigDict, ValidationError
+from pydantic import BaseModel, ConfigDict, ValidationError, field_validator
 
 from epispectra.provenance import sha256_file
 
@@ -19,6 +21,23 @@ MANIFEST_NAME = "bundle_manifest.json"
 
 class BundleError(Exception):
     """The bundle cannot be used, or a request names something it does not hold."""
+
+
+def is_safe_name(name: str) -> bool:
+    """Whether ``name`` stays below the directory that it is joined to, on any system.
+
+    A backslash and a colon are refused because Windows reads them as a separator, a
+    drive or a UNC path. Windows also drops trailing dots and spaces of a segment, so
+    a segment of nothing else counts as ``.`` or ``..``.
+    """
+    if "\\" in name or ":" in name:
+        return False
+    return all(segment.rstrip(". ") for segment in name.split("/"))
+
+
+def _check_name(name: str, path: str) -> None:
+    if not is_safe_name(path):
+        raise ValueError(f"{name!r} is not a relative path inside the bundle")
 
 
 class BundleFile(BaseModel):
@@ -38,6 +57,20 @@ class BundleManifest(BaseModel):
     files: dict[str, BundleFile]
     optional: list[str]
     notes: list[str]
+
+    @field_validator("files")
+    @classmethod
+    def _check_file_names(cls, files: dict[str, BundleFile]) -> dict[str, BundleFile]:
+        for name in files:
+            _check_name(name, name)
+        return files
+
+    @field_validator("optional")
+    @classmethod
+    def _check_optional_names(cls, entries: list[str]) -> list[str]:
+        for entry in entries:
+            _check_name(entry, entry.removesuffix("/"))  # "dir/" names a directory
+        return entries
 
     def is_optional(self, name: str) -> bool:
         """Whether the file may be absent from a bundle."""

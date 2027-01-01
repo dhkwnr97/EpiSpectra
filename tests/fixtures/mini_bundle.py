@@ -365,30 +365,58 @@ def _overlaps(table: pl.DataFrame, chrom: str, pos: int) -> bool:
     return not table.filter(inside).is_empty()
 
 
-def _check_promises(
-    tables: dict[str, pl.DataFrame],
-    links: dict[str, pl.DataFrame],
-    q: NDArray[np.int16],
-    spot_rows: dict[str, int],
-) -> None:
-    """Fail if the generated tables do not hold what the tests of later steps rely on."""
+def _check_promises(tables: dict[str, pl.DataFrame], links: dict[str, pl.DataFrame]) -> None:
+    """Fail if the tables to be written do not hold what the tests of later steps rely on.
+
+    The promised values are stated here, apart from the ones the generator plants.
+    """
     spots = _spots()
     assert {chrom for chrom, _ in spots.values()} <= {"chr1", "chr2"}
     assert len({pos for _, pos in spots.values()}) == len(spots)
+    # q of every mark in (b_cell, hepatocyte, t_cell).
+    promised_q = {
+        "active_enhancer": (255, 0, 0),
+        "inactive_enhancer": (0, 0, 0),
+        "active_promoter": (230, 204, 153),
+        "linked_enhancer": (204, 0, 0),
+        "linked_elsewhere": (0, 204, 0),
+    }
+    promised_links = {"linked_enhancer": {"b_cell"}, "linked_elsewhere": {"hepatocyte"}}
+    biosamples = tables["biosamples"]
+    group_of = dict(biosamples.select("biosample_idx", "group").iter_rows())
+    # A group has a null mark where none of its biosamples has the mark.
+    missing = {
+        (group, mark)
+        for group in _GROUPS
+        for mark in _MARKS
+        if not biosamples.filter(group=group)[f"has_{mark}"].any()
+    }
     for name, (chrom, pos) in spots.items():
-        assert _overlaps(tables["ccre"], chrom, pos) == (name in spot_rows), name
+        here = (pl.col("start") < pos) & (pl.col("end") >= pos)
+        ccre = tables["ccre"].filter((pl.col("chrom") == chrom) & here)
+        assert ccre.height == (name in promised_q), name
         cds = tables["exons"].filter("is_cds")
         assert _overlaps(cds, chrom, pos) == (name == "cds"), name
         assert _overlaps(tables["splice_sites"], chrom, pos) == (name == "splice_site"), name
-        here = links[chrom].filter((pl.col("start") < pos) & (pl.col("end") >= pos))
-        expected = _LINK_BIOSAMPLES.get(name, ())
-        assert sorted(here["biosample_idx"].to_list()) == list(expected), name
-    for name, row in spot_rows.items():
-        access = q[:, row, _MARKS.index("access")].tolist()
-        assert access == list(_CCRE_SPOTS[name][2]), name
-    # active_enhancer: 255 in b_cell and 0 elsewhere for every mark that is measured.
-    active = q[:, spot_rows["active_enhancer"], :]
-    assert (active[0] == 255).all() and np.isin(active[1:], (0, _NULL)).all()
+        linked = {group_of[i] for i in links[chrom].filter(here)["biosample_idx"].to_list()}
+        assert linked == promised_links.get(name, set()), name
+        if name not in promised_q:
+            continue
+        rows = tables["ccre_group_signal"].filter(ccre_idx=ccre["ccre_idx"].item())
+        written = {row["group"]: row for row in rows.iter_rows(named=True)}
+        assert rows.height == 4 and set(written) == {*_GROUPS, "all"}, name
+        for mark in _MARKS:
+            expected = {
+                group: None if (group, mark) in missing else value
+                for group, value in zip(_GROUPS, promised_q[name], strict=True)
+            }
+            # "all" is the maximum over the groups that have the mark.
+            expected["all"] = max((v for v in expected.values() if v is not None), default=None)
+            found = {group: written[group][f"q_{mark}"] for group in expected}
+            assert found == expected, (name, mark)
+        if name == "active_promoter":
+            assert ccre["ccre_class"].item() == "PLS", name
+            assert not tables["tss"].filter(chrom=chrom, pos=pos).is_empty(), name
 
 
 def make_mini_bundle(dir: Path, genome: RefGenome, seed: int = 0, major: int = 2) -> MiniBundle:
@@ -418,7 +446,7 @@ def make_mini_bundle(dir: Path, genome: RefGenome, seed: int = 0, major: int = 2
         "ccre_group_signal": _signal_table(q),
         "ccre_top_biosamples": _top_table(q, biosamples),
     }
-    _check_promises(tables, links, q, spot_rows)
+    _check_promises(tables, links)
 
     for name, table in tables.items():
         table.write_parquet(root / f"{name}.parquet")

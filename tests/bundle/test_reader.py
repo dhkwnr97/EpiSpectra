@@ -2,6 +2,7 @@
 # pyright: reportMissingParameterType=false, reportUnknownParameterType=false
 """Tests of the annotation bundle reader, its verification and the synthetic mini bundle."""
 
+import functools
 import json
 import shutil
 import zipfile
@@ -17,6 +18,7 @@ from epispectra.bundle import manifest as manifest_module
 from epispectra.bundle.manifest import BundleError, verify_bundle
 from epispectra.bundle.reader import Bundle
 from epispectra.core.theta import PRESPECIFIED
+from tests.fixtures import mini_bundle
 from tests.fixtures.mini_bundle import make_mini_bundle
 
 _MARKS = ("q_access", "q_h3k27ac", "q_h3k4me1", "q_h3k4me3", "q_h3k27me3", "q_ctcf")
@@ -103,6 +105,55 @@ def test_manifest_with_a_missing_key_is_refused(mini, key):
     _edit_manifest(mini.root, lambda data: data.pop(key))
     with pytest.raises(BundleError, match=rf"bundle_manifest\.json.*{key}"):
         Bundle(mini.root)
+
+
+_BAD_NAMES = [
+    "",
+    "..",
+    "../outside.txt",
+    "a/../../outside.txt",
+    "./genes.parquet",
+    "a/./b",
+    "a//b",
+    ".. /outside.txt",
+    "/abs/outside.txt",
+    "//server/share/x",
+    "\\\\server\\share\\x",
+    "a\\b",
+    "C:/outside.txt",
+    "C:outside.txt",
+    "genes.parquet:stream",
+]
+
+
+@pytest.mark.parametrize("key", ["files", "optional"])
+@pytest.mark.parametrize("name", _BAD_NAMES)
+def test_manifest_name_that_can_leave_the_bundle_is_refused(mini, key, name):
+    def add(data: dict[str, Any]) -> None:
+        if key == "files":
+            data["files"][name] = {"sha256": "0" * 64, "bytes": 3}
+        else:
+            data["optional"].append(name)
+
+    _edit_manifest(mini.root, add)
+    with pytest.raises(BundleError) as excinfo:
+        Bundle(mini.root)
+    message = str(excinfo.value)
+    assert message.startswith(f"bundle_manifest.json: {key}:") and repr(name) in message
+    assert verify_bundle(mini.root) == [message]
+
+
+def test_file_outside_the_bundle_is_not_opened(mini, monkeypatch):
+    outside = mini.root.parent / "outside.txt"
+    outside.write_bytes(b"abc")
+    opened: list[Path] = []
+    monkeypatch.setattr(manifest_module, "sha256_file", opened.append)
+    entry = {"sha256": "0" * 64, "bytes": 3}
+    for name in ("../outside.txt", outside.as_posix()):
+        files = {name: entry}
+        _edit_manifest(mini.root, functools.partial(dict.update, files=files))
+        assert [p.split(":")[0] for p in verify_bundle(mini.root)] == ["bundle_manifest.json"]
+    assert opened == []
 
 
 # --- verify ---------------------------------------------------------------------------
@@ -306,6 +357,18 @@ def test_e2g_chromosome_without_links_is_empty_and_typed(mini):
     assert links.height == 0 and list(links.schema.items()) == list(_E2G.items())
 
 
+@pytest.mark.parametrize("chrom", ["../x", "..\\x", "sub/x", "C:x", "ABSOLUTE"])
+def test_e2g_chrom_cannot_leave_the_link_directory(mini, chrom):
+    # Link tables where a joined name would find them.
+    source = mini.root / "e2g_links" / "chr1.parquet"
+    (mini.root / "e2g_links" / "sub").mkdir()
+    for target in (mini.root / "x.parquet", mini.root / "e2g_links" / "sub" / "x.parquet"):
+        shutil.copy(source, target)
+    if chrom == "ABSOLUTE":
+        chrom = (mini.root / "x").as_posix()
+    assert Bundle(mini.root).e2g(chrom, 0, 4_000_000).height == 0
+
+
 def test_e2g_file_listed_but_absent_is_an_error(mini):
     (mini.root / "e2g_links" / "chr1.parquet").unlink()
     with pytest.raises(BundleError, match=r"e2g_links/chr1\.parquet"):
@@ -470,3 +533,18 @@ def test_mini_bundle_motifs(mini):
     for row in motifs.iter_rows(named=True):
         matrix = logodds[row["offset"] : row["offset"] + row["length"]]
         assert row["threshold"] == pytest.approx(float(matrix.max(axis=1).sum()) - 2)
+
+
+@pytest.mark.parametrize(
+    "swap", [("hepatocyte", "t_cell"), ("b_cell", "all")], ids=["two_groups", "group_and_all"]
+)
+def test_mislabelled_signal_table_fails_at_build_time(tmp_path, genome, monkeypatch, swap):
+    real = mini_bundle._signal_table  # pyright: ignore[reportPrivateUsage]
+    names = {swap[0]: swap[1], swap[1]: swap[0]}
+
+    def mislabelled(q: Any) -> pl.DataFrame:
+        return real(q).with_columns(pl.col("group").replace(names))
+
+    monkeypatch.setattr(mini_bundle, "_signal_table", mislabelled)
+    with pytest.raises(AssertionError):
+        make_mini_bundle(tmp_path, genome)

@@ -13,7 +13,7 @@ from typing import Any, Literal, cast
 
 import polars as pl
 
-from epispectra.bundle.manifest import BundleError, load_manifest
+from epispectra.bundle.manifest import BundleError, is_safe_name, load_manifest
 from epispectra.core.theta import Theta, load_theta_frozen
 
 _Schema = dict[str, type[pl.DataType]]
@@ -177,7 +177,9 @@ class Bundle:
         A chromosome for which the bundle has no link file gives an empty frame.
         """
         name = f"e2g_links/{chrom}.parquet"
-        if not (self.root / name).is_file() and name not in self._manifest.files:
+        # A chrom that is not a plain file name has no link file either.
+        plain = "/" not in chrom and is_safe_name(name)
+        if not plain or (not (self.root / name).is_file() and name not in self._manifest.files):
             return pl.DataFrame(schema=E2G_SCHEMA)
         # A listed file that is gone fails here: no links would be a wrong answer.
         where = (pl.col("start") < end) & (pl.col("end") > start)
