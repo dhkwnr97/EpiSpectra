@@ -482,7 +482,9 @@ def panel_fit(
         files = {t.trait_id: find_sumstats(sumstats_dir, t.trait_id) for t in panel}
         columns = {t.trait_id: load_columns(sumstats_dir, t.trait_id) for t in panel}
         # The build of the table describes the study; a description, the file on disk.
-        stated = {t.trait_id: load_build(sumstats_dir, t.trait_id) for t in panel}
+        stated: dict[str, Literal["hg19", "hg38"] | None] = {
+            t.trait_id: load_build(sumstats_dir, t.trait_id) for t in panel
+        }
         file_builds: dict[str, Literal["hg19", "hg38"]] = {
             name: build for name, build in stated.items() if build is not None
         }
