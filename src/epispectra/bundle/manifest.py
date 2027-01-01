@@ -6,11 +6,12 @@ it may come from a download.
 An ``optional`` entry names a file that may be absent; one that ends in ``/`` covers
 every file below that directory. It may not cover a required file.
 
-A usable bundle holds ``REQUIRED_FILES``. A component that may not be redistributed is
-not in the download: ``fetch_from_source`` names it, the paths it produces and its
-source files, and ``build_recipe.json``, which has to be shipped then, says how they are
-built. The files that are then built locally are listed in ``local_files.json``, which
-has the form of ``files``.
+A usable bundle holds ``REQUIRED_FILES``, and ``PANEL_FILES`` too when
+``theta_frozen.json`` says that its local weights come from a panel. A component that
+may not be redistributed is not in the download: ``fetch_from_source`` names it, the
+paths it produces and its source files, and ``build_recipe.json``, which has to be
+shipped then, says how they are built. The files that are then built locally are listed
+in ``local_files.json``, which has the form of ``files``.
 """
 
 import json
@@ -33,6 +34,8 @@ SUPPORTED_BUNDLE_MAJOR = 2
 MANIFEST_NAME = "bundle_manifest.json"
 LOCAL_FILES_NAME = "local_files.json"
 RECIPE_NAME = "build_recipe.json"
+# What a bundle has to hold as well when its local weights come from a panel.
+PANEL_FILES: tuple[str, ...] = ("panel/panel_report.md", "panel/per_trait.tsv")
 # A name that ends in "/" asks for at least one ``<chrom>.parquet`` in that directory.
 REQUIRED_FILES: tuple[str, ...] = (
     "ccre.parquet",
@@ -281,6 +284,21 @@ def _recipe_problem(root: Path, manifest: BundleManifest) -> str | None:
     return None if (root / RECIPE_NAME).is_file() else "missing"
 
 
+def _panel_problems(root: Path, manifest: BundleManifest) -> list[tuple[str, str]]:
+    """The panel files that are lacking, if the local weights come from a panel."""
+    try:
+        theta = json.loads((root / "theta_frozen.json").read_text(encoding="utf-8"))
+        if theta["source"]["local"] != "panel":
+            return []
+    except (OSError, ValueError, KeyError, TypeError):  # reported as a required file
+        return []
+    return [
+        (name, "missing" if name in manifest.files else "not listed in the manifest")
+        for name in PANEL_FILES
+        if name not in manifest.files or not (root / name).is_file()
+    ]
+
+
 def identity_files(root: Path) -> dict[str, Path]:
     """The files whose content tells one bundle from another, by the name a run records.
 
@@ -331,4 +349,6 @@ def verify_bundle(root: Path, checksums: bool = True, *, complete: bool = True) 
         problem = _required_problem(root, required, manifest, complete)
         if problem is not None:
             problems.append((required, problem))
+    reported = {name for name, _ in problems}
+    problems += [p for p in _panel_problems(root, manifest) if p[0] not in reported]
     return [f"{name}: {problem}" for name, problem in sorted(problems)]

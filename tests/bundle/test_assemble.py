@@ -2,6 +2,7 @@
 # pyright: reportMissingParameterType=false, reportUnknownParameterType=false
 """Tests of the assembly of a bundle directory and of the checks on its manifest."""
 
+import dataclasses
 import hashlib
 import json
 import shutil
@@ -15,7 +16,7 @@ from epispectra.bundle.manifest import REQUIRED_FILES, load_manifest, verify_bun
 from epispectra.bundle.reader import Bundle
 from epispectra.bundle_build import assemble as assemble_module
 from epispectra.bundle_build.assemble import assemble, write_prespecified_theta
-from epispectra.core.theta import PRESPECIFIED
+from epispectra.core.theta import PRESPECIFIED, prespecified_theta, save_theta_frozen
 from epispectra.provenance import sha256_file
 from tests.fixtures.mini_bundle import MiniBundle
 
@@ -367,3 +368,49 @@ def test_unsafe_path_of_a_fetched_component_is_refused(mini: MiniBundle) -> None
     )
     (problem,) = verify_bundle(mini.root)
     assert problem.startswith("bundle_manifest.json: fetch_from_source")
+
+
+# --- weights from a panel -------------------------------------------------------------
+
+PANEL_FILES = ("panel/panel_report.md", "panel/per_trait.tsv")
+
+
+def _panel_weights(work: Path, *files: str) -> None:
+    """``theta_frozen.json`` with local weights from a panel, and the ``files`` of it."""
+    theta = dataclasses.replace(
+        prespecified_theta(), source={"local": "panel", "lookup": "prespecified"}
+    )
+    save_theta_frozen(theta, work / "theta_frozen.json", estimation=None)
+    for name in files:
+        (work / name).parent.mkdir(exist_ok=True)
+        (work / name).write_text("x\n", encoding="utf-8")
+
+
+@pytest.mark.parametrize("missing", PANEL_FILES)
+def test_assemble_refuses_panel_weights_without_the_panel_files(
+    tmp_path: Path, work_dir: Path, missing: str
+) -> None:
+    _panel_weights(work_dir, *(name for name in PANEL_FILES if name != missing))
+    with pytest.raises(ValueError, match=f"{missing}: not listed in the manifest"):
+        assemble(work_dir, tmp_path / "a", "2.0.0", SOURCES)
+    assert _no_bundle_left(tmp_path, tmp_path / "a")
+
+
+def test_a_panel_bundle_lists_and_holds_the_panel_files(tmp_path: Path, work_dir: Path) -> None:
+    _panel_weights(work_dir, *PANEL_FILES)
+    out = assemble(work_dir, tmp_path / "a", "2.0.0", SOURCES)
+    assert verify_bundle(out) == [] and set(PANEL_FILES) <= set(load_manifest(out).files)
+    (out / "panel" / "per_trait.tsv").unlink()
+    assert verify_bundle(out) == ["panel/per_trait.tsv: missing"]
+    # An optional entry does not excuse the file.
+    _edit(out, lambda data: data["optional"].append("panel/"))
+    assert verify_bundle(out) == ["panel/per_trait.tsv: missing"]
+    _edit(out, lambda data: data["files"].pop("panel/panel_report.md"))
+    assert verify_bundle(out, complete=False) == [
+        "panel/panel_report.md: not listed in the manifest",
+        "panel/per_trait.tsv: missing",
+    ]
+
+
+def test_prespecified_weights_need_no_panel(mini: MiniBundle) -> None:
+    assert not (mini.root / "panel").exists() and verify_bundle(mini.root) == []
