@@ -7,6 +7,7 @@ import getpass
 import hashlib
 import json
 import logging
+import math
 import re
 import sys
 from datetime import UTC, datetime
@@ -21,6 +22,8 @@ from epispectra.provenance import (
     StageRecord,
     build_manifest,
     make_run_id,
+    make_stage_record,
+    peak_rss_mb,
     redact,
     sha256_file,
     stage_is_fresh,
@@ -192,3 +195,32 @@ def test_log_formatter_redacts_messages_and_tracebacks() -> None:
     text = formatter.format(record)
     assert text.startswith("key [REDACTED]") and "ValueError" in text
     assert "FAKE-KEY-9d1c" not in text and f"{Path.home()}/x" not in text
+
+
+def test_peak_rss_mb() -> None:
+    peak = peak_rss_mb()
+    assert math.isfinite(peak) and peak >= 0
+    if sys.platform in ("linux", "win32"):
+        assert peak > 0
+
+
+def test_make_stage_record(tmp_path: Path) -> None:
+    (tmp_path / "a.parquet").write_bytes(b"abc")
+    (tmp_path / "b.json").write_bytes(b"{}")
+    started = datetime.now(UTC)
+    rec = make_stage_record(
+        "m0",
+        tmp_path,
+        input_hashes={"s": "1"},
+        config_hash="c",
+        outputs=["a.parquet", "b.json"],
+        rows={"a.parquet": 3},
+        warnings=["w"],
+        started=started,
+    )
+    assert rec.outputs == {name: sha256_file(tmp_path / name) for name in ("a.parquet", "b.json")}
+    assert (rec.stage, rec.status, rec.rows, rec.warnings) == ("m0", "ok", {"a.parquet": 3}, ["w"])
+    assert rec.seconds >= 0 and rec.max_rss_mb >= 0
+    assert datetime.fromisoformat(rec.started) == started <= datetime.fromisoformat(rec.finished)
+    write_stage_record(tmp_path, rec)
+    assert stage_is_fresh(tmp_path, "m0", {"s": "1"}, "c")

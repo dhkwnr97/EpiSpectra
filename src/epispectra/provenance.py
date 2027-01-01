@@ -12,6 +12,7 @@ import os
 import platform
 import re
 import subprocess
+import sys
 from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
 from importlib import metadata
@@ -239,3 +240,76 @@ def build_manifest(run_dir: Path, cfg: Config, extra: Mapping[str, object]) -> d
         else:
             manifest[key] = value
     return cast(dict[str, Any], _clean(manifest))
+
+
+def peak_rss_mb() -> float:
+    """Peak resident memory of this process in MB; 0.0 where it cannot be read."""
+    try:
+        if sys.platform == "win32":
+            import ctypes
+            from ctypes import wintypes
+
+            class Counters(ctypes.Structure):  # PROCESS_MEMORY_COUNTERS
+                _fields_ = [
+                    ("cb", wintypes.DWORD),
+                    ("PageFaultCount", wintypes.DWORD),
+                    ("PeakWorkingSetSize", ctypes.c_size_t),
+                    ("WorkingSetSize", ctypes.c_size_t),
+                    ("QuotaPeakPagedPoolUsage", ctypes.c_size_t),
+                    ("QuotaPagedPoolUsage", ctypes.c_size_t),
+                    ("QuotaPeakNonPagedPoolUsage", ctypes.c_size_t),
+                    ("QuotaNonPagedPoolUsage", ctypes.c_size_t),
+                    ("PagefileUsage", ctypes.c_size_t),
+                    ("PeakPagefileUsage", ctypes.c_size_t),
+                ]
+
+            kernel32 = ctypes.WinDLL("kernel32")
+            kernel32.GetCurrentProcess.restype = wintypes.HANDLE
+            psapi = ctypes.WinDLL("psapi")
+            psapi.GetProcessMemoryInfo.argtypes = [
+                wintypes.HANDLE,
+                ctypes.POINTER(Counters),
+                wintypes.DWORD,
+            ]
+            psapi.GetProcessMemoryInfo.restype = wintypes.BOOL
+            counters = Counters(cb=ctypes.sizeof(Counters))
+            process = kernel32.GetCurrentProcess()
+            if not psapi.GetProcessMemoryInfo(process, ctypes.byref(counters), counters.cb):
+                return 0.0
+            return int(counters.PeakWorkingSetSize) / 1024**2
+        else:
+            import resource
+
+            peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+            # Bytes on macOS, kilobytes elsewhere.
+            return peak / (1024**2 if sys.platform == "darwin" else 1024)
+    except Exception:  # a missing measurement must not fail a stage
+        return 0.0
+
+
+def make_stage_record(
+    stage: str,
+    run_dir: Path,
+    *,
+    input_hashes: Mapping[str, str],
+    config_hash: str,
+    outputs: Sequence[str],
+    rows: Mapping[str, int],
+    warnings: Sequence[str],
+    started: datetime,
+) -> StageRecord:
+    """The record of a stage that succeeded; hashes the ``outputs`` files in ``run_dir``."""
+    finished = datetime.now(UTC)
+    return StageRecord(
+        stage=stage,
+        status="ok",
+        input_hashes=dict(input_hashes),
+        config_hash=config_hash,
+        outputs={name: sha256_file(run_dir / name) for name in outputs},
+        rows=dict(rows),
+        started=started.astimezone(UTC).isoformat(),
+        finished=finished.isoformat(),
+        seconds=max(0.0, (finished - started).total_seconds()),
+        max_rss_mb=peak_rss_mb(),
+        warnings=list(warnings),
+    )

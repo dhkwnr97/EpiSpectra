@@ -6,13 +6,19 @@ specific fixtures live next to their tests.
 
 from __future__ import annotations
 
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
+import polars as pl
 import pytest
 import yaml
 
+from epispectra.config import InputConfig
+from epispectra.m0.harmonize import GWAS_SSF
+from epispectra.m0.refseq import RefGenome
 from epispectra.util.seeds import SEED, set_global_seed
+from tests.fixtures.genome import make_genome
 
 
 @pytest.fixture(autouse=True)
@@ -30,6 +36,37 @@ def tmp_data_root(tmp_path: Path) -> Path:
     (root / "processed").mkdir()
     (root / "artifacts").mkdir()
     return root
+
+
+@pytest.fixture(scope="session")
+def genome(tmp_path_factory: pytest.TempPathFactory) -> RefGenome:
+    """The synthetic reference genome, written once per session."""
+    return RefGenome(make_genome(tmp_path_factory.mktemp("genome")))
+
+
+@pytest.fixture
+def ssf_cfg(tmp_path: Path) -> InputConfig:
+    """An hg38 quantitative-trait input with GWAS-SSF column names."""
+    return InputConfig(
+        sumstats=tmp_path / "sumstats.tsv",
+        build="hg38",
+        trait_type="quantitative",
+        n_total=100_000,
+        columns=GWAS_SSF,
+    )
+
+
+def frame(
+    rows: Sequence[Mapping[str, object]] | None = None, **columns: Sequence[object]
+) -> pl.DataFrame:
+    """A polars frame from a list of row dicts or from one list per column.
+
+    A key that a row lacks is null in that row.
+    """
+    if rows is not None:
+        names = dict.fromkeys(name for row in rows for name in row)
+        columns = {name: [row.get(name) for row in rows] for name in names}
+    return pl.DataFrame(columns, strict=False)
 
 
 def write_cfg(directory: Path, **sections: dict[str, Any]) -> Path:
