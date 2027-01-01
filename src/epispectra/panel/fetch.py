@@ -3,6 +3,7 @@
 Every trait's ``url`` is a study directory of the GWAS Catalog. Of it one file is taken,
 the harmonised one if there is exactly one. Beside the file goes ``<trait_id>.yaml``
 with its column names and genome build, and one row per trait goes to a checksum table.
+A file that is there as the table records it is left alone.
 """
 
 import csv
@@ -272,6 +273,22 @@ def _choose(trait: PanelTrait, submitted: bool, client: httpx.Client) -> _Chosen
     return _Chosen(where[name], name, harmonised, md5 or None, status)
 
 
+def _is_harmonised(url: str) -> bool:
+    return url.split("/")[-2:-1] == [_HARMONISED_DIR]
+
+
+def _recorded(out: Path, row: Mapping[str, str] | None, submitted: bool) -> _Chosen | None:
+    """The file of the record, if it is there as recorded and is the kind asked for."""
+    if row is None or (submitted and _is_harmonised(row["file_url"])):
+        return None
+    path = out / Path(row["file_name"]).name
+    if not path.is_file() or file_digest(path, "sha256") != row["sha256"]:
+        return None
+    url = row["file_url"]
+    name = unquote(url.rsplit("/", 1)[-1])
+    return _Chosen(url, name, _is_harmonised(url), None, row["md5_listed"])
+
+
 def _ending(name: str) -> str:
     """The ending of a file name, such as ``.tsv.gz``; ``.txt`` if it has none."""
     suffixes = Path(name).suffixes
@@ -351,6 +368,45 @@ def _remove_if_empty(*directories: Path) -> None:
             directory.rmdir()
 
 
+def _select(
+    out: Path,
+    trait: PanelTrait,
+    row: Mapping[str, str] | None,
+    submitted: bool,
+    client: httpx.Client,
+) -> tuple[_Chosen, Path, bool]:
+    """The file of a trait, its place in ``out`` and whether it is there already."""
+    kept = _recorded(out, row, submitted)
+    if row is not None and kept is not None:
+        return kept, out / Path(row["file_name"]).name, True
+    # A choice once made is kept, also when the file has to be downloaded again.
+    theirs = row is not None and not _is_harmonised(row["file_url"])
+    chosen = _choose(trait, submitted or theirs, client)
+    return chosen, out / f"{trait.trait_id}{_ending(chosen.name)}", False
+
+
+def _check_other_files(
+    out: Path,
+    trait_id: str,
+    table: Path,
+    recorded: str | None,
+    target: Path,
+    by_hand: bool,
+    url: str,
+) -> None:
+    """``panel fit`` takes the one file <trait_id>.*, and a file of the author's stays."""
+    for path in sorted(out.iterdir()):
+        if not path.name.startswith(f"{trait_id}.") or not path.is_file():
+            continue
+        if path.name in (recorded, f"{trait_id}.yaml"):
+            continue
+        if path != target or by_hand:
+            raise ValueError(
+                f"{path.name} is there and is not recorded in {table.name}; it was not "
+                f"touched. Move it away to fetch {url}"
+            )
+
+
 def _fetch_trait(
     trait: PanelTrait,
     out: Path,
@@ -363,29 +419,12 @@ def _fetch_trait(
     trait_id = trait.trait_id
     description = out / f"{trait_id}.yaml"
     by_hand = _read_yaml(description)
-    chosen = _choose(trait, submitted, client)
-    target = out / f"{trait_id}{_ending(chosen.name)}"
     row = rows.get(trait_id)
     recorded = row["file_name"] if row else None
-    # ``panel fit`` takes the one file <trait_id>.*, and a file of the author's stays.
-    for path in sorted(out.iterdir()):
-        if not path.name.startswith(f"{trait_id}.") or path == description or not path.is_file():
-            continue
-        if path.name != recorded and (path != target or by_hand is not None):
-            raise ValueError(
-                f"{path.name} is there and is not recorded in {table.name}; it was not "
-                f"touched. Move it away to fetch {chosen.url}"
-            )
+    chosen, target, there = _select(out, trait, row, submitted, client)
+    _check_other_files(out, trait_id, table, recorded, target, by_hand is not None, chosen.url)
 
-    there = (
-        row is not None
-        and row["file_url"] == chosen.url
-        and recorded == target.name
-        and target.is_file()
-        and file_digest(target, "sha256") == row["sha256"]
-    )
     build = "GRCh38" if chosen.harmonised else _BUILD_NAMES[trait.build]
-    md5_listed = row["md5_listed"] if row is not None and there else chosen.md5_listed
     if not there:
         temporary = out / _TEMP_DIR / trait_id / chosen.name
         try:
@@ -413,7 +452,7 @@ def _fetch_trait(
         "file_name": target.name,
         "bytes": str(target.stat().st_size),
         "sha256": file_digest(target, "sha256"),
-        "md5_listed": md5_listed,
+        "md5_listed": chosen.md5_listed,
         "build": build,
         "convention": convention,
     }

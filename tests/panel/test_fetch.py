@@ -429,6 +429,31 @@ def test_switching_the_file_removes_the_earlier_download(tmp_path: Path) -> None
     assert [p.name for p in tmp_path.glob("a.*") if p.suffix != ".yaml"] == ["a.txt.gz"]
 
 
+def test_a_recorded_submitted_file_is_kept(tmp_path: Path) -> None:
+    server = Server({"GCST1": _study()})
+    assert _one(server, tmp_path, submitted=True).ok
+    rows, described = _table(tmp_path / "sumstats_checksums.tsv"), _yaml(tmp_path)
+    server.asked.clear()
+    # Without --submitted the harmonised file is not taken instead.
+    result = _one(server, tmp_path)
+    assert result.ok and "already there" in result.message and server.downloads() == []
+    assert _table(tmp_path / "sumstats_checksums.tsv") == rows and _yaml(tmp_path) == described
+    # Nor when the file has to be downloaded again.
+    (tmp_path / "a.tsv.gz").unlink()
+    assert _one(server, tmp_path).ok
+    assert server.downloads() == [f"{ROOT}/GCST1/{SUBMITTED}"]
+    assert _table(tmp_path / "sumstats_checksums.tsv") == rows
+
+
+def test_the_build_of_a_kept_submitted_file_follows_the_table(tmp_path: Path) -> None:
+    server = Server({"GCST1": _study()})
+    assert _one(server, tmp_path, submitted=True).ok
+    server.asked.clear()
+    assert _one(server, tmp_path, _trait(build="hg38")).ok and server.downloads() == []
+    assert _yaml(tmp_path)["build"] == "GRCh38"
+    assert _table(tmp_path / "sumstats_checksums.tsv")[0]["build"] == "GRCh38"
+
+
 def test_a_file_placed_by_hand_is_not_touched(tmp_path: Path) -> None:
     server = Server({"GCST1": _study()})
     for name in ("a.txt", "a.tsv.gz"):
