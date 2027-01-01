@@ -174,7 +174,7 @@ def test_fetch_downloads_without_credentials(tmp_path: Path) -> None:
     assert path == tmp_path / "new" / "file.bin" and path.read_bytes() == DATA
     assert [p.name for p in path.parent.iterdir()] == ["file.bin"]
     headers = seen[0].headers
-    assert headers["user-agent"] == "epispectra-bundle-build"
+    assert headers["user-agent"] == "bundle-build-fetch"
     assert headers["accept-encoding"] == "identity"
     assert "cookie" not in headers and "authorization" not in headers and "range" not in headers
 

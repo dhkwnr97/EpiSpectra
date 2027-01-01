@@ -33,7 +33,7 @@ _OPTIONAL = ("sha256",)
 # The columns that together name one file; two rows with the same values are a duplicate.
 _IDENTITY = ("component", "source", "accession_or_url", "assembly", "file_format")
 
-_USER_AGENT = "epispectra-bundle-build"
+_USER_AGENT = "bundle-build-fetch"
 _TIMEOUT = httpx.Timeout(60.0)
 _MAX_REDIRECTS = 10
 # Characters and device names that Windows does not take in a file name.
