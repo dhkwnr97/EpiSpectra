@@ -25,6 +25,7 @@ from epispectra.bundle.fetch import (
     fetch_bundle,
     fetch_reference,
     record_file_name,
+    source_bytes,
     unbuilt_components,
 )
 from epispectra.bundle.manifest import BundleError, verify_bundle
@@ -528,9 +529,40 @@ def test_unbuilt_components(tmp_path: Path, mini: MiniBundle) -> None:
     files = {p.name: p.read_bytes() for p in pack_bundle(bundle, tmp_path / "record")}
     dest = fetch_bundle(RECORD, tmp_path / "d", client=serve(files).client)
     assert unbuilt_components(dest) == ["e2g"]
+    assert source_bytes(dest, ["e2g"]) == 200 and source_bytes(dest, []) == 0
     (dest / "e2g_links").mkdir()
     (dest / "e2g_links" / "chr1.parquet").write_bytes(b"built")
+    assert unbuilt_components(dest) == ["e2g"]  # there, but not recorded
+    recorded = {
+        "e2g_links/chr1.parquet": {"sha256": hashlib.sha256(b"built").hexdigest(), "bytes": 5}
+    }
+    (dest / "local_files.json").write_text(json.dumps(recorded), encoding="utf-8")
     assert unbuilt_components(dest) == []
+    (dest / "e2g_links" / "chr2.parquet").write_bytes(b"more")
+    assert unbuilt_components(dest) == ["e2g"]  # one file is not recorded
+    (dest / "e2g_links" / "chr2.parquet").unlink()
+    (dest / "e2g_links" / "chr1.parquet").unlink()
+    assert unbuilt_components(dest) == ["e2g"]  # recorded, but gone
+
+
+def test_fetch_accepts_what_an_interrupted_local_build_leaves(
+    tmp_path: Path, mini: MiniBundle
+) -> None:
+    text = SOURCES.read_text(encoding="utf-8")
+    sources = tmp_path / "sources.tsv"
+    sources.write_text(
+        "".join(
+            line.replace("\tyes\t", "\tno\t") if line.startswith(("ccre", "signals")) else line
+            for line in text.splitlines(keepends=True)
+        ),
+        encoding="utf-8",
+    )
+    bundle = assemble(make_work(tmp_path, mini), tmp_path / "b", "2.0.0", sources)
+    files = {p.name: p.read_bytes() for p in pack_bundle(bundle, tmp_path / "record")}
+    dest = fetch_bundle(RECORD, tmp_path / "d", client=serve(files).client)
+    for name in ("ccre.parquet.part", "local_files.json.part"):
+        (dest / name).write_bytes(b"half")
+    fetch_bundle(RECORD, dest, client=serve(files).client)
 
 
 # --- fetch_reference ------------------------------------------------------------------

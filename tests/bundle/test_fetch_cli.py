@@ -91,10 +91,16 @@ def test_default_record_and_unbuilt_components(
     def two_unbuilt(dest: Path) -> list[str]:
         return ["e2g", "motifs"]
 
+    def size(dest: Path, components: Sequence[str]) -> int:
+        assert components == ["e2g", "motifs"]
+        return 1234567
+
     monkeypatch.setattr(fetch_module, "unbuilt_components", two_unbuilt)
+    monkeypatch.setattr(fetch_module, "source_bytes", size)
     result = cli(["bundle", "fetch"])
     assert result.exit_code == 0 and calls == [("bundle", "9", Path("bundle"), False)]
     assert "e2g, motifs" in result.stdout and "not complete yet" in result.stdout
+    assert "1,234,567 bytes" in result.stdout and "--build-from-source" in result.stdout
 
 
 def test_defaults_are_what_init_writes(calls: list[tuple[object, ...]]) -> None:

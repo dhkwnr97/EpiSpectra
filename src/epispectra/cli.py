@@ -22,7 +22,7 @@ from polars.exceptions import PolarsError
 from epispectra import __version__
 from epispectra.bundle import fetch
 from epispectra.bundle.download import FetchError
-from epispectra.bundle.manifest import BundleError, verify_bundle
+from epispectra.bundle.manifest import MANIFEST_NAME, BundleError, verify_bundle
 from epispectra.bundle.reader import Bundle
 from epispectra.config import load_config
 from epispectra.core.eb import LocusBatch
@@ -153,6 +153,57 @@ _CHAIN_TERMS = (
 )
 
 
+def _work_dir(dest: Path, work: Path | None, keep: bool) -> Path:
+    """The checked work directory of a build from the sources."""
+    from epispectra.bundle_build.build import check_work_dir
+
+    if work is None:
+        absolute = Path(os.path.abspath(dest))  # also "." has a name then
+        work = absolute.with_name(f"{absolute.name}.work")
+    try:
+        check_work_dir(work, dest, to_remove=not keep)
+    except ValueError as error:
+        _fail(str(error), 2)
+    return work
+
+
+def _report_unbuilt(dest: Path) -> None:
+    """Say what a fetched bundle lacks, and how to get it."""
+    unbuilt = fetch.unbuilt_components(dest)
+    if unbuilt:
+        typer.echo(
+            "The bundle is not complete yet. Still to be built from their sources: "
+            f"{', '.join(unbuilt)}\nThis downloads {fetch.source_bytes(dest, unbuilt):,} bytes. "
+            "To do it, add --build-from-source."
+        )
+
+
+def _check_record(record: str | None, dest: Path, reference: bool, build_from_source: bool) -> None:
+    """Refuse a call that names neither a record nor anything else to do."""
+    if record is not None:
+        if not re.fullmatch(r"[0-9]+", record):
+            _fail(f"record id {record!r} is not a number", 2)
+    elif build_from_source:
+        if not (dest / MANIFEST_NAME).is_file():
+            _fail(f"{dest} holds no bundle to complete; give a record with --record ID", 2)
+    elif not reference:
+        _fail("no record is published yet; give one with --record ID", 2)
+
+
+def _build_components(dest: Path, work: Path, keep: bool) -> None:
+    """Build what the bundle in ``dest`` does not ship, and report it."""
+    from epispectra.bundle_build import build
+
+    try:
+        built = build.build_from_source(dest, work)
+    except ValueError as error:
+        _fail(str(error), 1)
+    if not keep:
+        build.remove_work(work)
+    typer.echo(f"Built from their sources: {', '.join(built) or 'nothing was missing'}")
+    typer.echo("The bundle is complete")
+
+
 # The default directories are those of the config that `init` writes.
 @bundle_app.command("fetch")
 def bundle_fetch(
@@ -180,23 +231,42 @@ def bundle_fetch(
             "UCSC's licence for chain files.",
         ),
     ] = False,
+    build_from_source: Annotated[
+        bool,
+        typer.Option(
+            "--build-from-source",
+            help="Also build the components that the bundle does not ship, from their "
+            "original sources. Without a record, the bundle already in --dest is completed.",
+        ),
+    ] = False,
+    work: Annotated[
+        Path | None,
+        typer.Option(
+            metavar="DIR",
+            help="With --build-from-source: directory for downloads and work files; "
+            "<dest>.work if not given.",
+        ),
+    ] = None,
+    keep_work: Annotated[
+        bool,
+        typer.Option("--keep-work", help="Keep the work directory after a successful build."),
+    ] = False,
 ) -> None:
     """Download the annotation bundle, and with --reference the reference genome."""
     record = record if record is not None else fetch.DEFAULT_RECORD
-    if record is None and not reference:
-        _fail("no record is published yet; give one with --record ID", 2)
-    if record is not None and not re.fullmatch(r"[0-9]+", record):
-        _fail(f"record id {record!r} is not a number", 2)
+    if (work is not None or keep_work) and not build_from_source:
+        _fail("--work and --keep-work need --build-from-source", 2)
+    _check_record(record, dest, reference, build_from_source)
+    # Looked at before the download, which takes long.
+    folder = _work_dir(dest, work, keep_work) if build_from_source else None
     try:
         if record is not None:
             fetch.fetch_bundle(record, dest, optional)
             typer.echo(f"Bundle fetched into {_printable(dest)}")
-            unbuilt = fetch.unbuilt_components(dest)
-            if unbuilt:
-                typer.echo(
-                    "The bundle is not complete yet. Still to be built from their sources: "
-                    + ", ".join(unbuilt)
-                )
+            if folder is None:
+                _report_unbuilt(dest)
+        if folder is not None:
+            _build_components(dest, folder, keep_work)
         if reference:
             paths = fetch.fetch_reference(reference_dest, accept_chain_terms)
             for name, path in paths.items():
@@ -205,10 +275,63 @@ def bundle_fetch(
                 typer.echo(_CHAIN_TERMS)
     except fetch.DestinationError as error:
         _fail(str(error), 2)
+    except typer.Exit:
+        raise
     except (FetchError, BundleError) as error:
         _fail(str(error), 1)
     except Exception as error:  # typer would print a traceback with local variables
         _fail(f"{type(error).__name__}: {error}", 1)
+
+
+@bundle_app.command("build")
+def bundle_build(
+    sources: Annotated[Path, typer.Option(metavar="TSV", help="List of the source files.")],
+    work: Annotated[
+        Path,
+        typer.Option(metavar="DIR", help="Work directory; the bundle is made in DIR/bundle."),
+    ],
+    config: Annotated[
+        Path | None,
+        typer.Option(
+            metavar="YAML",
+            help="Build configuration; build.yaml beside the source list if not given.",
+        ),
+    ] = None,
+    only: Annotated[
+        str | None,
+        typer.Option(metavar="STEPS", help="Run only these steps, separated by commas."),
+    ] = None,
+    version: Annotated[
+        str | None,
+        typer.Option(metavar="V", help="Bundle version, instead of the configured one."),
+    ] = None,
+    force: Annotated[
+        bool,
+        typer.Option(
+            "--force", help="Run the steps also if they are up to date, and replace the bundle."
+        ),
+    ] = False,
+) -> None:
+    """Build the annotation bundle from its sources (bundle authors)."""
+    from epispectra.bundle_build.build import build_bundle
+    from epispectra.bundle_build.config import ConfigError
+
+    try:
+        ran = build_bundle(
+            sources,
+            work,
+            config=config,
+            only=None if only is None else only.split(","),
+            version=version,
+            force=force,
+        )
+    except ConfigError as error:
+        _fail(str(error), 2)
+    except (ValueError, FetchError, BundleError) as error:
+        _fail(str(error), 1)
+    except Exception as error:  # typer would print a traceback with local variables
+        _fail(f"{type(error).__name__}: {error}", 1)
+    typer.echo(f"Steps that ran: {', '.join(ran) or 'none, everything is up to date'}")
 
 
 @bundle_app.command("pack")

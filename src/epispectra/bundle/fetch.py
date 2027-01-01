@@ -38,6 +38,7 @@ from epispectra.bundle.manifest import (
     BundleManifest,
     covers,
     is_safe_name,
+    load_local_files,
     load_manifest,
     verify_bundle,
 )
@@ -206,6 +207,9 @@ def _check_contents(dest: Path, manifest: BundleManifest, archives: Iterable[str
     listed = {MANIFEST_NAME, *manifest.files}
     allowed = {*listed, *(f"{name}.part" for name in (*listed, *archives)), *archives}
     allowed |= {LOCAL_FILES_NAME, *_local_names(dest)}
+    # What an interrupted build from the sources leaves beside the files it moves in.
+    allowed |= {f"{p}.part" for c in manifest.fetch_from_source for p in c.paths}
+    allowed.add(f"{LOCAL_FILES_NAME}.part")
     expected = [*listed, *(p for c in manifest.fetch_from_source for p in c.paths)]
     parents = {
         "/".join(parts[:end])
@@ -414,19 +418,45 @@ def _fetch(record: str, dest: Path, include_optional: bool, client: httpx.Client
 def unbuilt_components(bundle: Path) -> list[str]:
     """The components of a fetched bundle that still have to be built from their sources.
 
-    A component counts as built once every path that it produces, and that is not
-    optional, holds a file.
+    A component counts as built once ``local_files.json`` records a file for every path
+    that it produces and that is not optional, every recorded file is there, and no file
+    is there that is not recorded. One that makes only optional files is not missed.
     """
     manifest = load_manifest(bundle)
+    recorded = load_local_files(bundle)
 
-    def built(path: str) -> bool:
-        if manifest.is_optional(path):
+    def built(paths: Sequence[str]) -> bool:
+        own = {name for name in recorded if covers(paths, name)}
+        there = files_below(bundle, paths)
+        needed = [path for path in paths if not manifest.is_optional(path)]
+        if not (own or there or needed):
             return True
-        if not path.endswith("/"):
-            return (bundle / path).is_file()
-        return any(entry.is_file() for entry in (bundle / path).rglob("*"))
+        return own == there and all(any(covers([p], name) for name in own) for p in needed)
 
-    return [c.component for c in manifest.fetch_from_source if not all(map(built, c.paths))]
+    return [c.component for c in manifest.fetch_from_source if not built(c.paths)]
+
+
+def files_below(root: Path, paths: Iterable[str]) -> set[str]:
+    """The names of the files in ``root`` that ``paths`` cover."""
+    found: set[str] = set()
+    for path in paths:
+        if path.endswith("/"):
+            entries = (root / path).rglob("*")
+            found |= {p.relative_to(root).as_posix() for p in entries if p.is_file()}
+        elif (root / path).is_file():
+            found.add(path)
+    return found
+
+
+def source_bytes(bundle: Path, components: Iterable[str]) -> int:
+    """The total size of the source files of these components, as the manifest states it."""
+    wanted = set(components)
+    return sum(
+        source.bytes
+        for component in load_manifest(bundle).fetch_from_source
+        if component.component in wanted
+        for source in component.sources
+    )
 
 
 # --- the reference files --------------------------------------------------------------
