@@ -3,6 +3,7 @@
 import math
 
 import numpy as np
+import pytest
 from hypothesis import given
 from hypothesis import strategies as st
 
@@ -59,3 +60,15 @@ def test_uniform_mass_outside():                      # spec test 14
     c = select_candidates(np.exp(log_posterior(log_bf, s_loc)[0]), 0.999, 1000)
     assert abs(alpha_u.sum() - 1.0) <= 1e-9
     assert 0.0 <= 1.0 - alpha_u[c].sum() <= 1.0
+
+
+def test_budget_below_one_candidate_per_locus_raises():
+    alphas = [np.array([0.5, 0.5])] * 3 + [np.array([])]
+    with pytest.raises(ValueError, match=r"lookup budget is too small.*\b3\b.*\b2\b"):
+        coverage_for_budget(alphas, 0.999, 1000, 2)
+
+
+def test_budget_of_one_candidate_per_locus_is_met():
+    alphas = [np.array([0.5, 0.5])] * 3 + [np.array([])]
+    c = coverage_for_budget(alphas, 0.999, 1000, 3)
+    assert sum(int(select_candidates(a, c, 1000).sum()) for a in alphas) <= 3

@@ -42,8 +42,10 @@ def coverage_for_budget(
     """Largest common coverage, up to ``coverage``, whose candidates number ``max_total`` at most.
 
     Returns ``coverage`` itself when it fits the budget, and otherwise bisects between 0
-    and ``coverage``. Every non-empty locus keeps at least one candidate, so a
-    ``max_total`` below the number of non-empty loci cannot be met: 0.0 is returned.
+    and ``coverage``.
+
+    The budget is a hard cap. Every non-empty locus keeps at least one candidate even at
+    coverage 0, so ``ValueError`` is raised when ``max_total`` is below that minimum.
     """
 
     def total(level: float) -> int:
@@ -51,6 +53,12 @@ def coverage_for_budget(
 
     if total(coverage) <= max_total:
         return coverage
+    minimum = total(0.0)
+    if minimum > max_total:
+        raise ValueError(
+            "the lookup budget is too small for the number of loci: "
+            f"at least {minimum} lookups are needed, max_total is {max_total}"
+        )
     low, high = 0.0, coverage
     for _ in range(_BISECTIONS):
         middle = 0.5 * (low + high)
