@@ -1,0 +1,195 @@
+# Rules of the curated biosample groups: ontology term -> group and family.
+# The criterion and the doubtful calls are in GROUPS.md. Ids and names were read from
+# ENCODE on 2027-01-01. A biosample whose term is not listed goes to auto_<organ>.
+groups:
+  - group: b_cell
+    family: blood_immune
+    curated: true
+    description: B cells and B lymphoblastoid cell lines
+    terms:
+      - "CL:0000236"  # B cell
+      - "CL:0000788"  # naive B cell
+      - "CL:0000787"  # memory B cell
+      - "CL:0001053"  # IgD-negative memory B cell
+      - "NTR:0000506"  # activated B cell
+      - "NTR:0000661"  # stimulated activated naive B cell
+      - "NTR:0000662"  # stimulated activated memory B cell
+      - "UBERON:0010754"  # germinal center
+      - "EFO:0002783"  # GM06990
+      - "EFO:0005333"  # GM08714
+      - "EFO:0005334"  # GM10248
+      - "EFO:0005335"  # GM10266
+      - "EFO:0005336"  # GM10847
+      - "EFO:0005353"  # GM12801
+      - "EFO:0005337"  # GM12864
+      - "EFO:0005338"  # GM12865
+      - "EFO:0005339"  # GM12866
+      - "EFO:0001159"  # GM12872
+      - "EFO:0001160"  # GM12873
+      - "EFO:0001161"  # GM12874
+      - "EFO:0001162"  # GM12875
+      - "EFO:0002784"  # GM12878
+      - "EFO:0002785"  # GM12891
+      - "EFO:0002786"  # GM12892
+      - "EFO:0005345"  # GM13976
+      - "EFO:0005346"  # GM13977
+      - "EFO:0005347"  # GM15510
+      - "EFO:0005332"  # GM18505
+      - "EFO:0002787"  # GM18507
+      - "EFO:0005348"  # GM18526
+      - "EFO:0005349"  # GM18951
+      - "EFO:0005350"  # GM19099
+      - "EFO:0005351"  # GM19193
+      - "EFO:0002788"  # GM19238
+      - "EFO:0002789"  # GM19239
+      - "EFO:0002790"  # GM19240
+      - "EFO:0005352"  # GM20000
+      - "CLO:0027146"  # GM19238
+      - "CLO:0027144"  # GM19239
+  - group: t_cell
+    family: blood_immune
+    curated: true
+    description: T cells and the Jurkat line
+    terms:
+      - "NTR:0000499"  # activated CD4-positive, alpha-beta memory T cell
+      - "NTR:0000495"  # activated CD4-positive, alpha-beta T cell
+      - "CL:0000896"  # activated CD4-positive, alpha-beta T cell
+      - "NTR:0004148"  # activated CD4-positive, CD25-positive, alpha-beta regulatory T cell
+      - "NTR:0000504"  # activated CD8-positive, alpha-beta memory T cell
+      - "CL:0000906"  # activated CD8-positive, alpha-beta T cell
+      - "NTR:0000660"  # activated effector memory CD4-positive, alpha-beta T cell
+      - "NTR:0000672"  # activated gamma-delta T cell
+      - "NTR:0000497"  # activated naive CD4-positive, alpha-beta T cell
+      - "NTR:0000502"  # activated naive CD8-positive, alpha-beta T cell
+      - "NTR:0000537"  # activated T-cell
+      - "NTR:0000633"  # activated T-helper 1 cell
+      - "NTR:0000635"  # activated T-helper 17 cell
+      - "NTR:0000634"  # activated T-helper 2 cell
+      - "NTR:0000670"  # activated T-helper 9 cell
+      - "CL:0000897"  # CD4-positive, alpha-beta memory T cell
+      - "NTR:0000498"  # CD4-positive, alpha-beta memory T cell
+      - "CL:0000624"  # CD4-positive, alpha-beta T cell
+      - "CL:0000792"  # CD4-positive, CD25-positive, alpha-beta regulatory T cell
+      - "CL:0000909"  # CD8-positive, alpha-beta memory T cell
+      - "NTR:0000503"  # CD8-positive, alpha-beta memory T cell
+      - "CL:0000625"  # CD8-positive, alpha-beta T cell
+      - "CL:0000904"  # central memory CD4-positive, alpha-beta T cell
+      - "CL:0000907"  # central memory CD8-positive, alpha-beta T cell
+      - "CL:0001044"  # effector CD4-positive, alpha-beta T cell
+      - "CL:0001050"  # effector CD8-positive, alpha-beta T cell
+      - "CL:0000905"  # effector memory CD4-positive, alpha-beta T cell
+      - "CL:0000913"  # effector memory CD8-positive, alpha-beta T cell
+      - "CL:0000895"  # naive thymus-derived CD4-positive, alpha-beta T cell
+      - "CL:0000900"  # naive thymus-derived CD8-positive, alpha-beta T cell
+      - "NTR:0000663"  # stimulated activated CD4-positive, alpha-beta T cell
+      - "NTR:0000669"  # stimulated activated CD8-positive, alpha-beta memory T cell
+      - "NTR:0000668"  # stimulated activated effector memory CD8-positive, alpha-beta T cell
+      - "NTR:0000667"  # stimulated activated naive CD8-positive, alpha-beta T cell
+      - "CL:0002038"  # T follicular helper cell
+      - "CL:0000084"  # T-cell
+      - "CL:0000545"  # T-helper 1 cell
+      - "CL:0000899"  # T-helper 17 cell
+      - "CL:0000546"  # T-helper 2 cell
+      - "CL:0001042"  # T-helper 22 cell
+      - "CL:0002061"  # T-helper 9 cell
+      - "NTR:0000664"  # stimulated activated naive CD4-positive, alpha-beta T cell
+      - "UBERON:0002370"  # thymus
+      - "CLO:0007045"  # Jurkat, Clone E6-1
+      - "EFO:0002796"  # Jurkat
+  - group: nk_cell
+    family: blood_immune
+    curated: true
+    description: natural killer cells and the NK-92 line
+    terms:
+      - "CL:0000623"  # natural killer cell
+      - "CL:0000823"  # immature natural killer cell
+      - "CLO:0008177"  # NK-92
+  - group: monocyte
+    family: blood_immune
+    curated: true
+    description: monocytes and the THP-1 line
+    terms:
+      - "CL:0001054"  # CD14-positive monocyte
+      - "CL:0000576"  # monocyte
+      - "EFO:0001253"  # THP-1
+  - group: macrophage
+    family: blood_immune
+    curated: true
+    description: macrophages
+    terms:
+      - "CL:0000235"  # macrophage
+      - "CL:0000863"  # inflammatory macrophage
+      - "CL:0000862"  # suppressor macrophage
+      - "CL:0000091"  # Kupffer cell
+  - group: dendritic_cell
+    family: blood_immune
+    curated: true
+    description: dendritic cells
+    terms:
+      - "CL:0000451"  # dendritic cell
+      - "NTR:0000505"  # dendritic cell
+      - "CL:0002399"  # CD1c-positive myeloid dendritic cell
+  - group: neutrophil
+    family: blood_immune
+    curated: true
+    description: neutrophils
+    terms:
+      - "CL:0000775"  # neutrophil
+  - group: haematopoietic_progenitor
+    family: blood_immune
+    curated: true
+    description: haematopoietic stem and progenitor cells
+    terms:
+      - "CL:0000037"  # hematopoietic stem cell
+      - "CL:2000095"  # cord blood hematopoietic stem cell
+      - "CL:0001059"  # common myeloid progenitor, CD34-positive
+      - "CL:0000837"  # hematopoietic multipotent progenitor cell
+  - group: megakaryocyte
+    family: blood_immune
+    curated: true
+    description: megakaryocytes and the CMK line
+    terms:
+      - "CL:0000556"  # megakaryocyte
+      - "CL:0000553"  # megakaryocyte progenitor cell
+      - "EFO:0003037"  # CMK
+  - group: erythroid
+    family: erythroid
+    curated: true
+    description: erythroid precursors and erythroid model lines
+    terms:
+      - "CL:0000765"  # erythroblast
+      - "CL:0000038"  # erythroid progenitor cell
+      - "NTR:0000752"  # HUDEP-2
+      - "EFO:0002067"  # K562
+  - group: hepatocyte
+    family: liver
+    curated: true
+    description: hepatocytes, liver tissue and hepatocyte model lines
+    terms:
+      - "CL:0000182"  # hepatocyte
+      - "UBERON:0002107"  # liver
+      - "UBERON:0001114"  # right lobe of liver
+      - "UBERON:0001115"  # left lobe of liver
+      - "EFO:0001187"  # HepG2
+      - "EFO:0005384"  # HuH-7
+      - "EFO:0005704"  # HuH-7.5
+  - group: adipocyte
+    family: adipose
+    curated: true
+    description: adipocytes and adipose tissue
+    terms:
+      - "CL:0000136"  # adipocyte
+      - "CL:0000448"  # white fat cell
+      - "UBERON:0001013"  # adipose tissue
+      - "UBERON:0014455"  # subcutaneous abdominal adipose tissue
+      - "UBERON:0002190"  # subcutaneous adipose tissue
+      - "UBERON:0010414"  # omental fat pad
+      - "UBERON:0015143"  # mesenteric fat pad
+  - group: pancreatic_islet
+    family: pancreas
+    curated: true
+    description: pancreatic islets and beta cells
+    terms:
+      - "UBERON:0000016"  # endocrine pancreas
+      - "UBERON:0000006"  # islet of Langerhans
+      - "CL:0000169"  # type B pancreatic cell
