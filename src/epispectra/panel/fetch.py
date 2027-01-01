@@ -68,6 +68,9 @@ class Convention:
     z: tuple[str, ...] = ()  # names of a z column, used only without beta and odds_ratio
     markers: tuple[str, ...] = ()
     uses_hm: bool = False
+    # A column that may stand in for that of p. M0 has no key for it, so it is then
+    # only accepted with an effect and its standard error, from which z comes.
+    instead_of_p: str = ""
 
 
 _HM_MARKERS = ("hm_code", "hm_coordinate_conversion")  # present in both harmonised forms
@@ -87,6 +90,7 @@ _SSF_OPTIONAL = {
     "info": "info",
 }
 _SSF_Z = ("z-score", "zscore")
+_NEG_LOG_P = "neg_log_10_p_value"
 
 # In the order in which they are tried.
 CONVENTIONS: tuple[Convention, ...] = (
@@ -108,8 +112,15 @@ CONVENTIONS: tuple[Convention, ...] = (
         optional={"se": "standard_error", "n": "n", "info": "info"},
         uses_hm=True,
     ),
-    Convention("harmonised_gwas_ssf", _SSF, _SSF_OPTIONAL, z=_SSF_Z, markers=_HM_MARKERS),
-    Convention("gwas_ssf", _SSF, _SSF_OPTIONAL, z=_SSF_Z),
+    Convention(
+        "harmonised_gwas_ssf",
+        _SSF,
+        _SSF_OPTIONAL,
+        z=_SSF_Z,
+        markers=_HM_MARKERS,
+        instead_of_p=_NEG_LOG_P,
+    ),
+    Convention("gwas_ssf", _SSF, _SSF_OPTIONAL, z=_SSF_Z, instead_of_p=_NEG_LOG_P),
 )
 
 
@@ -122,13 +133,20 @@ def match_header(header: Sequence[str]) -> tuple[str, dict[str, str]] | None:
     for convention in CONVENTIONS:
         if hm and not convention.uses_hm:
             continue
-        if not set(convention.required.values()) <= names:
+        required = dict(convention.required)
+        without_p = required["p"] not in names and convention.instead_of_p in names
+        if without_p:
+            del required["p"]
+        if not set(required.values()) <= names:
             continue
         if convention.markers and not names.intersection(convention.markers):
             continue
-        columns = dict(convention.required)
+        columns = required
         columns |= {key: name for key, name in convention.optional.items() if name in names}
-        if "beta" not in columns and "odds_ratio" not in columns:
+        effect = "beta" in columns or "odds_ratio" in columns
+        if without_p and not (effect and "se" in columns):
+            continue
+        if not effect:
             found = [name for name in convention.z if name in names]
             if not found:
                 continue

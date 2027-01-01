@@ -11,14 +11,20 @@ from html import escape
 from pathlib import Path
 
 import httpx
+import polars as pl
 import pytest
 import yaml
 from click.testing import Result
+from polars.testing import assert_frame_equal
 from typer.testing import CliRunner
 
 from epispectra.cli import app
+from epispectra.config import InputConfig
+from epispectra.m0.harmonize import harmonize, read_sumstats
+from epispectra.m0.refseq import RefGenome
 from epispectra.panel.fetch import FetchResult, fetch_panel, match_header
 from epispectra.panel.traits import TRAIT_COLUMNS, PanelTrait
+from tests.fixtures.sumstats import SynthLocus, synth_sumstats
 from tests.panel.conftest import make_trait
 
 ROOT = "https://ftp.ebi.ac.uk/pub/databases/gwas/summary_statistics/GCST000001-GCST001000"
@@ -49,6 +55,7 @@ HM_HEADER = (
     *SSF_HEADER,
     "odds_ratio",
 )
+NEG_LOG_HEADER = tuple(n if n != "p_value" else "neg_log_10_p_value" for n in SSF_HEADER)
 
 
 def _file(header: Sequence[str], separator: str = "\t") -> bytes:
@@ -295,12 +302,57 @@ def test_conventions() -> None:
     assert match_header(z_only) == ("gwas_ssf", ssf | {"z": "z-score"})
 
 
+@pytest.mark.parametrize("effect", ["beta", "odds_ratio"])
+@pytest.mark.parametrize(
+    ("markers", "name"), [([], "gwas_ssf"), (["hm_code"], "harmonised_gwas_ssf")]
+)
+def test_a_negative_log_p_is_not_needed(effect: str, markers: list[str], name: str) -> None:
+    header = [n if n != "beta" else effect for n in NEG_LOG_HEADER] + markers
+    matched = match_header(header)
+    assert matched is not None and matched[0] == name
+    assert "p" not in matched[1] and matched[1][effect] == effect
+    assert matched[1]["se"] == "standard_error"
+
+
+def test_a_negative_log_file_harmonises_like_one_with_p(tmp_path: Path, genome: RefGenome) -> None:
+    frame = synth_sumstats(genome, [SynthLocus("chr1", 1_000_000, 8.0)], n_background=200)
+    frame = frame.with_columns(
+        # One row without a standard error, which only a p-value could have kept.
+        standard_error=pl.when(pl.int_range(pl.len()) == 0).then(None).otherwise("standard_error")
+    )
+    negative = frame.with_columns(neg_log_10_p_value=-pl.col("p_value").log10()).drop("p_value")
+    tables, dropped = [], []
+    for label, data in (("p", frame), ("neg", negative)):
+        path = tmp_path / f"{label}.tsv"
+        data.write_csv(path, separator="\t")
+        matched = match_header(data.columns)
+        assert matched is not None, label
+        cfg = InputConfig(
+            sumstats=path,
+            build="hg38",
+            trait_type="quantitative",
+            n_total=100_000,
+            case_fraction=None,
+            ancestry="EAS",
+        )
+        table, counts = harmonize(read_sumstats(path, matched[1]), cfg, genome, None)
+        tables.append(table)
+        dropped.append(counts)
+    with_p, without_p = tables
+    assert without_p.height > 500 and dropped[1]["no_usable_statistic"] == 1
+    assert "no_usable_statistic" not in dropped[0]
+    assert_frame_equal(with_p.join(without_p.select("variant_id"), on="variant_id"), without_p)
+
+
 @pytest.mark.parametrize(
     "header",
     [
         ["SNP", "CHR", "BP", "A1", "A2", "BETA", "SE", "P"],
-        # M0 has no key for a negative log p-value.
-        [n if n != "p_value" else "neg_log_10_p_value" for n in SSF_HEADER],
+        # Without an effect and its standard error, z would have to come from p.
+        _without(NEG_LOG_HEADER, "standard_error"),
+        [n if n != "beta" else "z-score" for n in NEG_LOG_HEADER],
+        # The old harmonised form is recognised with p_value only.
+        [n if n != "p_value" else "neg_log_10_p_value" for n in HM_HEADER],
         [n if n != "beta" else "hazard_ratio" for n in SSF_HEADER],
         # The old harmonised columns without one of them: the submitted columns beside
         # them are on the submitted build and must not be taken instead.
