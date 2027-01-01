@@ -261,7 +261,8 @@ def test_enrichment_is_seeded(mini):
     other = group_enrichment(bf, bundle, seed=8)
     assert other["enrichment"].equals(table["enrichment"])
     assert not other.select("ci_low", "ci_high").equals(table.select("ci_low", "ci_high"))
-    assert table.columns == ["group", "enrichment", "ci_low", "ci_high", "n_loci"]
+    assert table.columns == ["group", "enrichment", "ci_low", "ci_high", "select_low", "n_loci"]
+    assert table["select_low"].drop_nulls().len() > 0
     assert table["group"].to_list() == ["b_cell", "hepatocyte", "t_cell"]
     assert table["n_loci"].to_list() == [12, 12, 12]
 
@@ -310,19 +311,117 @@ def test_enrichment_without_a_locus(mini):
     table = group_enrichment(_two_loci(mini).clear(), bundle)
     assert table["group"].to_list() == ["b_cell", "hepatocyte", "t_cell"]
     assert table["n_loci"].to_list() == [0, 0, 0]
-    assert table.select("enrichment", "ci_low", "ci_high").null_count().row(0) == (3, 3, 3)
+    bounds = table.select("enrichment", "ci_low", "ci_high", "select_low")
+    assert bounds.null_count().row(0) == (3, 3, 3, 3)
     assert table.schema == group_enrichment(_two_loci(mini), bundle).schema
     assert choose_groups("auto", table, bundle) == (["all"], ["context_unresolved"])
 
 
+def _spot_loci(mini: MiniBundle, loci: Sequence[Sequence[tuple[str, float]]]) -> pl.DataFrame:
+    """An ``m1_bf`` frame of loci given as (spot name, ``alpha_uniform``) pairs."""
+    rows = []
+    for number, places in enumerate(loci):
+        for key, alpha in places:
+            chrom, pos = mini.spots[key]
+            rows.append((f"locus{number:03d}", f"{chrom}:{pos}:A:C", chrom, pos, alpha))
+    schema = ["locus_id", "variant_id", "chrom", "pos", "alpha_uniform"]
+    return pl.DataFrame(rows, schema=schema, orient="row")
+
+
+def _on_the_enhancer(mini: MiniBundle, alphas: Sequence[float]) -> pl.DataFrame:
+    """Loci with ``alpha`` on a variant that is active in b_cell only, the rest outside."""
+    return _spot_loci(mini, [[("active_enhancer", a), ("no_ccre", 1 - a)] for a in alphas])
+
+
+def _direct_select_low(
+    bf: pl.DataFrame, bundle: Bundle, groups: Sequence[str], n_boot: int, seed: int
+) -> dict[str, float]:
+    """The definition of ``select_low`` written out; it holds the eligible groups only."""
+    bf = bf.sort("locus_id", "variant_id").with_columns(ref=pl.lit("A"))
+    n_loci = bf["locus_id"].n_unique()
+    draws = np.random.default_rng(seed).integers(0, n_loci, size=(n_boot, n_loci))
+
+    def se(a: Any, f: Any) -> float:
+        return float(np.std(a / a.mean() - f / f.mean(), ddof=1) / np.sqrt(n_loci))
+
+    logs, errors, deviations = {}, {}, []
+    for group in groups:
+        on = annotate_context(bf, bundle, [group])["ctx_active"] >= 0.5
+        per_locus = (
+            bf.with_columns(on=on)
+            .group_by("locus_id")
+            .agg((pl.col("alpha_uniform") * pl.col("on")).sum().alias("a"), f=pl.col("on").mean())
+            .sort("locus_id")
+        )
+        a, f = per_locus["a"].to_numpy(), per_locus["f"].to_numpy()
+        if a.sum() == 0 or any(a[d].sum() == 0 for d in draws):
+            continue
+        replicates = np.array([np.log(a[d].mean() / f[d].mean()) for d in draws])
+        replicate_errors = np.array([se(a[d], f[d]) for d in draws])
+        if np.ptp(replicates) <= 1e-12 or min(se(a, f), replicate_errors.min()) <= 1e-12:
+            continue
+        logs[group] = np.log(a.mean() / f.mean())
+        errors[group] = se(a, f)
+        deviations.append((replicates - logs[group]) / replicate_errors)
+    c = np.quantile(np.max(deviations, axis=0), 0.975)
+    return {group: float(np.exp(logs[group] - c * errors[group])) for group in logs}
+
+
+def test_select_low_of_one_eligible_group(mini):
+    bundle = Bundle(mini.root)
+    bf = _on_the_enhancer(mini, [0.9, 0.5, 0.8, 0.3, 0.7, 0.6, 0.95, 0.2, 0.85, 0.4, 0.75])
+    table = group_enrichment(bf, bundle, n_boot=500, seed=3)
+    b_cell, hepatocyte, t_cell = table.iter_rows(named=True)
+    assert hepatocyte["select_low"] is None and t_cell["select_low"] is None
+    expected = _direct_select_low(bf, bundle, ["b_cell"], 500, 3)["b_cell"]
+    assert b_cell["select_low"] == pytest.approx(expected)
+
+
+def test_select_low_takes_one_maximum_over_the_groups(mini):
+    bundle = Bundle(mini.root)
+    bf = bf_with_causals_in(mini, None, n_loci=60, seed=5)
+    table = group_enrichment(bf, bundle, n_boot=300, seed=5)
+    expected = _direct_select_low(bf, bundle, table["group"].to_list(), 300, 5)
+    assert len(expected) == 3
+    assert dict(table.select("group", "select_low").iter_rows()) == pytest.approx(expected)
+
+
+def test_select_low_is_null_with_a_replicate_of_zero(mini):
+    # Every locus has an active variant; the posterior on it is zero in the second one.
+    table = group_enrichment(_on_the_enhancer(mini, [0.8, 0.0]), Bundle(mini.root))
+    b_cell = table.row(0, named=True)
+    assert b_cell["enrichment"] == pytest.approx(0.8) and b_cell["ci_low"] == 0.0
+    assert b_cell["select_low"] is None
+
+
+def test_select_low_is_null_for_a_ratio_that_is_constant_up_to_rounding(mini):
+    """No causal is active in t_cell here, and the other variants have equal shares."""
+    bundle = Bundle(mini.root)
+    table = group_enrichment(bf_with_causals_in(mini, None, n_loci=40, seed=109), bundle)
+    t_cell = table.row(by_predicate=pl.col("group") == "t_cell", named=True)
+    assert t_cell["ci_high"] - t_cell["ci_low"] < 1e-12
+    assert t_cell["select_low"] is None
+    assert table.row(by_predicate=pl.col("group") == "hepatocyte", named=True)["select_low"] > 0
+
+
+def test_select_low_is_null_with_a_zero_standard_error(mini):
+    bundle = Bundle(mini.root)
+    # Equal loci: the standard error of the estimate is zero.
+    same = group_enrichment(_on_the_enhancer(mini, [0.7] * 12), bundle).row(0, named=True)
+    assert same["enrichment"] == pytest.approx(1.4) and same["select_low"] is None
+    # Three loci: some replicate holds one of them three times and has no spread.
+    few = group_enrichment(_on_the_enhancer(mini, [0.9, 0.6, 0.3]), bundle).row(0, named=True)
+    assert few["ci_low"] < few["ci_high"] and few["select_low"] is None
+
+
 def _enrichment(*rows: tuple[str, float | None, float | None]) -> pl.DataFrame:
-    """A table of (group, enrichment, ci_low) rows over 40 loci."""
+    """A table of (group, enrichment, select_low) rows over 40 loci."""
     return pl.DataFrame(
         [(*row, 40) for row in rows],
         schema={
             "group": pl.String,
             "enrichment": pl.Float64,
-            "ci_low": pl.Float64,
+            "select_low": pl.Float64,
             "n_loci": pl.UInt32,
         },
         orient="row",
@@ -333,10 +432,14 @@ def test_choose_groups(mini):
     bundle = Bundle(mini.root)
     table = _enrichment(("b_cell", 2.0, 1.1), ("hepatocyte", 3.0, 1.0), ("t_cell", 2.5, 1.2))
     assert choose_groups("auto", table, bundle) == (["t_cell"], ["context_auto_selected"])
+    tied = _enrichment(("t_cell", 2.0, 1.5), ("b_cell", 2.0, 1.1))
+    assert choose_groups("auto", tied, bundle) == (["b_cell"], ["context_auto_selected"])
     assert choose_groups("all", table, bundle) == (["all"], [])
     assert choose_groups(["t_cell", "b_cell"], table, bundle) == (["b_cell", "t_cell"], [])
     nothing = _enrichment(("b_cell", None, None), ("t_cell", 5.0, 0.9))
     assert choose_groups("auto", nothing, bundle) == (["all"], ["context_unresolved"])
+    empty = _enrichment(("b_cell", 2.0, 1.1)).clear()
+    assert choose_groups("auto", empty, bundle) == (["all"], ["context_unresolved"])
     with pytest.raises(BundleError, match="b_cell"):
         choose_groups(["bcell"], table, bundle)
 
@@ -357,8 +460,23 @@ def test_auto_needs_ten_loci(mini):
         (10, (["b_cell"], ["context_auto_selected"])),
     ):
         table = group_enrichment(bf_with_causals_in(mini, "b_cell", n_loci, seed=1), bundle)
-        assert table.row(0, named=True)["ci_low"] > 1  # the signal is there either way
+        assert table.row(0, named=True)["select_low"] > 1  # the signal is there either way
         assert choose_groups("auto", table, bundle) == expected
+
+
+def _auto_choice(mini: MiniBundle, group: str | None, seed: int) -> list[str]:
+    bundle = Bundle(mini.root)
+    table = group_enrichment(bf_with_causals_in(mini, group, n_loci=40, seed=seed), bundle)
+    return choose_groups("auto", table, bundle)[0]
+
+
+def test_auto_rarely_selects_without_a_signal(mini):
+    selected = [seed for seed in range(40) if _auto_choice(mini, None, seed) != ["all"]]
+    assert len(selected) <= 2, selected
+
+
+def test_auto_selects_a_planted_group_with_other_seeds(mini):
+    assert [_auto_choice(mini, "b_cell", seed) for seed in range(5)] == [["b_cell"]] * 5
 
 
 # --- run ------------------------------------------------------------------------
@@ -422,6 +540,7 @@ def test_run_with_named_groups_still_writes_the_enrichment(tmp_path, mini):
     ctx = _context(tmp_path, mini, _two_loci(mini).with_columns(log_bf=pl.lit(0.0)), ["t_cell"])
     record = run(ctx)
     assert record.warnings == []
+    assert "select_low" in pl.read_parquet(ctx.path("m3_enrichment.parquet")).columns
     assert ctx.read_json("m3_groups.json") == {
         "requested": ["t_cell"],
         "groups": ["t_cell"],

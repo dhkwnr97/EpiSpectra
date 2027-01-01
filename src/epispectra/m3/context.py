@@ -38,11 +38,15 @@ _MARKS = ("access", "h3k27ac", "h3k4me1", "h3k4me3", "h3k27me3", "ctcf")
 _ACTIVE_MARKS = ("access", "h3k27ac")  # ctx_active is the larger of the two
 _BF_KEYS = ("locus_id", "variant_id", "chrom", "pos", "alpha_uniform")
 _QUANTILES = (0.025, 0.975)
+_SELECT_LEVEL = 0.975  # one-sided, for all groups at once
+# A standard error, or a range of ln(enrichment), at or below this is rounding noise.
+_ZERO = 1e-12
 _ENRICHMENT_SCHEMA: dict[str, type[pl.DataType]] = {
     "group": pl.String,
     "enrichment": pl.Float64,
     "ci_low": pl.Float64,
     "ci_high": pl.Float64,
+    "select_low": pl.Float64,
     "n_loci": pl.UInt32,
 }
 
@@ -219,19 +223,74 @@ def annotate_context(variants: pl.DataFrame, bundle: Bundle, groups: Sequence[st
     )
 
 
+def _delta_se(a: NDArray[np.float64], f: NDArray[np.float64]) -> NDArray[np.float64]:
+    """Delta-method standard error of ln(mean(a) / mean(f)) over the loci (last axis)."""
+    u = a / a.mean(axis=-1, keepdims=True) - f / f.mean(axis=-1, keepdims=True)
+    return u.std(axis=-1, ddof=1) / np.sqrt(a.shape[-1])
+
+
+def _studentized(
+    a: NDArray[np.float64], f: NDArray[np.float64], draws: NDArray[np.int64]
+) -> tuple[float, float, NDArray[np.float64]] | None:
+    """ln of the enrichment, its standard error and the replicates' studentized deviations.
+
+    ``a`` and ``f`` are the numerator and denominator of each locus and ``draws`` the
+    loci of each replicate. None for a group without a bound: the estimate or a
+    replicate is not a positive number, the replicates do not differ, or a standard
+    error is zero.
+    """
+    if a.size < 2 or a.sum() <= 0 or f.sum() <= 0:
+        return None
+    a_drawn, f_drawn = a[draws], f[draws]
+    # A positive numerator implies an active variant, so the denominator is positive too.
+    if not np.all(a_drawn.sum(axis=1) > 0):
+        return None
+    log_point = float(np.log(a.sum() / f.sum()))
+    logs = np.log(a_drawn.sum(axis=1) / f_drawn.sum(axis=1))
+    se = float(_delta_se(a, f))
+    se_drawn = _delta_se(a_drawn, f_drawn)
+    if np.ptp(logs) <= _ZERO or se <= _ZERO or np.any(se_drawn <= _ZERO):
+        return None
+    return log_point, se, (logs - log_point) / se_drawn
+
+
+def _simultaneous_low(
+    studentized: Sequence[tuple[float, float, NDArray[np.float64]] | None],
+) -> list[float | None]:
+    """Lower bounds that hold for all groups at once: a bootstrap-t maximum over them.
+
+    One quantile of the largest studentized deviation of each replicate serves every
+    group. The replicates of all groups must come from the same resampled loci.
+    """
+    deviations = [group[2] for group in studentized if group is not None]
+    if not deviations:
+        return [None] * len(studentized)
+    critical = np.quantile(np.max(deviations, axis=0), _SELECT_LEVEL)
+    return [
+        None if group is None else float(np.exp(group[0] - critical * group[1]))
+        for group in studentized
+    ]
+
+
 def group_enrichment(
     bf: pl.DataFrame,
     bundle: Bundle,
     active: float = 0.5,
-    n_boot: int = 200,
+    n_boot: int = 2000,
     seed: int = 20270101,
 ) -> pl.DataFrame:
     """Enrichment of ``alpha_uniform`` on the active elements of each group but ``all``.
 
     The ratio of two means over loci: the posterior on variants whose ``ctx_active`` in
-    the group is at least ``active``, and the fraction of such variants. The interval
-    holds the 2.5% and 97.5% quantiles over resamples of the loci. A value is null
+    the group is at least ``active``, and the fraction of such variants. A value is null
     where its denominator is zero.
+
+    ``ci_low`` and ``ci_high`` are percentile intervals of each group on its own, the
+    2.5% and 97.5% quantiles over resamples of the loci; they are not corrected for the
+    number of groups. ``select_low`` is a one-sided 97.5% lower bound that holds for all
+    groups at once (bootstrap-t maximum over the groups on the log scale). It is null
+    for a group that has a replicate of zero or without an active variant, the same
+    ratio in every replicate, or a zero standard error.
 
     ``bf`` is the ``m1_bf`` table. Without a ``ref`` column the reference allele is read
     from ``variant_id`` (``chr:pos:ref:alt``).
@@ -249,15 +308,16 @@ def group_enrichment(
     # The same resamples for every group. There is nothing to draw without a locus.
     draws = rng.integers(0, n_loci, size=(n_boot, n_loci)) if n_loci else None
 
-    rows: list[tuple[str, float | None, float | None, float | None, int]] = []
-    for group in sorted(bundle.groups()["group"].to_list()):
-        if group == "all":
-            continue
+    names = sorted(group for group in bundle.groups()["group"].to_list() if group != "all")
+    estimates: list[tuple[float | None, float | None, float | None]] = []
+    studentized: list[tuple[float, float, NDArray[np.float64]] | None] = []
+    for group in names:
         values = _mark_values(bundle, idx, [group], _ACTIVE_MARKS)
         on = values.select(_ctx_active() >= active).to_series().to_numpy()
-        posterior = np.bincount(locus, weights=alpha * on, minlength=n_loci)
+        posterior = np.bincount(locus, weights=alpha * on, minlength=n_loci).astype(np.float64)
         fraction = np.bincount(locus, weights=on, minlength=n_loci) / size
         enrichment = low = high = None
+        bootstrap_t = None
         if draws is not None and fraction.sum() > 0:
             enrichment = float(posterior.sum() / fraction.sum())
             denominator = fraction[draws].sum(axis=1)
@@ -265,7 +325,16 @@ def group_enrichment(
             if kept.any():
                 ratios = posterior[draws].sum(axis=1)[kept] / denominator[kept]
                 low, high = (float(q) for q in np.quantile(ratios, _QUANTILES))
-        rows.append((group, enrichment, low, high, n_loci))
+            bootstrap_t = _studentized(posterior, fraction, draws)
+        estimates.append((enrichment, low, high))
+        studentized.append(bootstrap_t)
+
+    rows = [
+        (group, *estimate, bound, n_loci)
+        for group, estimate, bound in zip(
+            names, estimates, _simultaneous_low(studentized), strict=True
+        )
+    ]
     return pl.DataFrame(rows, schema=_ENRICHMENT_SCHEMA, orient="row")
 
 
@@ -278,15 +347,17 @@ def choose_groups(
 
     A list of names that contains ``all`` means ``all``.
 
-    ``"auto"`` takes the group with the largest enrichment among those whose interval
-    lies above 1 (of equal ones the first by name), and ``all`` if there is none or the
-    table covers fewer than ``AUTO_MIN_LOCI`` loci.
+    ``"auto"`` takes the group with the largest enrichment among those whose
+    ``select_low`` is above 1 (of equal ones the first by name), and ``all`` if there
+    is none or the table covers fewer than ``AUTO_MIN_LOCI`` loci. Selection uses
+    ``select_low`` because the per-group interval would select a wrong group under the
+    null at a rate that grows with the number of groups.
     """
     if cfg_groups != "auto":
         return _without_redundant(bundle.resolve_groups(cfg_groups)), []
-    above = enrichment.filter((pl.col("n_loci") >= AUTO_MIN_LOCI) & (pl.col("ci_low") > 1)).sort(
-        "enrichment", "group", descending=[True, False]
-    )
+    above = enrichment.filter(
+        (pl.col("n_loci") >= AUTO_MIN_LOCI) & (pl.col("select_low") > 1)
+    ).sort("enrichment", "group", descending=[True, False])
     if above.is_empty():
         return ["all"], ["context_unresolved"]
     return [above["group"][0]], ["context_auto_selected"]
