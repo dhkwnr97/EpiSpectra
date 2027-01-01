@@ -1,0 +1,55 @@
+# The test bodies are kept verbatim from the task brief, which leaves parameters unannotated.
+# pyright: reportMissingParameterType=false, reportUnknownParameterType=false
+import math
+
+import numpy as np
+import pytest
+from scipy.special import logsumexp
+
+from epispectra.core.eb import bootstrap_theta, fit_theta, loglik_and_grad, mean_log_marginal
+from epispectra.core.theta import BOUNDS, LOCAL, LOOKUP, PRESPECIFIED
+from tests.fixtures.simulate import simulate_batch
+
+
+def test_gradient_matches_finite_difference():        # spec test 6
+    b = simulate_batch(40, 30, {"ctx_active": 0.7, "e2g_linked": -0.3, "coding_splice": 1.1}, seed=3)
+    th, h = np.array([0.4, -0.2, 0.9]), 1e-5
+    _, g = loglik_and_grad(th, b)
+    num = np.array([(loglik_and_grad(th + h * e, b)[0] - loglik_and_grad(th - h * e, b)[0]) / (2 * h)
+                    for e in np.eye(3)])
+    assert np.allclose(g, num, rtol=1e-6, atol=1e-8)
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("true", [0.0, 1.0])
+def test_recovers_theta(true):                        # spec test 7
+    b = simulate_batch(2000, 50, {"ctx_active": true}, seed=11)
+    start = [{"ctx_active": 0.0}]
+    fit = fit_theta(b, ["ctx_active"], {}, start, ridge_lambda=0.0)
+    boot = bootstrap_theta(b, ["ctx_active"], {}, start, ridge_lambda=0.0, n_boot=200, seed=20270101)
+    se = boot[:, 0].std(ddof=1)
+    assert fit.converged and se < 0.1
+    assert abs(fit.theta["ctx_active"] - true) <= 4 * se
+
+
+def test_fixed_weights_are_untouched():               # spec test 13
+    b = simulate_batch(100, 40, dict(PRESPECIFIED), seed=5)
+    fixed = {k: PRESPECIFIED[k] for k in LOOKUP}
+    starts = [{k: 0.0 for k in LOCAL}, {k: PRESPECIFIED[k] for k in LOCAL}]
+    fit = fit_theta(b, list(LOCAL), fixed, starts)
+    assert all(fit.theta[k] == PRESPECIFIED[k] for k in LOOKUP)
+    assert all(BOUNDS[k][0] <= fit.theta[k] <= BOUNDS[k][1] for k in LOCAL)
+
+
+def test_bootstrap_is_seeded_and_grouped():
+    b = simulate_batch(60, 20, {"ctx_active": 0.5}, seed=7)
+    g = np.repeat(np.arange(6), 10)
+    args = (b, ["ctx_active"], {}, [{"ctx_active": 0.0}])
+    x = bootstrap_theta(*args, n_boot=20, seed=1, groups=g)
+    assert x.shape == (20, 1) and np.array_equal(x, bootstrap_theta(*args, n_boot=20, seed=1, groups=g))
+
+
+def test_marginal_at_zero_theta():
+    b = simulate_batch(10, 25, {"ctx_active": 0.0}, seed=9)
+    expect = np.mean([logsumexp(b.log_bf[i:j]) - math.log(j - i) for i, j in zip(b.offsets[:-1], b.offsets[1:])])  # noqa: B905  # pyright: ignore[reportOperatorIssue]
+    assert math.isclose(mean_log_marginal(np.zeros(1), b), expect, rel_tol=1e-12)
