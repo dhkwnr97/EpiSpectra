@@ -341,6 +341,30 @@ def _write_motifs(directory: Path) -> None:
     )
 
 
+def _write_recipe(root: Path) -> None:
+    """A recipe of the right form; its sources do not exist."""
+    columns = {"chrom": "chr", "start": "start", "end": "end", "gene_id": "gene", "score": "score"}
+    recipe = {
+        "schema": 1,
+        "epispectra_version": "mini",
+        "motifs": {"release": "mini"},
+        "signals": {
+            "top_k": 3,
+            "matrices": {
+                "access": {
+                    "source": "https://example.org/dnase.txt.gz",
+                    "layout": {"key_kind": "ccre", "key_column": 0},
+                    "columns": {"label": "MINI"},
+                }
+            },
+        },
+        "e2g": {"threshold": 0.5, "layout": columns, "files": {}},
+    }
+    (root / "build_recipe.json").write_text(
+        json.dumps(recipe, indent=2, sort_keys=True) + "\n", encoding="utf-8", newline="\n"
+    )
+
+
 def _write_manifest(root: Path, major: int) -> None:
     files = {
         path.relative_to(root).as_posix(): {
@@ -469,5 +493,6 @@ def make_mini_bundle(dir: Path, genome: RefGenome, seed: int = 0, major: int = 2
         json.dumps(transform, indent=2) + "\n", encoding="utf-8", newline="\n"
     )
     _write_motifs(root / "motifs")
+    _write_recipe(root)
     _write_manifest(root, major)
     return MiniBundle(root=root, spots=spots)

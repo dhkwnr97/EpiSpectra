@@ -16,6 +16,7 @@ from pathlib import Path
 
 from epispectra.bundle.manifest import (
     MANIFEST_NAME,
+    RECIPE_NAME,
     REQUIRED_FILES,
     SUPPORTED_BUNDLE_MAJOR,
     BundleFile,
@@ -32,10 +33,10 @@ from epispectra.core.theta import prespecified_theta, save_theta_frozen
 from epispectra.provenance import sha256_file
 
 _THETA_NAME = "theta_frozen.json"
-_OPTIONAL = ("ccre_signal/", "compartments.parquet")
-_EXTRA = ("ag_transform.json", "panel/", "validation/")
+DEFAULT_OPTIONAL = ("ccre_signal/", "compartments.parquet")
+_EXTRA = (RECIPE_NAME, "ag_transform.json", "panel/", "validation/")
 # Component of the source list -> the bundle paths that are made from it.
-_COMPONENT_PATHS: dict[str, tuple[str, ...]] = {
+COMPONENT_PATHS: dict[str, tuple[str, ...]] = {
     "ccre": ("ccre.parquet",),
     "signals": ("ccre_signal/", "ccre_group_signal.parquet", "ccre_top_biosamples.parquet"),
     "e2g": ("e2g_links/",),
@@ -43,7 +44,7 @@ _COMPONENT_PATHS: dict[str, tuple[str, ...]] = {
     "genes": ("genes.parquet", "tss.parquet", "exons.parquet", "splice_sites.parquet"),
     "motifs": ("motifs/",),
 }
-_NEVER_SHIPPED = "reference"
+NEVER_SHIPPED = "reference"
 _SIGNAL_NAME = re.compile(rf"ccre_signal/({'|'.join(BUILT_MARKS)})/[^/]+\.u8\.zst")
 # Left by editors, file managers and interrupted writes or downloads.
 _LEFTOVER_SUFFIXES = (".tmp", ".part")
@@ -103,12 +104,12 @@ def _is_allowed(name: str, optional: Sequence[str]) -> bool:
         return name.endswith(".parquet") and LINK_FILE_STEM.fullmatch(stem) is not None
     if name in REQUIRED_FILES:
         return True
-    return covers([*_OPTIONAL, *optional, *_EXTRA], name)
+    return covers([*DEFAULT_OPTIONAL, *optional, *_EXTRA], name)
 
 
 def _component_of(name: str) -> str | None:
     """The component of the source list that a bundle file is made from, if any."""
-    for component, paths in _COMPONENT_PATHS.items():
+    for component, paths in COMPONENT_PATHS.items():
         if covers(paths, name):
             return component
     return None
@@ -126,7 +127,7 @@ def _by_component(sources: Sequence[Source]) -> dict[str, list[Source]]:
     found: dict[str, list[Source]] = {}
     for row in sorted(sources, key=lambda s: (s.component, s.source, s.accession_or_url)):
         found.setdefault(row.component, []).append(row)
-    unknown = sorted(set(found) - set(_COMPONENT_PATHS) - {_NEVER_SHIPPED})
+    unknown = sorted(set(found) - set(COMPONENT_PATHS) - {NEVER_SHIPPED})
     if unknown:
         raise ValueError(f"unknown component in the source list: {', '.join(unknown)}")
     return found
@@ -135,7 +136,7 @@ def _by_component(sources: Sequence[Source]) -> dict[str, list[Source]]:
 def _fetch_entry(component: str, rows: Sequence[Source]) -> FetchComponent:
     return FetchComponent(
         component=component,
-        paths=list(_COMPONENT_PATHS[component]),
+        paths=list(COMPONENT_PATHS[component]),
         sources=[
             SourceFile(
                 source=row.source,
@@ -215,7 +216,7 @@ def assemble(
     out_dir: Path,
     version: str,
     sources: Path,
-    optional: Sequence[str] = _OPTIONAL,
+    optional: Sequence[str] = DEFAULT_OPTIONAL,
 ) -> Path:
     """Write the bundle of ``work_dir`` to ``out_dir`` and return ``out_dir``.
 
@@ -237,14 +238,14 @@ def assemble(
     shipped = {
         component
         for component, rows in components.items()
-        if component != _NEVER_SHIPPED and all(row.redistribution == "yes" for row in rows)
+        if component != NEVER_SHIPPED and all(row.redistribution == "yes" for row in rows)
     }
     names = _select_names(found, components, shipped)
 
     fetched = [
         _fetch_entry(component, rows)
         for component, rows in sorted(components.items())
-        if component != _NEVER_SHIPPED and component not in shipped
+        if component != NEVER_SHIPPED and component not in shipped
     ]
 
     out_dir.parent.mkdir(parents=True, exist_ok=True)

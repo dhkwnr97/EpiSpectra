@@ -8,8 +8,9 @@ every file below that directory. It may not cover a required file.
 
 A usable bundle holds ``REQUIRED_FILES``. A component that may not be redistributed is
 not in the download: ``fetch_from_source`` names it, the paths it produces and its
-source files. The files that are then built locally are listed in ``local_files.json``,
-which has the form of ``files``.
+source files, and ``build_recipe.json``, which has to be shipped then, says how they are
+built. The files that are then built locally are listed in ``local_files.json``, which
+has the form of ``files``.
 """
 
 import json
@@ -31,6 +32,7 @@ from epispectra.provenance import sha256_file
 SUPPORTED_BUNDLE_MAJOR = 2
 MANIFEST_NAME = "bundle_manifest.json"
 LOCAL_FILES_NAME = "local_files.json"
+RECIPE_NAME = "build_recipe.json"
 # A name that ends in "/" asks for at least one ``<chrom>.parquet`` in that directory.
 REQUIRED_FILES: tuple[str, ...] = (
     "ccre.parquet",
@@ -221,7 +223,7 @@ def _file_problem(path: Path, expected: BundleFile, checksums: bool) -> str | No
 _FILES = TypeAdapter(dict[str, BundleFile])
 
 
-def _load_local_files(root: Path) -> dict[str, BundleFile]:
+def load_local_files(root: Path) -> dict[str, BundleFile]:
     """The entries of ``local_files.json``, or none when there is no such file."""
     try:
         text = (root / LOCAL_FILES_NAME).read_text(encoding="utf-8")
@@ -270,6 +272,27 @@ def _required_problem(
     return "not built yet; build it from its source with `epispectra bundle fetch`"
 
 
+def _recipe_problem(root: Path, manifest: BundleManifest) -> str | None:
+    """What is wrong with the recipe of a bundle that has components to build."""
+    if not manifest.fetch_from_source:
+        return None
+    if RECIPE_NAME not in manifest.files:
+        return "not listed in the manifest, but fetch_from_source cannot be built without it"
+    return None if (root / RECIPE_NAME).is_file() else "missing"
+
+
+def identity_files(root: Path) -> dict[str, Path]:
+    """The files whose content tells one bundle from another, by the name a run records.
+
+    ``local_files.json`` is one of them when there is one: the manifest does not cover
+    the files that were built locally.
+    """
+    files = {"bundle_manifest": root / MANIFEST_NAME}
+    if (root / LOCAL_FILES_NAME).exists():
+        files["bundle_local_files"] = root / LOCAL_FILES_NAME
+    return files
+
+
 def verify_bundle(root: Path, checksums: bool = True, *, complete: bool = True) -> list[str]:
     """Check the files of a bundle and return one ``name: reason`` per problem.
 
@@ -284,7 +307,7 @@ def verify_bundle(root: Path, checksums: bool = True, *, complete: bool = True) 
     problems: list[tuple[str, str]] = []
     files = dict(manifest.files)
     try:
-        local = _load_local_files(root)
+        local = load_local_files(root)
     except BundleError as error:
         local = {}
         name, _, reason = str(error).partition(": ")
@@ -298,6 +321,9 @@ def verify_bundle(root: Path, checksums: bool = True, *, complete: bool = True) 
         problem = _listed_problem(root, name, expected, manifest, checksums)
         if problem is not None:
             problems.append((name, problem))
+    recipe = _recipe_problem(root, manifest)
+    if recipe is not None and not any(name == RECIPE_NAME for name, _ in problems):
+        problems.append((RECIPE_NAME, recipe))
     for required in REQUIRED_FILES:
         # A file of local_files.json that is gone has its own line already.
         if any(covers([required], name) for name, _ in problems):

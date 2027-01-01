@@ -299,6 +299,32 @@ def test_declared_component_is_required_only_when_complete(mini: MiniBundle) -> 
     assert str(mini.root) not in " ".join(problems)
 
 
+def test_recipe_is_required_with_components_to_build(mini: MiniBundle) -> None:
+    (mini.root / "build_recipe.json").unlink()
+    assert verify_bundle(mini.root) == ["build_recipe.json: missing"]  # listed
+    _edit(mini.root, lambda data: data["files"].pop("build_recipe.json"))
+    assert verify_bundle(mini.root) == []  # nothing has to be built
+    _declare(mini.root, "e2g_links/")
+    for complete in (True, False):
+        (problem,) = verify_bundle(mini.root, complete=complete)
+        assert problem.startswith("build_recipe.json: not listed in the manifest")
+
+
+def test_optional_recipe_is_still_required(mini: MiniBundle) -> None:
+    _declare(mini.root, "e2g_links/")
+    _edit(mini.root, lambda data: data["optional"].append("build_recipe.json"))
+    (mini.root / "build_recipe.json").unlink()
+    assert verify_bundle(mini.root) == ["build_recipe.json: missing"]
+
+
+def test_assemble_without_recipe(tmp_path: Path, work_dir: Path) -> None:
+    (work_dir / "build_recipe.json").unlink()
+    assert verify_bundle(assemble(work_dir, tmp_path / "a", "2.0.0", SOURCES)) == []
+    with pytest.raises(ValueError, match=r"build_recipe\.json: not listed"):
+        assemble(work_dir, tmp_path / "b", "2.0.0", _not_redistributable(tmp_path, "e2g"))
+    assert _no_bundle_left(tmp_path, tmp_path / "b")
+
+
 def test_local_files_are_checked(mini: MiniBundle) -> None:
     _declare(mini.root, "e2g_links/")
     _local(mini.root, "e2g_links/chr1.parquet", "e2g_links/chr2.parquet")
