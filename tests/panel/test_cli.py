@@ -382,3 +382,25 @@ def test_an_unreadable_record_exits_2(
     fetched = _fetch(args, genome, tmp_path)
     (fetched / "sumstats_checksums.tsv").write_text("foo\n", encoding="utf-8")
     _refused(args, fetched, "sumstats_checksums.tsv")
+
+
+def test_the_traits_table_is_not_overwritten(
+    monkeypatch: pytest.MonkeyPatch, args: dict[str, Path | str]
+) -> None:
+    _no_violations(monkeypatch)
+    out = Path(args["--out"])
+    out.mkdir()
+    table = out / "panel_traits.tsv"
+    _write_traits(table)
+    # Another spelling of the same file; a column that the copy would leave out.
+    header, *rows = table.read_text(encoding="utf-8").splitlines()
+    text = "\n".join([f"{header}\tmeets_conditions", *(f"{row}\tyes" for row in rows)]) + "\n"
+    table.write_text(text, encoding="utf-8")
+    result = _run(args | {"--traits": out / ".." / out.name / "panel_traits.tsv"})
+    assert result.exit_code == 0, result.output
+    assert table.read_text(encoding="utf-8") == text and (out / "per_trait.tsv").is_file()
+    # Any other table is copied as before.
+    other = out.parent / "traits.tsv"
+    other.write_text(text, encoding="utf-8")
+    assert _run(args | {"--traits": other}).exit_code == 0
+    assert "meets_conditions" not in table.read_text(encoding="utf-8")

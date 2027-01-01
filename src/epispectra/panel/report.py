@@ -65,13 +65,15 @@ def write_panel_outputs(
     violations: Sequence[str] | None = None,
     reference_trait: str | None = None,
     file_builds: Mapping[str, Literal["hg19", "hg38"]] | None = None,
+    traits_file: Path | None = None,
 ) -> None:
     """Write ``theta_frozen.json``, ``panel_report.md``, ``panel_traits.tsv``, ``per_trait.tsv``.
 
     ``traits`` may hold more than the panel; only the traits of ``fit`` are written.
     ``violations`` is the result of ``check_panel_conditions``, None if it was not run.
     ``file_builds`` holds the traits whose ``<trait_id>.yaml`` states the build of the
-    file; for the others the build of the traits table was used.
+    file; for the others the build of the traits table was used. ``traits_file`` is the
+    table that ``traits`` was read from; ``panel_traits.tsv`` is not written onto it.
     """
     used = sorted((t for t in traits if t.trait_id in fit.n_loci), key=lambda t: t.trait_id)
     unknown = sorted(set(fit.n_loci) - {t.trait_id for t in used})
@@ -150,10 +152,10 @@ def write_panel_outputs(
         version=__version__,
     )
     _write(out_dir / "panel_report.md", report)
-    _write(
-        out_dir / "panel_traits.tsv",
-        _tsv(TRAIT_COLUMNS, [[_field(t, name) for name in TRAIT_COLUMNS] for t in used]),
-    )
+    copy = out_dir / "panel_traits.tsv"
+    # The confirmed list is the author's: it may hold traits and columns that a copy loses.
+    if traits_file is None or not (copy.exists() and copy.samefile(traits_file)):
+        _write(copy, _tsv(TRAIT_COLUMNS, [[_field(t, n) for n in TRAIT_COLUMNS] for t in used]))
     _write(
         out_dir / "per_trait.tsv",
         _tsv(

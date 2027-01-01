@@ -556,6 +556,7 @@ def panel_fit(
             violations=violations,
             reference_trait=reference_trait,
             file_builds=file_builds,
+            traits_file=traits,
         )
     except typer.Exit:
         raise
