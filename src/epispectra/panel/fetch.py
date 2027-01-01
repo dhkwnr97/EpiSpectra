@@ -1,0 +1,469 @@
+"""Download the summary statistics of the panel traits and describe them for ``panel fit``.
+
+Every trait's ``url`` is a study directory of the GWAS Catalog. Of it one file is taken,
+the harmonised one if there is exactly one. Beside the file goes ``<trait_id>.yaml``
+with its column names and genome build, and one row per trait goes to a checksum table.
+"""
+
+import csv
+import gzip
+import io
+import os
+import re
+import uuid
+from collections.abc import Callable, Collection, Mapping, Sequence
+from dataclasses import dataclass
+from html.parser import HTMLParser
+from pathlib import Path
+from typing import cast
+from urllib.parse import unquote, urljoin
+
+import httpx
+import yaml
+
+from epispectra.bundle.download import FetchError, download, file_digest, is_https, open_https
+from epispectra.m0.sumstats_file import is_gzip
+from epispectra.panel.traits import PanelTrait
+
+CHECKSUMS_NAME = "sumstats_checksums.tsv"
+CHECKSUM_COLUMNS = (
+    "trait_id",
+    "accession",
+    "file_url",
+    "file_name",
+    "bytes",
+    "sha256",
+    "md5_listed",
+    "build",
+    "convention",
+)
+_SERVER = "http://ftp.ebi.ac.uk/"
+_HARMONISED_DIR = "harmonised"
+_HARMONISED_ENDING = ".h.tsv.gz"
+_META_ENDING = "-meta.yaml"
+_MD5_NAME = "md5sum.txt"
+_TEMP_DIR = ".fetch"
+_BUILD_NAMES = {"hg19": "GRCh37", "hg38": "GRCh38"}
+_MAX_TEXT = 1 << 24  # bytes of a listing, a metadata or a checksum file
+_MAX_HEADER = 1 << 20  # characters of a header line
+# Files of a study directory that are never the summary statistics.
+_NOT_DATA = re.compile(
+    r"^readme|md5|sha256|checksum|\.ya?ml$|\.(tbi|csi|idx)$|^index\.html?$", re.IGNORECASE
+)
+
+
+@dataclass(frozen=True)
+class Convention:
+    """One way to name the columns: M0's keys to the names in the file.
+
+    A header follows it if it has all the ``required`` names, one of the ``markers``
+    if there are any, and an effect (``beta``, ``odds_ratio`` or ``z``). A header
+    with ``hm_`` columns follows only a convention that ``uses_hm``: the other columns
+    beside them are the submitted ones, on the submitted build and alleles.
+    """
+
+    name: str
+    required: Mapping[str, str]
+    optional: Mapping[str, str]
+    z: tuple[str, ...] = ()  # names of a z column, used only without beta and odds_ratio
+    markers: tuple[str, ...] = ()
+    uses_hm: bool = False
+
+
+_HM_MARKERS = ("hm_code", "hm_coordinate_conversion")  # present in both harmonised forms
+_SSF = {
+    "chrom": "chromosome",
+    "pos": "base_pair_location",
+    "ea": "effect_allele",
+    "nea": "other_allele",
+    "p": "p_value",
+}
+_SSF_OPTIONAL = {
+    "beta": "beta",
+    "odds_ratio": "odds_ratio",
+    "se": "standard_error",
+    "eaf": "effect_allele_frequency",
+    "n": "n",
+    "info": "info",
+}
+_SSF_Z = ("z-score", "zscore")
+
+# In the order in which they are tried.
+CONVENTIONS: tuple[Convention, ...] = (
+    # Harmonised files from before the GWAS-SSF standard.
+    Convention(
+        name="harmonised_hm",
+        required={
+            "chrom": "hm_chrom",
+            "pos": "hm_pos",
+            "ea": "hm_effect_allele",
+            "nea": "hm_other_allele",
+            # All three, because M0 would take a missing one from the submitted column
+            # of the GWAS-SSF name, which may be for the other allele.
+            "beta": "hm_beta",
+            "odds_ratio": "hm_odds_ratio",
+            "eaf": "hm_effect_allele_frequency",
+            "p": "p_value",
+        },
+        optional={"se": "standard_error", "n": "n", "info": "info"},
+        uses_hm=True,
+    ),
+    Convention("harmonised_gwas_ssf", _SSF, _SSF_OPTIONAL, z=_SSF_Z, markers=_HM_MARKERS),
+    Convention("gwas_ssf", _SSF, _SSF_OPTIONAL, z=_SSF_Z),
+)
+
+
+def match_header(header: Sequence[str]) -> tuple[str, dict[str, str]] | None:
+    """The convention that a header follows and its columns, or None."""
+    names = set(header)
+    if len(names) != len(header):
+        return None
+    hm = any(name.startswith("hm_") and name not in _HM_MARKERS for name in names)
+    for convention in CONVENTIONS:
+        if hm and not convention.uses_hm:
+            continue
+        if not set(convention.required.values()) <= names:
+            continue
+        if convention.markers and not names.intersection(convention.markers):
+            continue
+        columns = dict(convention.required)
+        columns |= {key: name for key, name in convention.optional.items() if name in names}
+        if "beta" not in columns and "odds_ratio" not in columns:
+            found = [name for name in convention.z if name in names]
+            if not found:
+                continue
+            columns["z"] = found[0]
+        return convention.name, columns
+    return None
+
+
+@dataclass(frozen=True)
+class FetchResult:
+    trait_id: str
+    ok: bool
+    message: str
+
+
+@dataclass(frozen=True)
+class _Chosen:
+    url: str
+    name: str  # on the server
+    harmonised: bool
+    listed_md5: str | None
+    md5_listed: str  # yes, no (no md5sum.txt) or not_listed
+
+
+class _Links(HTMLParser):
+    """The entries of a directory listing: links to names directly below it."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.entries: dict[str, str] = {}  # name, with "/" for a directory -> href
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        href = dict(attrs).get("href")
+        if tag != "a" or not href or href.startswith(("?", "#")):
+            return
+        name = unquote(href.removesuffix("/"))
+        if name in ("", ".", "..") or any(sign in name for sign in "/\\:\t\r\n"):
+            return
+        self.entries[f"{name}/" if href.endswith("/") else name] = href
+
+
+def _text(url: str, client: httpx.Client) -> str:
+    """The content of a small file."""
+    name = url.rstrip("/").rsplit("/", 1)[-1]
+    with open_https(url, client, {}, name) as response:
+        if response.status_code != 200:
+            raise FetchError(f"{url}: the server answered {response.status_code}")
+        data = bytearray()
+        for chunk in response.iter_bytes():
+            data += chunk
+            if len(data) > _MAX_TEXT:
+                raise FetchError(f"{url}: larger than expected")
+    return data.decode("utf-8", errors="replace")
+
+
+def _listing(url: str, client: httpx.Client) -> dict[str, str]:
+    """Name to URL of the entries of a directory."""
+    parser = _Links()
+    parser.feed(_text(url, client))
+    return {name: urljoin(url, href) for name, href in parser.entries.items()}
+
+
+def _directory_url(url: str) -> str:
+    if url.startswith(_SERVER):
+        url = f"https://{url.removeprefix('http://')}"
+    if not is_https(url):
+        raise FetchError(f"the url is not an HTTPS URL: {url}")
+    return url if url.endswith("/") else f"{url}/"
+
+
+def _listed_md5(listing: Mapping[str, str], name: str, client: httpx.Client) -> tuple[bool, str]:
+    """Whether the directory has an ``md5sum.txt``, and its sum for ``name`` or ""."""
+    if _MD5_NAME not in listing:
+        return False, ""
+    for line in _text(listing[_MD5_NAME], client).splitlines():
+        fields = line.split(maxsplit=1)
+        if len(fields) != 2 or not re.fullmatch("[0-9a-fA-F]{32}", fields[0]):
+            continue
+        if fields[1].strip().lstrip("*").rsplit("/", 1)[-1] == name:
+            return True, fields[0].lower()
+    return True, ""
+
+
+def _check_assembly(url: str, client: httpx.Client) -> None:
+    """A harmonised file is on GRCh38; its metadata may not say otherwise."""
+    data: object = yaml.safe_load(_text(url, client))
+    stated = cast("dict[object, object]", data).get("genome_assembly") if data else None
+    if stated is not None and not str(stated).casefold().startswith(("grch38", "hg38")):
+        raise ValueError(
+            f"the metadata of the harmonised file states genome_assembly {stated}, not GRCh38"
+        )
+
+
+def _choose(trait: PanelTrait, submitted: bool, client: httpx.Client) -> _Chosen:
+    """The file to take from the study directory of a trait."""
+    top_url = _directory_url(trait.url)
+    top = _listing(top_url, client)
+    sub: dict[str, str] = {}
+    if f"{_HARMONISED_DIR}/" in top:
+        sub = _listing(top[f"{_HARMONISED_DIR}/"].rstrip("/") + "/", client)
+    found = [name for name in sub if name.endswith(_HARMONISED_ENDING)]
+    harmonised = len(found) == 1 and not submitted
+    if harmonised:
+        where = sub
+        if f"{found[0]}{_META_ENDING}" in sub:
+            _check_assembly(sub[f"{found[0]}{_META_ENDING}"], client)
+    else:
+        where = top
+        found = [name for name in top if not name.endswith("/") and not _NOT_DATA.search(name)]
+        if len(found) != 1:
+            names = [*top, *(f"{_HARMONISED_DIR}/{name}" for name in sub)]
+            raise FetchError(
+                f"{'no' if not found else 'more than one'} file to take; found: "
+                f"{', '.join(sorted(names)) or 'nothing'}. Place the file by hand as "
+                f"{trait.trait_id}.<ending>"
+            )
+    name = found[0]
+    listed, md5 = _listed_md5(where, name, client)
+    if harmonised and not md5:
+        in_top, md5 = _listed_md5(top, name, client)
+        listed = listed or in_top
+    status = "yes" if md5 else "not_listed" if listed else "no"
+    return _Chosen(where[name], name, harmonised, md5 or None, status)
+
+
+def _ending(name: str) -> str:
+    """The ending of a file name, such as ``.tsv.gz``; ``.txt`` if it has none."""
+    suffixes = Path(name).suffixes
+    take = 2 if suffixes and suffixes[-1].lower() in (".gz", ".bgz", ".bz2", ".zip") else 1
+    ending = "".join(suffixes[-take:])
+    if ending.lower() in (".gz", ".bgz"):
+        return f".txt{ending}"
+    return ending or ".txt"
+
+
+def _header(path: Path) -> list[str]:
+    """The names of the first line, split as M0 splits them."""
+    opener = gzip.open if is_gzip(path) else open
+    with opener(path, "rt", encoding="utf-8-sig") as handle:
+        line = handle.readline(_MAX_HEADER).rstrip("\r\n")
+    separator = "\t" if "\t" in line else "," if "," in line else None
+    if separator is None:
+        return line.split()
+    return [name.strip() for name in next(csv.reader(io.StringIO(line), delimiter=separator))]
+
+
+def _shown(header: Sequence[str]) -> str:
+    """A header for a message. A line with numbers may hold data and is not shown."""
+    if any(re.fullmatch(r"[-+]?[0-9.]+([eE][-+]?[0-9]+)?", name) for name in header):
+        return "none: the first line holds numbers, not column names"
+    return ", ".join(name[:60] for name in header[:60]) or "none"
+
+
+def _read_yaml(path: Path) -> dict[object, object] | None:
+    """The mapping of a description that the author wrote; None if there is none to keep."""
+    if not path.is_file():
+        return None
+    data: object = yaml.safe_load(path.read_text(encoding="utf-8"))
+    mapping = cast("dict[object, object]", data) if isinstance(data, dict) else {}
+    return None if "source" in mapping else mapping
+
+
+def _write_atomic(path: Path, text: str) -> None:
+    temporary = path.with_name(f".{path.name}.{uuid.uuid4().hex[:8]}.tmp")
+    try:
+        temporary.write_text(text, encoding="utf-8", newline="\n")
+        os.replace(temporary, path)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def load_checksums(path: Path) -> dict[str, dict[str, str]]:
+    """The rows of a checksum table by ``trait_id``; none if the file does not exist."""
+    if not path.exists():
+        return {}
+    lines = [line.split("\t") for line in path.read_text(encoding="utf-8").splitlines() if line]
+    if not lines or tuple(lines[0]) != CHECKSUM_COLUMNS:
+        raise ValueError(f"{path.name}: the columns must be {', '.join(CHECKSUM_COLUMNS)}")
+    if any(len(row) != len(CHECKSUM_COLUMNS) for row in lines[1:]):
+        raise ValueError(f"{path.name}: a row does not have {len(CHECKSUM_COLUMNS)} fields")
+    return {row[0]: dict(zip(CHECKSUM_COLUMNS, row, strict=True)) for row in lines[1:]}
+
+
+def _save_checksums(path: Path, rows: Mapping[str, Mapping[str, str]]) -> None:
+    lines = [CHECKSUM_COLUMNS, *([rows[t][c] for c in CHECKSUM_COLUMNS] for t in sorted(rows))]
+    path.parent.mkdir(parents=True, exist_ok=True)
+    _write_atomic(path, "".join("\t".join(line) + "\n" for line in lines))
+
+
+def _download(chosen: _Chosen, temporary: Path, client: httpx.Client) -> None:
+    """Download to ``temporary``; only a file with a listed md5 is ever resumed."""
+    if chosen.listed_md5 is None:
+        temporary.with_name(f"{temporary.name}.part").unlink(missing_ok=True)
+        download(chosen.url, temporary, client)
+    else:
+        download(chosen.url, temporary, client, checksum=("md5", chosen.listed_md5))
+
+
+def _remove_if_empty(*directories: Path) -> None:
+    for directory in directories:
+        if directory.is_dir() and not any(directory.iterdir()):
+            directory.rmdir()
+
+
+def _fetch_trait(
+    trait: PanelTrait,
+    out: Path,
+    table: Path,
+    rows: dict[str, dict[str, str]],
+    submitted: bool,
+    client: httpx.Client,
+) -> str:
+    """Fetch and describe one trait; returns what was done, raises if it is not usable."""
+    trait_id = trait.trait_id
+    description = out / f"{trait_id}.yaml"
+    by_hand = _read_yaml(description)
+    chosen = _choose(trait, submitted, client)
+    target = out / f"{trait_id}{_ending(chosen.name)}"
+    row = rows.get(trait_id)
+    recorded = row["file_name"] if row else None
+    # ``panel fit`` takes the one file <trait_id>.*, and a file of the author's stays.
+    for path in sorted(out.iterdir()):
+        if not path.name.startswith(f"{trait_id}.") or path == description or not path.is_file():
+            continue
+        if path.name != recorded and (path != target or by_hand is not None):
+            raise ValueError(
+                f"{path.name} is there and is not recorded in {table.name}; it was not "
+                f"touched. Move it away to fetch {chosen.url}"
+            )
+
+    there = (
+        row is not None
+        and row["file_url"] == chosen.url
+        and recorded == target.name
+        and target.is_file()
+        and file_digest(target, "sha256") == row["sha256"]
+    )
+    build = "GRCh38" if chosen.harmonised else _BUILD_NAMES[trait.build]
+    md5_listed = row["md5_listed"] if row is not None and there else chosen.md5_listed
+    if not there:
+        temporary = out / _TEMP_DIR / trait_id / chosen.name
+        try:
+            _download(chosen, temporary, client)
+            if by_hand is None:  # a description of the earlier file must not survive it
+                description.unlink(missing_ok=True)
+            os.replace(temporary, target)
+        finally:
+            _remove_if_empty(temporary.parent, temporary.parent.parent)
+        if recorded is not None and recorded != target.name:
+            (out / Path(recorded).name).unlink(missing_ok=True)
+
+    try:
+        header = _header(target)
+    except (OSError, EOFError, UnicodeDecodeError, csv.Error) as error:
+        header, problem = [], f"{type(error).__name__}"
+    else:
+        problem = ""
+    matched = match_header(header)
+    convention = matched[0] if matched else "unknown"
+    rows[trait_id] = {
+        "trait_id": trait_id,
+        "accession": trait.accession,
+        "file_url": chosen.url,
+        "file_name": target.name,
+        "bytes": str(target.stat().st_size),
+        "sha256": file_digest(target, "sha256"),
+        "md5_listed": md5_listed,
+        "build": build,
+        "convention": convention,
+    }
+    _save_checksums(table, rows)
+    done = "already there" if there else "downloaded"
+
+    if by_hand is not None:
+        if "build" not in by_hand and build != _BUILD_NAMES[trait.build]:
+            raise ValueError(
+                f"{description.name} was written by hand and has no build, but the file is "
+                f"on {build}: add `build: {build}`"
+            )
+        return f"{done} {target.name}, {build}; {description.name} written by hand was kept"
+    if matched is None:
+        description.unlink(missing_ok=True)
+        found = f"it cannot be read ({problem})" if problem else f"header: {_shown(header)}"
+        raise ValueError(
+            f"{target.name} follows no known convention; {found}. Write {description.name} "
+            f"by hand, with `columns:` and `build: {build}`"
+        )
+    text = yaml.safe_dump(
+        {"columns": matched[1], "build": build, "source": chosen.url},
+        sort_keys=False,
+        allow_unicode=True,
+    )
+    _write_atomic(description, text)
+    return f"{done} {target.name} from {chosen.name} ({convention}, {build})"
+
+
+def fetch_panel(
+    traits: Sequence[PanelTrait],
+    out: Path,
+    checksums: Path | None = None,
+    *,
+    submitted: Collection[str] = (),
+    client: httpx.Client | None = None,
+    report: Callable[[FetchResult], None] | None = None,
+) -> list[FetchResult]:
+    """Fetch the summary statistics of ``traits`` into ``out``, one result per trait.
+
+    A trait that fails does not stop the others. ``submitted`` names the traits whose
+    submitted file is wanted instead of the harmonised one, ``checksums`` is the table
+    to update (``out / CHECKSUMS_NAME`` if not given) and ``report`` is called with
+    each result as it comes. An unusable checksum table is a ``ValueError``.
+    """
+    unsafe = [t.trait_id for t in traits if not re.fullmatch(r"[A-Za-z0-9_-]+", t.trait_id)]
+    if unsafe:
+        raise ValueError(f"trait_id may hold letters, digits, _ and - only: {', '.join(unsafe)}")
+    table = checksums if checksums is not None else out / CHECKSUMS_NAME
+    rows = load_checksums(table)
+    out.mkdir(parents=True, exist_ok=True)
+    own = client is None
+    client = client if client is not None else httpx.Client()
+    results: list[FetchResult] = []
+    try:
+        for trait in traits:
+            try:
+                message = _fetch_trait(trait, out, table, rows, trait.trait_id in submitted, client)
+                result = FetchResult(trait.trait_id, True, message)
+            except (FetchError, ValueError) as error:
+                result = FetchResult(trait.trait_id, False, str(error))
+            except Exception as error:  # one trait must not stop the others
+                detail = error.strerror if isinstance(error, OSError) else str(error)
+                result = FetchResult(trait.trait_id, False, f"{type(error).__name__}: {detail}")
+            results.append(result)
+            if report is not None:
+                report(result)
+    finally:
+        if own:
+            client.close()
+    return results

@@ -368,6 +368,66 @@ def bundle_pack(
     typer.echo(f"total\t{sum(size for _, size in sizes):,} bytes in {len(sizes)} files")
 
 
+def _ids(text: str | None) -> list[str] | None:
+    """The IDs of a comma-separated option."""
+    return None if text is None else [name.strip() for name in text.split(",")]
+
+
+@panel_app.command("fetch")
+def panel_fetch(
+    traits: Annotated[Path, typer.Option(metavar="TSV", help="Table of the panel traits.")],
+    out: Annotated[Path, typer.Option(metavar="DIR", help="Directory of the summary statistics.")],
+    checksums: Annotated[
+        Path | None,
+        typer.Option(
+            metavar="TSV",
+            help="Table of the fetched files; DIR/sumstats_checksums.tsv if not given.",
+        ),
+    ] = None,
+    only: Annotated[
+        str | None,
+        typer.Option(metavar="TRAIT_ID,...", help="Fetch only these traits."),
+    ] = None,
+    submitted: Annotated[
+        str | None,
+        typer.Option(
+            metavar="TRAIT_ID,...",
+            help="Take the submitted file, not the harmonised one, of these traits.",
+        ),
+    ] = None,
+) -> None:
+    """Download the summary statistics of the panel and describe them for `panel fit`."""
+    from epispectra.panel.fetch import CHECKSUMS_NAME, FetchResult, fetch_panel, load_checksums
+    from epispectra.panel.traits import load_panel_traits
+
+    try:
+        panel = load_panel_traits(traits)
+        wanted, theirs = _ids(only), _ids(submitted) or []
+        named = [*(wanted or []), *theirs]
+        unknown = sorted(set(named) - {trait.trait_id for trait in panel})
+        if unknown:
+            raise ValueError(f"not in the traits table: {', '.join(map(repr, unknown))}")
+        if wanted is not None:
+            panel = [trait for trait in panel if trait.trait_id in wanted]
+        load_checksums(checksums if checksums is not None else out / CHECKSUMS_NAME)
+        out.mkdir(parents=True, exist_ok=True)
+    except Exception as error:  # whatever a reader raises, the input is at fault
+        _fail(f"{type(error).__name__}: {error}", 2)
+
+    def report(result: FetchResult) -> None:
+        word = "" if result.ok else "failed: "
+        typer.echo(_printable(f"{result.trait_id}: {word}{result.message}"), err=not result.ok)
+
+    try:
+        results = fetch_panel(panel, out, checksums, submitted=theirs, report=report)
+    except ValueError as error:
+        _fail(str(error), 2)
+    except Exception as error:  # typer would print a traceback with local variables
+        _fail(f"{type(error).__name__}: {error}", 1)
+    if not all(result.ok for result in results):
+        raise typer.Exit(1)
+
+
 @panel_app.command("fit")
 def panel_fit(
     traits: Annotated[Path, typer.Option(metavar="TSV", help="Table of the panel traits.")],
