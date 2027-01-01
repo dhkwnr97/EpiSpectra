@@ -3,11 +3,15 @@
 Variants are placed on hg38, REF and ALT are taken from the reference sequence, and z
 and the variance of the effect estimate are derived. ``beta``, ``z`` and ``eaf`` stay
 on the effect allele; ``ea_is_alt`` tells which allele that is.
+
+A GWAS has up to some 30 million rows, so memory matters. The file is parsed in
+blocks, the rows are cleaned and lifted a chunk at a time, and the steps that need the
+reference sequence or compare rows run on one chromosome at a time.
 """
 
 import gzip
 import sys
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from decimal import Decimal
@@ -22,6 +26,12 @@ from epispectra.config import InputConfig, config_hash
 from epispectra.core.abf import approx_variance
 from epispectra.m0.liftover import Lifter
 from epispectra.m0.refseq import RefGenome
+from epispectra.m0.sumstats_file import (
+    IrregularQuotingError,
+    delimited_tables,
+    is_gzip,
+    whitespace_tables,
+)
 from epispectra.pipeline import RunContext
 from epispectra.provenance import StageRecord, make_stage_record, sha256_file
 from epispectra.schemas import M0_VARIANTS
@@ -63,7 +73,22 @@ _OTHER_CHROMS = {
     "26": "chrM",
 }
 _CHROM_ORDER = {name: i for i, name in enumerate([*_AUTOSOMES.values(), "chrX", "chrY", "chrM"])}
-_COMPLEMENT = str.maketrans("ACGT", "TGCA")
+_CHUNK = 1_000_000  # rows cleaned and lifted at a time
+# The order in which the steps run, which is the order of the counts.
+_REASONS = (
+    "non_autosomal",
+    "bad_position",
+    "unsupported_allele",
+    "no_usable_statistic",
+    "no_variance",
+    "liftover_failed",
+    "ref_mismatch",
+    "low_maf",
+    "low_info",
+    "duplicate",
+)
+# What the per-chromosome steps need of a row.
+_KEPT = ("row", "pos", "ea", "nea", "beta", "se", "z", "v", "n", "eaf", "info", "direction_unknown")
 
 
 @dataclass(frozen=True)
@@ -71,29 +96,6 @@ class Filters:
     autosomes_only: bool = True
     min_maf: float = 0.005
     min_info: float = 0.8
-
-
-def _read_whitespace(path: Path) -> pl.DataFrame:
-    """A table whose fields are separated by runs of blanks, every field as a string."""
-    # One column per line first: the separator is a control character no file holds.
-    lines = pl.read_csv(
-        path, separator="\x01", has_header=False, infer_schema=False, quote_char=None
-    ).to_series()
-    lines = lines.drop_nulls().str.strip_chars()
-    fields = lines.filter(lines != "").str.replace_all(r"\s+", "\t")
-    names = [name.strip('"') for name in fields[0].split("\t")]
-    body = fields.slice(1)
-    ragged = (body.str.count_matches("\t") != len(names) - 1).arg_true()
-    if ragged.len():
-        raise ValueError(
-            f"{path.name}: data line {ragged[0] + 1} does not have {len(names)} fields"
-        )
-    return (
-        body.to_frame("line")
-        .select(pl.col("line").str.split_exact("\t", len(names) - 1).struct.rename_fields(names))
-        .unnest("line")
-        .with_columns(pl.all().str.strip_chars('"'))
-    )
 
 
 def read_sumstats(path: Path, columns: Mapping[str, str]) -> pl.DataFrame:
@@ -106,29 +108,39 @@ def read_sumstats(path: Path, columns: Mapping[str, str]) -> pl.DataFrame:
     unknown = sorted(set(columns) - set(STANDARD))
     if unknown:
         raise ValueError(f"unknown names in input.columns: {', '.join(unknown)}")
-    with path.open("rb") as handle:
-        compressed = handle.read(2) == b"\x1f\x8b"
-    opener = gzip.open if compressed else open
+    opener = gzip.open if is_gzip(path) else open
     with opener(path, "rt", encoding="utf-8-sig") as handle:
         header = handle.readline().rstrip("\r\n")
-    if "\t" in header:
-        table = pl.read_csv(path, separator="\t", infer_schema=False)
-    elif "," in header:
-        table = pl.read_csv(path, separator=",", infer_schema=False)
-    else:
-        table = _read_whitespace(path)
-    table = table.rename({name: name.lstrip("\ufeff").strip() for name in table.columns})
+    separator = "\t" if "\t" in header else "," if "," in header else None
+    if separator is None:
+        return _standard_columns(whitespace_tables(path), path, columns)
+    try:
+        return _standard_columns(delimited_tables(path, separator), path, columns)
+    except IrregularQuotingError:  # only the parser that reads the whole file can tell the fields
+        table = pl.read_csv(path, separator=separator, infer_schema=False)
+        return _standard_columns([table], path, columns)
 
+
+def _standard_columns(
+    tables: Iterable[pl.DataFrame], path: Path, columns: Mapping[str, str]
+) -> pl.DataFrame:
+    """The standard columns of the parts of a file, each part parsed as it comes."""
     names = {**GWAS_SSF, **columns}
     # A column the caller named must be there, and so must the four that every row needs.
     wanted = [*columns.values(), *(names[name] for name in _REQUIRED)]
-    absent = sorted(set(wanted) - set(table.columns))
-    if absent:
-        raise ValueError(f"{path.name} is missing columns: {', '.join(absent)}")
-    return table.select(
-        _parsed(name, names[name]) if names.get(name) in table.columns else _empty(name)
-        for name in STANDARD
-    )
+    parts: list[pl.DataFrame] = []
+    for part in tables:
+        table = part.rename({name: name.lstrip("\ufeff").strip() for name in part.columns})
+        absent = sorted(set(wanted) - set(table.columns))
+        if absent:
+            raise ValueError(f"{path.name} is missing columns: {', '.join(absent)}")
+        parts.append(
+            table.select(
+                _parsed(name, names[name]) if names.get(name) in table.columns else _empty(name)
+                for name in STANDARD
+            )
+        )
+    return pl.concat(parts)
 
 
 def _empty(name: str) -> pl.Expr:
@@ -150,9 +162,6 @@ def _finite(name: str) -> pl.Expr:
 
 
 def _standardize(raw: pl.DataFrame) -> pl.DataFrame:
-    missing = [name for name in _REQUIRED if name not in raw.columns]
-    if missing:
-        raise ValueError(f"summary statistics are missing columns: {', '.join(missing)}")
     table = raw.select(
         _parsed(name, name) if name in raw.columns else _empty(name) for name in STANDARD
     )
@@ -268,70 +277,72 @@ def _lift(
     targets = set(_AUTOSOMES.values())
     if not filters.autosomes_only:
         targets |= set(_OTHER_CHROMS.values())
-    chroms: list[str | None] = []
-    positions: list[int | None] = []
-    eas: list[str] = []
-    neas: list[str] = []
-    for chrom, pos, effect, other in table.select("chrom", "pos", "ea", "nea").iter_rows():
-        ea, nea = effect, other
-        hit = lifter.lift(chrom, pos)
-        if hit is not None and hit[0] not in targets:
-            hit = None
-        if hit is not None and hit[2] == "-":
-            if len(ea) > 1 or len(nea) > 1:
-                hit = None  # an indel would need a new anchor base
-            else:
-                ea, nea = ea.translate(_COMPLEMENT), nea.translate(_COMPLEMENT)
-        chroms.append(hit[0] if hit else None)
-        positions.append(hit[1] if hit else None)
-        eas.append(ea)
-        neas.append(nea)
+    pos = table["pos"].to_numpy()
+    target = np.full(table.height, -1, dtype=np.int32)
+    lifted = np.zeros(table.height, dtype=np.int64)
+    minus = np.zeros(table.height, dtype=np.bool_)
+    for chrom in table["chrom"].unique().to_list():
+        rows = (table["chrom"] == chrom).arg_true().to_numpy()
+        target[rows], lifted[rows], minus[rows] = lifter.lift_many(chrom, pos[rows])
+    usable = np.array([name in targets for name in lifter.targets], dtype=np.bool_)
+    found = target >= 0
+    found[found] = usable[target[found]]
+    indel = (table["ea"].str.len_chars() > 1) | (table["nea"].str.len_chars() > 1)
+    found &= ~(minus & indel.to_numpy())  # an indel would need a new anchor base
+    # The null at the end stands for the rows without a usable target.
+    names = pl.Series([*lifter.targets, None], dtype=pl.String)
     table = table.with_columns(
-        pl.Series("chrom", chroms, dtype=pl.String),
-        pl.Series("pos", positions, dtype=pl.Int64),
-        pl.Series("ea", eas, dtype=pl.String),
-        pl.Series("nea", neas, dtype=pl.String),
+        names.gather(np.where(found, target, len(lifter.targets))).alias("chrom"),
+        pl.Series("pos", lifted),
+        pl.Series("minus", minus),
+        pl.Series("found", found),
     )
-    return _drop(table, pl.col("chrom").is_null(), "liftover_failed", counts)
+    table = _drop(table, ~pl.col("found"), "liftover_failed", counts)
+    return table.with_columns(
+        pl.when("minus").then(_complement(name)).otherwise(name).alias(name)
+        for name in ("ea", "nea")
+    )
+
+
+def _complement(name: str) -> pl.Expr:
+    return pl.col(name).str.replace_many(["A", "C", "G", "T"], ["T", "G", "C", "A"])
 
 
 def _matches_reference(
-    genome: RefGenome,
-    lengths: Mapping[str, int],
-    chrom: str,
+    bases: NDArray[np.uint8],
+    first: int,
+    length: int,
     pos0: NDArray[np.int64],
-    alleles: list[str],
+    alleles: pl.Series,
 ) -> NDArray[np.bool_]:
     """Whether each allele is the reference sequence at its 0-based position.
 
-    The stretch that covers all variants of the chromosome is read once.
+    ``bases`` is the sequence from ``first`` on; ``length`` is that of the chromosome.
+    An allele that reaches past the end does not match.
     """
-    result = np.zeros(len(alleles), dtype=np.bool_)
-    width = np.array([len(allele) for allele in alleles], dtype=np.int64)
-    inside = pos0 + width <= lengths[chrom]
-    if not inside.any():
-        return result
-    first = int(pos0[inside].min())
-    sequence = genome.fetch(chrom, first, int((pos0 + width)[inside].max()))
-    offsets = pos0 - first
-    single = inside & (width == 1)
-    bases = np.frombuffer(sequence.encode("ascii"), dtype=np.uint8)
-    wanted = np.frombuffer(
-        "".join(a for a, take in zip(alleles, single, strict=True) if take).encode("ascii"),
-        dtype=np.uint8,
-    )
-    result[single] = bases[offsets[single]] == wanted
-    for i in np.flatnonzero(inside & (width > 1)):
-        result[i] = sequence.startswith(alleles[i], int(offsets[i]))
+    width = alleles.str.len_bytes().to_numpy().astype(np.int64)
+    inside = pos0 + width <= length
+    # All alleles in one buffer, and the place in ``bases`` of each of their letters.
+    letters = np.frombuffer(alleles.str.join("").item().encode("ascii"), dtype=np.uint8)
+    start = np.cumsum(width) - width
+    place = np.repeat(pos0 - first - start, width)
+    place += np.arange(letters.size)
+    np.clip(place, 0, bases.size - 1, out=place)  # outside only where ``inside`` is false
+    equal = bases[place] == letters
+    result: NDArray[np.bool_] = np.logical_and.reduceat(equal, start) & inside
     return result
 
 
 def _reverse_complement(name: str) -> pl.Expr:
-    return pl.col(name).str.reverse().str.replace_many(["A", "C", "G", "T"], ["T", "G", "C", "A"])
+    return _complement(name).str.reverse()
 
 
-def _orient(table: pl.DataFrame, genome: RefGenome, counts: dict[str, int]) -> pl.DataFrame:
+def _orient(
+    table: pl.DataFrame, chrom: str, genome: RefGenome, length: int, counts: dict[str, int]
+) -> pl.DataFrame:
     """Step 7: take REF and ALT from the reference, trying the other strand last.
+
+    ``table`` holds the variants of ``chrom``, which is ``length`` bases long.
 
     NEA is tried before EA, except that of two alleles of different length the longer
     one is tried first: the shorter one of a deletion is a prefix of the reference
@@ -341,23 +352,19 @@ def _orient(table: pl.DataFrame, genome: RefGenome, counts: dict[str, int]) -> p
     Only single bases are tried on the other strand. A reverse-complemented indel is
     anchored at its other end, so a match at the same position is a different variant.
     """
-    lengths = genome.lengths()
-    unknown = sorted(set(table["chrom"].to_list()) - set(lengths), key=_CHROM_ORDER.__getitem__)
-    if unknown:
-        raise ValueError(
-            f"the reference FASTA has no sequence for {', '.join(unknown)}; "
-            f"its sequences include: {', '.join(list(lengths)[:5])}"
-        )
     table = table.with_columns(nea_rc=_reverse_complement("nea"), ea_rc=_reverse_complement("ea"))
     candidates = ("nea", "ea", "nea_rc", "ea_rc")  # possible REF alleles, in order of preference
     hits: NDArray[np.bool_] = np.zeros((len(candidates), table.height), dtype=np.bool_)
-    chroms = table["chrom"].to_numpy()
     pos0 = table["pos"].to_numpy() - 1
-    for chrom in table["chrom"].unique().to_list():
-        rows = np.flatnonzero(chroms == chrom)
+    ends = [pos0 + table[name].str.len_bytes().to_numpy() for name in ("ea", "nea")]
+    inside = np.minimum(*ends) <= length
+    if inside.any():
+        # The stretch that covers all variants of the chromosome is read once.
+        first = int(pos0[inside].min())
+        last = max(int(end[end <= length].max(initial=0)) for end in ends)
+        bases = np.frombuffer(genome.fetch(chrom, first, last).encode("ascii"), dtype=np.uint8)
         for hit, name in zip(hits, candidates, strict=True):
-            alleles = table[name].gather(rows).to_list()
-            hit[rows] = _matches_reference(genome, lengths, chrom, pos0[rows], alleles)
+            hit[:] = _matches_reference(bases, first, length, pos0, table[name])
 
     nea, ea, nea_rc, ea_rc = (pl.lit(pl.Series(hit)) for hit in hits)
     ea_length, nea_length = pl.col("ea").str.len_chars(), pl.col("nea").str.len_chars()
@@ -408,6 +415,24 @@ def _add_flags(table: pl.DataFrame) -> pl.DataFrame:
     return table.with_columns(pl.concat_list(names).list.drop_nulls().list.sort().alias("flags"))
 
 
+def _prepare(
+    part: pl.DataFrame,
+    start: int,
+    cfg: InputConfig,
+    lifter: Lifter | None,
+    filters: Filters,
+    counts: dict[str, int],
+) -> pl.DataFrame:
+    """Steps 1 to 6 for the rows of the input from row ``start`` on, each on its own."""
+    table = _standardize(part).with_row_index("row", offset=start)
+    table = _clean_variants(table, filters, counts)
+    table = _add_z(table, counts)
+    table = _add_variance(table, cfg, counts)
+    if cfg.build == "hg19" and lifter is not None:
+        table = _lift(table, lifter, filters, counts)
+    return table.select("chrom", *_KEPT)
+
+
 def harmonize(
     raw: pl.DataFrame,
     cfg: InputConfig,
@@ -420,22 +445,66 @@ def harmonize(
     Returns the ``M0_VARIANTS`` table, ordered by chromosome, position, REF and ALT,
     and the number of rows dropped for each reason that dropped any.
     """
-    table = _standardize(raw)
+    missing = [name for name in _REQUIRED if name not in raw.columns]
+    if missing:
+        raise ValueError(f"summary statistics are missing columns: {', '.join(missing)}")
     if cfg.build == "hg19" and lifter is None:
         raise ValueError("a chain file is required when input.build is hg19")
-    if cfg.trait_type == "case_control" and cfg.case_fraction is None and table.height:
-        has_se = table.select((pl.col("se") > 0).any()).item()
+    if cfg.trait_type == "case_control" and cfg.case_fraction is None and raw.height:
+        has_se = (
+            "se" in raw.columns
+            and raw.select(_parsed("se", "se")).select((_finite("se") > 0).any()).item()
+        )
         if not has_se:
             raise ValueError(
                 "input.case_fraction is required for a case-control trait without standard errors"
             )
+
     counts: dict[str, int] = {}
-    table = _clean_variants(table.with_row_index("row"), filters, counts)
-    table = _add_z(table, counts)
-    table = _add_variance(table, cfg, counts)
-    if cfg.build == "hg19" and lifter is not None:
-        table = _lift(table, lifter, filters, counts)
-    table = _add_flags(_orient(table, genome, counts))
+    # A table without rows, for a file that leaves none.
+    empty = _prepare(raw.clear(), 0, cfg, lifter, filters, counts).drop("chrom")
+    # Slices share the memory of ``raw``. Dropping each when it is done frees the input
+    # as the work goes on, if the caller does not hold it.
+    waiting = [(start, raw.slice(start, _CHUNK)) for start in range(0, raw.height, _CHUNK)]
+    waiting.reverse()
+    del raw
+    parts: dict[str, list[pl.DataFrame]] = {}  # by chromosome on hg38
+    while waiting:
+        start, part = waiting.pop()
+        table = _prepare(part, start, cfg, lifter, filters, counts)
+        del part
+        for (chrom,), rows in table.partition_by("chrom", as_dict=True, include_key=False).items():
+            parts.setdefault(str(chrom), []).append(rows)
+
+    lengths = genome.lengths()
+    unknown = sorted(set(parts) - set(lengths), key=_CHROM_ORDER.__getitem__)
+    if unknown:
+        raise ValueError(
+            f"the reference FASTA has no sequence for {', '.join(unknown)}; "
+            f"its sequences include: {', '.join(list(lengths)[:5])}"
+        )
+    done = [
+        _finish(pl.concat(parts.pop(chrom)), chrom, genome, lengths[chrom], filters, counts)
+        for chrom in sorted(parts, key=_CHROM_ORDER.__getitem__)
+    ]
+    if not done:  # no rows: the same steps give the columns their types
+        done = [_finish(empty, "chr1", genome, 0, filters, counts)]
+    ordered = {reason: counts[reason] for reason in _REASONS if reason in counts}
+    # One chunk per chromosome: joining them would hold the whole table twice.
+    return pl.concat(done), ordered
+
+
+def _finish(
+    table: pl.DataFrame,
+    chrom: str,
+    genome: RefGenome,
+    length: int,
+    filters: Filters,
+    counts: dict[str, int],
+) -> pl.DataFrame:
+    """Steps 7 to 11 for the variants of one chromosome."""
+    table = table.with_columns(pl.lit(chrom, dtype=pl.String).alias("chrom"))
+    table = _add_flags(_orient(table, chrom, genome, length, counts))
 
     # Step 9: filters. A missing frequency or INFO value keeps the row.
     maf = pl.min_horizontal("eaf", 1 - pl.col("eaf"))
@@ -448,11 +517,10 @@ def harmonize(
     ).sort(["n", "row"], descending=[True, False], nulls_last=True)
     unique = table.unique(subset="variant_id", keep="first", maintain_order=True)
     if unique.height < table.height:
-        counts["duplicate"] = table.height - unique.height
+        counts["duplicate"] = counts.get("duplicate", 0) + table.height - unique.height
 
     # Step 11.
-    order = pl.col("chrom").replace_strict(_CHROM_ORDER, return_dtype=pl.Int8)
-    return unique.sort(order, "pos", "ref", "alt").select(M0_VARIANTS), counts
+    return unique.sort("pos", "ref", "alt").select(M0_VARIANTS)
 
 
 def inputs(ctx: RunContext) -> dict[str, Path]:
@@ -469,9 +537,14 @@ def run(ctx: RunContext) -> StageRecord:
     started = datetime.now(UTC)
     files = inputs(ctx)
     input_hashes = {name: sha256_file(path) for name, path in files.items()}
-    raw = read_sumstats(files["sumstats"], ctx.cfg.input.columns)
     lifter = Lifter(files["chain"]) if "chain" in files else None
-    table, counts = harmonize(raw, ctx.cfg.input, RefGenome(files["genome"]), lifter)
+    # The input table is not named here, so that harmonize can free it.
+    table, counts = harmonize(
+        read_sumstats(files["sumstats"], ctx.cfg.input.columns),
+        ctx.cfg.input,
+        RefGenome(files["genome"]),
+        lifter,
+    )
     ctx.write(OUTPUT, table, M0_VARIANTS)
     warnings = [f"excluded {reason}: {count}" for reason, count in sorted(counts.items())]
     for warning in warnings:

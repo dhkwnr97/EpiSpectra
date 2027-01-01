@@ -15,6 +15,8 @@ import pytest
 from polars.testing import assert_frame_equal
 
 from epispectra.config import InputConfig, load_config
+from epispectra.m0 import harmonize as harmonize_module
+from epispectra.m0 import sumstats_file
 from epispectra.m0.harmonize import Filters, harmonize, read_sumstats, run
 from epispectra.m0.liftover import Lifter
 from epispectra.m0.refseq import RefGenome
@@ -60,6 +62,15 @@ def _input(name: str, directory: Path, reference: Reference) -> tuple[InputConfi
     return input_config(CASES[name], path), path
 
 
+@pytest.fixture(params=["whole", "small_parts"])
+def parts(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The second run parses a few lines and cleans a few rows at a time."""
+    if request.param == "small_parts":
+        monkeypatch.setattr(sumstats_file, "_BLOCK", 257)
+        monkeypatch.setattr(harmonize_module, "_CHUNK", 97)
+
+
+@pytest.mark.usefixtures("parts")
 @pytest.mark.parametrize("name", CASES)
 def test_read_and_harmonize(name: str, tmp_path: Path, reference: Reference) -> None:
     case = CASES[name]

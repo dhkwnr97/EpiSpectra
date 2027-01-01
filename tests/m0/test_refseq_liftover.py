@@ -4,6 +4,7 @@
 
 from pathlib import Path
 
+import numpy as np
 import pytest
 
 from epispectra.config import InputConfig
@@ -121,3 +122,59 @@ def test_lift_to_unusable_contig(tmp_path: Path, genome: RefGenome, hg19_cfg: In
     ])
     out, why = harmonize(raw, hg19_cfg, with_x, Lifter(chain), Filters(autosomes_only=False))
     assert why == {"liftover_failed": 1} and out["variant_id"].to_list() == [f"chrX:10:{ref}:{alt}"]
+
+
+def test_lift_many_agrees_with_lift(tmp_path: Path) -> None:
+    rng = np.random.default_rng(0)
+    blocks = [
+        (
+            "chr1",
+            int(rng.integers(0, 2000)),
+            int(rng.integers(1, 120)),
+            f"chr{rng.integers(1, 4)}",
+            int(rng.integers(0, 5000)),
+            "+-"[int(rng.integers(2))],
+        )
+        for _ in range(40)  # overlaps and gaps
+    ]
+    lifter = Lifter(make_chain(tmp_path, blocks))
+    positions = np.arange(1, 2201)
+    target, lifted, minus = lifter.lift_many("chr1", positions)
+    got = [
+        (lifter.targets[t], int(p), "-" if m else "+") if t >= 0 else None
+        for t, p, m in zip(target, lifted, minus, strict=True)
+    ]
+    assert got == [lifter.lift("chr1", int(p)) for p in positions]
+    assert None in got and {strand for hit in got if hit for strand in [hit[2]]} == {"+", "-"}
+    assert (lifter.lift_many("chr9", positions)[0] == -1).all()
+
+
+def test_lift_many_reads_chains_of_several_blocks(tmp_path: Path) -> None:
+    chain = tmp_path / "multi.chain"
+    chain.write_text(
+        "chain 1 chr1 1000 + 10 100 chr2 5000 + 200 300 1\n40 5 15\n45\n\n"
+        "chain 2 chr1 1000 + 300 390 chr1 5000 - 100 190 2\n30 30 30\n30\n\n",
+        encoding="ascii",
+    )
+    lifter = Lifter(chain)
+    positions = np.arange(1, 500)
+    target, lifted, minus = lifter.lift_many("chr1", positions)
+    got = [
+        (lifter.targets[t], int(p), "-" if m else "+") if t >= 0 else None
+        for t, p, m in zip(target, lifted, minus, strict=True)
+    ]
+    assert got == [lifter.lift("chr1", int(p)) for p in positions]
+
+
+def test_alleles_that_reach_past_the_chromosome_end(tmp_path: Path, ssf_cfg: InputConfig) -> None:
+    genome = RefGenome(make_genome(tmp_path, {"chr1": 100}))
+    last = genome.fetch("chr1", 99, 100)
+    alt = "A" if last != "A" else "C"
+    base = {"chrom": "1", "beta": 0.1, "se": 0.02}
+    raw = frame([
+        base | {"pos": 100, "ea": alt, "nea": last},
+        base | {"pos": 96, "ea": "A" * 30, "nea": "C" * 30},  # starts before the stretch read
+        base | {"pos": 5000, "ea": "A", "nea": "C"},
+    ])
+    out, why = harmonize(raw, ssf_cfg, genome, None)
+    assert why == {"ref_mismatch": 2} and out["variant_id"].to_list() == [f"chr1:100:{last}:{alt}"]
