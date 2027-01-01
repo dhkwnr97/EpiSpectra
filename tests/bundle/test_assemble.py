@@ -105,8 +105,8 @@ def test_one_restricted_row_keeps_the_whole_component_out(tmp_path: Path, work_d
         if row[1] == "Synthetic H3K27ac matrix":
             row[7] = "no"
 
-    (work_dir / "ccre_signal").mkdir()
-    (work_dir / "ccre_signal" / "x.u8.zst").write_bytes(b"x")
+    (work_dir / "ccre_signal" / "access").mkdir(parents=True)
+    (work_dir / "ccre_signal" / "access" / "x.u8.zst").write_bytes(b"x")
     out = assemble(work_dir, tmp_path / "a", "2.0.0", _sources(tmp_path, change))
     assert not (out / "ccre_signal").exists() and not (out / "ccre_group_signal.parquet").exists()
 
@@ -121,7 +121,28 @@ def test_optional_and_extra_files_are_copied(tmp_path: Path, work_dir: Path) -> 
 
 
 @pytest.mark.parametrize(
-    "name", ["notes.txt", "motifs/extra.npz", "e2g_links/scratch/chr1.parquet", "scratch/x"]
+    "name",
+    [
+        "notes.txt",
+        "motifs/extra.npz",
+        "e2g_links/scratch/chr1.parquet",
+        "scratch/x",
+        "ccre_signal/access/BS1.u8.zst.tmp",
+        "validation/.DS_Store",
+        "panel/.env_x",
+        "validation/.cache/report.md",
+        "panel/weights.json.part",
+        "validation/report.TMP",
+        "ccre_signal/BS1.u8.zst",
+        "ccre_signal/access/deep/BS1.u8.zst",
+        "ccre_signal/access/BS1.txt",
+        "ccre_signal/access/.u8.zst",
+        "ccre_signal/h3k9me3/BS1.u8.zst",
+        "ccre_signal/h3k4me1/BS1.u8.zst",
+        "e2g_links/chr1_old.parquet",
+        "e2g_links/links.parquet",
+        "e2g_links/chrUn.parquet",
+    ],
 )
 def test_stray_file_is_refused_and_named(tmp_path: Path, work_dir: Path, name: str) -> None:
     (work_dir / name).parent.mkdir(parents=True, exist_ok=True)

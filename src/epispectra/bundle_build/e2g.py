@@ -24,6 +24,8 @@ from epispectra.bundle.reader import E2G_SCHEMA
 _LOG = logging.getLogger(__name__)
 _CHROMS = (*(f"chr{number}" for number in range(1, 23)), "chrX", "chrY", "chrM")
 _MISSING = ["", "NA", "NaN", "nan"]
+# The stem of a link file, ``<chrom>.parquet``.
+LINK_FILE_STEM = re.compile(r"chr([0-9]+|X|Y|M)")
 _DROP_REASONS = ("no_score", "below_threshold", "other_chromosome", "unknown_gene")
 
 
@@ -193,7 +195,7 @@ def build_e2g_report(
         for chrom, path in written.items():
             path.replace(out_dir / f"{chrom}.parquet")
     for old in out_dir.glob("*.parquet"):
-        if re.fullmatch(r"chr([0-9]+|[XYM])", old.stem) and old.stem not in counts:
+        if LINK_FILE_STEM.fullmatch(old.stem) and old.stem not in counts:
             old.unlink()
     return E2gReport(rows=counts, dropped=dropped, n_files=len(inputs))
 

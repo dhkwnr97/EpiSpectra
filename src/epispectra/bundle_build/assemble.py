@@ -7,6 +7,7 @@ the manifest lists it under ``fetch_from_source``.
 
 import json
 import os
+import re
 import shutil
 import uuid
 from collections.abc import Sequence
@@ -24,6 +25,8 @@ from epispectra.bundle.manifest import (
     covers,
     verify_bundle,
 )
+from epispectra.bundle_build.e2g import LINK_FILE_STEM
+from epispectra.bundle_build.signals import BUILT_MARKS
 from epispectra.bundle_build.sources import Source, load_sources
 from epispectra.core.theta import prespecified_theta, save_theta_frozen
 from epispectra.provenance import sha256_file
@@ -41,6 +44,9 @@ _COMPONENT_PATHS: dict[str, tuple[str, ...]] = {
     "motifs": ("motifs/",),
 }
 _NEVER_SHIPPED = "reference"
+_SIGNAL_NAME = re.compile(rf"ccre_signal/({'|'.join(BUILT_MARKS)})/[^/]+\.u8\.zst")
+# Left by editors, file managers and interrupted writes or downloads.
+_LEFTOVER_SUFFIXES = (".tmp", ".part")
 _NOTES = [
     "No AlphaGenome output is part of this bundle.",
     "Licences and citations of the sources are in LICENSES.md.",
@@ -83,14 +89,20 @@ def _work_files(work_dir: Path) -> list[str]:
     return names
 
 
+def _is_leftover(segment: str) -> bool:
+    return segment.startswith(".") or segment.lower().endswith(_LEFTOVER_SUFFIXES)
+
+
 def _is_allowed(name: str, optional: Sequence[str]) -> bool:
-    for required in REQUIRED_FILES:
-        if required == "e2g_links/":
-            below = name.removeprefix(required)
-            if below != name and "/" not in below and below.endswith(".parquet"):
-                return True
-        elif name == required:
-            return True
+    if any(_is_leftover(segment) for segment in name.split("/")):
+        return False
+    if name.startswith("ccre_signal/"):
+        return _SIGNAL_NAME.fullmatch(name) is not None
+    if name.startswith("e2g_links/"):
+        stem = name.removeprefix("e2g_links/").removesuffix(".parquet")
+        return name.endswith(".parquet") and LINK_FILE_STEM.fullmatch(stem) is not None
+    if name in REQUIRED_FILES:
+        return True
     return covers([*_OPTIONAL, *optional, *_EXTRA], name)
 
 
