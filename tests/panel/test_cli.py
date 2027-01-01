@@ -306,7 +306,18 @@ def _fetch(
     text = Path(args["--traits"]).read_text(encoding="utf-8").splitlines()
     text[2] = text[2].replace("GRCh37", "GRCh38")  # b's submitted file is on hg38
     Path(args["--traits"]).write_text("\n".join(text) + "\n", encoding="utf-8")
+    for row, trait in enumerate(panel, 1):
+        _edit_trait(args, row, accession=trait.accession, url=trait.url)
     return fetched
+
+
+def _edit_trait(args: dict[str, Path | str], row: int, **values: str) -> None:
+    """Change cells of one row, 1 or 2, of the traits table."""
+    path = Path(args["--traits"])
+    lines = [line.split("\t") for line in path.read_text(encoding="utf-8").splitlines()]
+    for column, value in values.items():
+        lines[row][TRAIT_COLUMNS.index(column)] = value
+    path.write_text("".join("\t".join(line) + "\n" for line in lines), encoding="utf-8")
 
 
 def test_fit_reads_what_fetch_leaves(
@@ -373,6 +384,22 @@ def test_another_file_than_the_recorded_one(
     fetched = _fetch(args, genome, tmp_path)
     (fetched / "b.tsv.gz").rename(fetched / "b.txt.gz")
     _refused(args, fetched, "trait b", "b.txt.gz", "b.tsv.gz")
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"accession": "GCST3"},
+        {"url": f"{ROOT}/GCST3"},
+        {"accession": "GCST3", "url": f"{ROOT}/GCST3"},
+    ],
+)
+def test_another_study_than_the_fetched_one(
+    args: dict[str, Path | str], genome: RefGenome, tmp_path: Path, changes: dict[str, str]
+) -> None:
+    fetched = _fetch(args, genome, tmp_path)
+    _edit_trait(args, 1, **changes)  # the table is edited after the fetch
+    _refused(args, fetched, "trait a", "GCST1", "GCST3", "`panel fetch`")
 
 
 def test_a_trait_without_a_row_is_taken_as_it_is(

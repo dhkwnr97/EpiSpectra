@@ -213,12 +213,23 @@ def _listing(url: str, client: httpx.Client) -> dict[str, str]:
     return {name: urljoin(url, href) for name, href in parser.entries.items()}
 
 
-def _directory_url(url: str) -> str:
+def _directory(url: str) -> str:
+    """The url of a study as its files are asked for."""
     if url.startswith(_SERVER):
         url = f"https://{url.removeprefix('http://')}"
+    return url if url.endswith("/") else f"{url}/"
+
+
+def _directory_url(url: str) -> str:
+    url = _directory(url)
     if not is_https(url):
         raise FetchError(f"the url is not an HTTPS URL: {url}")
-    return url if url.endswith("/") else f"{url}/"
+    return url
+
+
+def _same_study(row: Mapping[str, str], trait: PanelTrait) -> bool:
+    """Whether the recorded file is of the study that the traits table names."""
+    return row["accession"] == trait.accession and row["file_url"].startswith(_directory(trait.url))
 
 
 def _listed_md5(listing: Mapping[str, str], name: str, client: httpx.Client) -> tuple[bool, str]:
@@ -353,17 +364,24 @@ def _save_checksums(path: Path, rows: Mapping[str, Mapping[str, str]]) -> None:
     _write_atomic(path, "".join("\t".join(line) + "\n" for line in lines))
 
 
-def check_record(directory: Path, files: Mapping[str, Path], builds: Mapping[str, str]) -> None:
+def check_record(
+    directory: Path,
+    traits: Sequence[PanelTrait],
+    files: Mapping[str, Path],
+    builds: Mapping[str, str],
+) -> None:
     """Check the files that ``panel fit`` is about to read against the record of the fetch.
 
     ``files`` holds the file of each trait in ``directory`` and ``builds`` the build,
     ``hg19`` or ``hg38``, that it would be read on. A trait without a row in the table
     of ``directory``, such as one whose file was placed by hand, is not checked; any
-    other has to have its recorded file, a ``<trait_id>.yaml`` and the recorded build.
+    other has to have its recorded file of the study that ``traits`` names, a
+    ``<trait_id>.yaml`` and the recorded build.
     What does not agree is a ``ValueError``.
     """
     rows = load_checksums(directory / CHECKSUMS_NAME)
-    for trait_id, found in files.items():
+    for trait in traits:
+        trait_id, found = trait.trait_id, files[trait.trait_id]
         row = rows.get(trait_id)
         if row is None:
             continue
@@ -373,6 +391,12 @@ def check_record(directory: Path, files: Mapping[str, Path], builds: Mapping[str
                 f"{where}: {found.name} is there, but {CHECKSUMS_NAME} records "
                 f"{row['file_name']}; run `panel fetch` again, or delete the row if you "
                 "placed the file by hand"
+            )
+        if not _same_study(row, trait):
+            raise ValueError(
+                f"{where}: {found.name} was fetched as {row['accession']} from "
+                f"{row['file_url']}, but the traits table says {trait.accession} at "
+                f"{trait.url}; run `panel fetch` again"
             )
         if not (directory / name).is_file():
             raise ValueError(
@@ -425,6 +449,8 @@ def _select(
     client: httpx.Client,
 ) -> tuple[_Chosen, Path, bool]:
     """The file of a trait, its place in ``out`` and whether it is there already."""
+    if row is not None and not _same_study(row, trait):
+        row = None  # neither its file nor the choice made for it is kept
     kept = _recorded(row, present, submitted)
     if row is not None and kept is not None:
         return kept, out / Path(row["file_name"]).name, True
@@ -470,6 +496,7 @@ def _fetch_trait(
     by_hand = _read_yaml(description)
     row = rows.get(trait_id)
     present = _check_own(out, trait_id, table, row)
+    changed = row["accession"] if row and not _same_study(row, trait) else None
     chosen, target, there = _select(out, trait, row, present, submitted, client)
     build = "GRCh38" if chosen.harmonised else _BUILD_NAMES[trait.build]
     temporary = out / _TEMP_DIR / trait_id / chosen.name
@@ -511,6 +538,9 @@ def _fetch_trait(
         temporary.unlink(missing_ok=True)
         _remove_if_empty(temporary.parent, temporary.parent.parent)
     done = "already there" if there else "downloaded"
+    note = ""
+    if changed is not None:
+        note = f"; the study changed (the record had {changed}, the table says {trait.accession})"
 
     if by_hand is not None:
         if "build" not in by_hand and build != _BUILD_NAMES[trait.build]:
@@ -519,24 +549,34 @@ def _fetch_trait(
                 f"on {build}: add `build: {build}`"
             )
         message = f"{done} {target.name}, {build}; {description.name} written by hand was kept"
+        message += note + (" and was written for the earlier study" if note else "")
         stated = str(by_hand.get("build", build))
         if _BUILD_NAMES.get(stated, stated) != build:
             message += f"; `panel fit` will refuse its build {stated}, the record says {build}"
         return message
+    columns = _describe(description, target.name, header, problem, chosen.url, build)
+    return f"{done} {target.name} from {chosen.name} ({columns}, {build}){note}"
+
+
+def _describe(
+    description: Path, name: str, header: list[str], problem: str, url: str, build: str
+) -> str:
+    """Write the description of a downloaded file; returns the name of its convention."""
+    matched = match_header(header)
     if matched is None:
         description.unlink(missing_ok=True)
         found = f"it cannot be read ({problem})" if problem else f"header: {_shown(header)}"
         raise ValueError(
-            f"{target.name} follows no known convention; {found}. Write {description.name} "
+            f"{name} follows no known convention; {found}. Write {description.name} "
             f"by hand, with `columns:` and `build: {build}`"
         )
     text = yaml.safe_dump(
-        {"columns": matched[1], "build": build, "source": chosen.url},
+        {"columns": matched[1], "build": build, "source": url},
         sort_keys=False,
         allow_unicode=True,
     )
     _write_atomic(description, text)
-    return f"{done} {target.name} from {chosen.name} ({entry['convention']}, {build})"
+    return matched[0]
 
 
 def fetch_panel(

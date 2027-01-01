@@ -680,3 +680,54 @@ def test_unreadable_inputs_exit_2(tmp_path: Path, server: Server) -> None:
     (tmp_path / "sums.tsv").write_text("foo\n", encoding="utf-8")
     assert _cli(tmp_path, "--checksums", str(tmp_path / "sums.tsv")).exit_code == 2
     assert server.asked == []
+
+
+@pytest.mark.parametrize("swapped", ["both", "accession", "url"])
+def test_another_study_is_fetched_again(tmp_path: Path, swapped: str) -> None:
+    other = _file(SSF_HEADER, ",")
+    second = {HM: _file(HM_HEADER, ","), f"{HM}-meta.yaml": b"genome_assembly: GRCh38\n"}
+    server = Server({"GCST1": _study(), "GCST2": second | {SUBMITTED: other}})
+    assert _one(server, tmp_path).ok
+    asked = len(server.asked)
+    trait = _trait(accession="GCST2")
+    if swapped == "accession":  # the url was not corrected with it
+        trait = _trait(accession="GCST9", url=f"{ROOT}/GCST2")
+    elif swapped == "url":
+        trait = _trait(url=f"{ROOT}/GCST2")
+    result = _one(server, tmp_path, trait)
+    assert result.ok, result.message
+    assert "the study changed" in result.message
+    assert len(server.asked) > asked
+    assert (tmp_path / "a.tsv.gz").read_bytes() == second[HM]
+    [row] = _table(tmp_path / "sumstats_checksums.tsv")
+    assert row["accession"] == trait.accession
+    assert row["file_url"] == f"{ROOT}/GCST2/{HM}"
+    assert _yaml(tmp_path)["source"] == f"{ROOT}/GCST2/{HM}"
+    assert _one(server, tmp_path, trait).message.startswith("already there")
+
+
+def test_the_choice_of_the_submitted_file_is_not_carried_to_another_study(tmp_path: Path) -> None:
+    server = Server({"GCST1": _study(), "GCST2": _study()})
+    assert _one(server, tmp_path, submitted=True).ok
+    result = _one(server, tmp_path, _trait(accession="GCST2"))
+    assert result.ok, result.message
+    assert server.downloads()[-1] == f"{ROOT}/GCST2/{HM}"
+
+
+def test_another_study_with_a_description_written_by_hand(tmp_path: Path) -> None:
+    server = Server({"GCST1": _study(), "GCST2": _study()})
+    assert _one(server, tmp_path).ok
+    (tmp_path / "a.yaml").write_text("columns: {}\n", encoding="utf-8")
+    result = _one(server, tmp_path, _trait(accession="GCST2", build="hg38"))
+    assert "written for the earlier study" in result.message
+    assert (tmp_path / "a.yaml").read_text(encoding="utf-8") == "columns: {}\n"
+
+
+def test_another_study_that_cannot_be_fetched_leaves_the_old_one(tmp_path: Path) -> None:
+    server = Server({"GCST1": _study(), "GCST2": {"README.txt": b"x"}})
+    assert _one(server, tmp_path).ok
+    record = (tmp_path / "sumstats_checksums.tsv").read_bytes()
+    result = _one(server, tmp_path, _trait(accession="GCST2"))
+    assert not result.ok
+    assert (tmp_path / "a.tsv.gz").read_bytes() == _study()[HM]
+    assert (tmp_path / "sumstats_checksums.tsv").read_bytes() == record

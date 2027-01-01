@@ -454,7 +454,8 @@ def _panel_files(
         build = load_build(sumstats_dir, trait.trait_id)
         if build is not None:
             builds[trait.trait_id] = build
-    check_record(sumstats_dir, files, {t.trait_id: builds.get(t.trait_id, t.build) for t in panel})
+    used = {t.trait_id: builds.get(t.trait_id, t.build) for t in panel}
+    check_record(sumstats_dir, panel, files, used)
     return files, columns, builds
 
 
