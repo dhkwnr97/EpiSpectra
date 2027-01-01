@@ -3,7 +3,8 @@
 Every trait's ``url`` is a study directory of the GWAS Catalog. Of it one file is taken,
 the harmonised one if there is exactly one. Beside the file goes ``<trait_id>.yaml``
 with its column names and genome build, and one row per trait goes to a checksum table.
-A file that is there as the table records it is left alone.
+A file that is there as the table records it is left alone, and the command replaces
+or removes no other file than such a one.
 """
 
 import csv
@@ -12,6 +13,7 @@ import io
 import os
 import re
 import uuid
+import zlib
 from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
 from html.parser import HTMLParser
@@ -47,6 +49,7 @@ _TEMP_DIR = ".fetch"
 _BUILD_NAMES = {"hg19": "GRCh37", "hg38": "GRCh38"}
 _MAX_TEXT = 1 << 24  # bytes of a listing, a metadata or a checksum file
 _MAX_HEADER = 1 << 20  # characters of a header line
+_CHUNK = 1 << 20
 # Files of a study directory that are never the summary statistics.
 _NOT_DATA = re.compile(
     r"^readme|md5|sha256|checksum|\.ya?ml$|\.(tbi|csi|idx)$|^index\.html?$", re.IGNORECASE
@@ -277,12 +280,9 @@ def _is_harmonised(url: str) -> bool:
     return url.split("/")[-2:-1] == [_HARMONISED_DIR]
 
 
-def _recorded(out: Path, row: Mapping[str, str] | None, submitted: bool) -> _Chosen | None:
-    """The file of the record, if it is there as recorded and is the kind asked for."""
-    if row is None or (submitted and _is_harmonised(row["file_url"])):
-        return None
-    path = out / Path(row["file_name"]).name
-    if not path.is_file() or file_digest(path, "sha256") != row["sha256"]:
+def _recorded(row: Mapping[str, str] | None, present: bool, submitted: bool) -> _Chosen | None:
+    """The file of the record, if it is there and is the kind asked for."""
+    if row is None or not present or (submitted and _is_harmonised(row["file_url"])):
         return None
     url = row["file_url"]
     name = unquote(url.rsplit("/", 1)[-1])
@@ -402,15 +402,30 @@ def _remove_if_empty(*directories: Path) -> None:
             directory.rmdir()
 
 
+def _check_gzip(path: Path, name: str) -> None:
+    """Read a compressed download to its end, so that a damaged one is not kept."""
+    if not (name.lower().endswith((".gz", ".bgz")) or is_gzip(path)):
+        return
+    try:
+        with gzip.open(path, "rb") as handle:
+            while handle.read(_CHUNK):
+                pass
+    except (OSError, EOFError, zlib.error) as error:
+        raise FetchError(
+            f"{name}: cannot be read as gzip ({type(error).__name__}); it was not kept"
+        ) from error
+
+
 def _select(
     out: Path,
     trait: PanelTrait,
     row: Mapping[str, str] | None,
+    present: bool,
     submitted: bool,
     client: httpx.Client,
 ) -> tuple[_Chosen, Path, bool]:
     """The file of a trait, its place in ``out`` and whether it is there already."""
-    kept = _recorded(out, row, submitted)
+    kept = _recorded(row, present, submitted)
     if row is not None and kept is not None:
         return kept, out / Path(row["file_name"]).name, True
     # A choice once made is kept, also when the file has to be downloaded again.
@@ -419,26 +434,26 @@ def _select(
     return chosen, out / f"{trait.trait_id}{_ending(chosen.name)}", False
 
 
-def _check_other_files(
-    out: Path,
-    trait_id: str,
-    table: Path,
-    recorded: str | None,
-    target: Path,
-    by_hand: bool,
-    url: str,
-) -> None:
-    """``panel fit`` takes the one file <trait_id>.*, and a file of the author's stays."""
+def _check_own(out: Path, trait_id: str, table: Path, row: Mapping[str, str] | None) -> bool:
+    """Whether the recorded file of a trait is there; any other <trait_id>.* is an error.
+
+    Only a file that the table records, with the recorded sha256, is the command's own:
+    nothing else is replaced or removed.
+    """
+    present = False
     for path in sorted(out.iterdir()):
-        if not path.name.startswith(f"{trait_id}.") or not path.is_file():
+        name = path.name
+        if not name.startswith(f"{trait_id}.") or name == f"{trait_id}.yaml" or not path.is_file():
             continue
-        if path.name in (recorded, f"{trait_id}.yaml"):
+        if row is None or name != row["file_name"]:
+            problem = f"is there and is not recorded in {table.name}"
+        elif file_digest(path, "sha256") != row["sha256"]:
+            problem = f"does not have the sha256 that {table.name} records for it"
+        else:
+            present = True
             continue
-        if path != target or by_hand:
-            raise ValueError(
-                f"{path.name} is there and is not recorded in {table.name}; it was not "
-                f"touched. Move it away to fetch {url}"
-            )
+        raise ValueError(f"{name} {problem}; it was not touched. Move it away to fetch the trait")
+    return present
 
 
 def _fetch_trait(
@@ -454,43 +469,47 @@ def _fetch_trait(
     description = out / f"{trait_id}.yaml"
     by_hand = _read_yaml(description)
     row = rows.get(trait_id)
-    recorded = row["file_name"] if row else None
-    chosen, target, there = _select(out, trait, row, submitted, client)
-    _check_other_files(out, trait_id, table, recorded, target, by_hand is not None, chosen.url)
-
+    present = _check_own(out, trait_id, table, row)
+    chosen, target, there = _select(out, trait, row, present, submitted, client)
     build = "GRCh38" if chosen.harmonised else _BUILD_NAMES[trait.build]
-    if not there:
-        temporary = out / _TEMP_DIR / trait_id / chosen.name
-        try:
+    temporary = out / _TEMP_DIR / trait_id / chosen.name
+    try:
+        if not there:
             _download(chosen, temporary, client)
+            _check_gzip(temporary, chosen.name)
+        source = target if there else temporary
+        try:
+            header = _header(source)
+        except (OSError, EOFError, UnicodeDecodeError, csv.Error) as error:
+            header, problem = [], f"{type(error).__name__}"
+        else:
+            problem = ""
+        matched = match_header(header)
+        entry = {
+            "trait_id": trait_id,
+            "accession": trait.accession,
+            "file_url": chosen.url,
+            "file_name": target.name,
+            "bytes": str(source.stat().st_size),
+            "sha256": row["sha256"] if there and row else file_digest(source, "sha256"),
+            "md5_listed": chosen.md5_listed,
+            "build": build,
+            "convention": matched[0] if matched else "unknown",
+        }
+        # In this order a run that stops anywhere leaves nothing under the final name
+        # that the table does not record, so that the next run can go on.
+        if not there:
             if by_hand is None:  # a description of the earlier file must not survive it
                 description.unlink(missing_ok=True)
+            if present and row:
+                (out / Path(row["file_name"]).name).unlink()
+        rows[trait_id] = entry
+        _save_checksums(table, rows)
+        if not there:
             os.replace(temporary, target)
-        finally:
-            _remove_if_empty(temporary.parent, temporary.parent.parent)
-        if recorded is not None and recorded != target.name:
-            (out / Path(recorded).name).unlink(missing_ok=True)
-
-    try:
-        header = _header(target)
-    except (OSError, EOFError, UnicodeDecodeError, csv.Error) as error:
-        header, problem = [], f"{type(error).__name__}"
-    else:
-        problem = ""
-    matched = match_header(header)
-    convention = matched[0] if matched else "unknown"
-    rows[trait_id] = {
-        "trait_id": trait_id,
-        "accession": trait.accession,
-        "file_url": chosen.url,
-        "file_name": target.name,
-        "bytes": str(target.stat().st_size),
-        "sha256": file_digest(target, "sha256"),
-        "md5_listed": chosen.md5_listed,
-        "build": build,
-        "convention": convention,
-    }
-    _save_checksums(table, rows)
+    finally:
+        temporary.unlink(missing_ok=True)
+        _remove_if_empty(temporary.parent, temporary.parent.parent)
     done = "already there" if there else "downloaded"
 
     if by_hand is not None:
@@ -517,7 +536,7 @@ def _fetch_trait(
         allow_unicode=True,
     )
     _write_atomic(description, text)
-    return f"{done} {target.name} from {chosen.name} ({convention}, {build})"
+    return f"{done} {target.name} from {chosen.name} ({entry['convention']}, {build})"
 
 
 def fetch_panel(

@@ -48,7 +48,7 @@ The command rewrites a yaml that holds `source:`. To keep an edit of yours, dele
 
   A key that you leave out is read from the column of its GWAS-SSF name, if the file has one. In a file with `hm_` columns, name them for `beta`, `odds_ratio` and `eaf`, or the submitted columns are taken, which may be for the other allele. There is no key for a negative log10 p-value. A GWAS-SSF file that has `neg_log_10_p_value` instead of `p_value` is recognised if it has `beta` or `odds_ratio` and `standard_error`, from which z comes; rows without a standard error are then dropped.
 - **Another assembly than GRCh38 for a harmonised file.** Read its `-meta.yaml`; `--submitted` takes the other file.
-- **A file is there and is not recorded.** The command did not touch it. Move it away if the command should fetch the trait.
+- **A file is there and is not recorded, or no longer has the recorded sha256.** The command replaces or removes only a file of its own: one that `SUMSTATS/sumstats_checksums.tsv` records, with that sha256. It did not touch this one. Move it away if the command should fetch the trait.
 
 `panel fit` checks each trait that has a row in `SUMSTATS/sumstats_checksums.tsv` before it reads anything: the file is the recorded one, it has a yaml, and it will be read on the recorded build.
 

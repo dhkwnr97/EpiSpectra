@@ -6,6 +6,7 @@ documentation, and no real data are used.
 
 import gzip
 import hashlib
+import os
 from collections.abc import Iterator, Mapping, Sequence
 from html import escape
 from pathlib import Path
@@ -22,6 +23,7 @@ from epispectra.cli import app
 from epispectra.config import InputConfig
 from epispectra.m0.harmonize import harmonize, read_sumstats
 from epispectra.m0.refseq import RefGenome
+from epispectra.panel import fetch as fetch_module
 from epispectra.panel.fetch import FetchResult, fetch_panel, match_header
 from epispectra.panel.traits import TRAIT_COLUMNS, PanelTrait
 from tests.fixtures.sumstats import SynthLocus, synth_sumstats
@@ -414,10 +416,6 @@ def test_a_second_run_downloads_nothing(tmp_path: Path) -> None:
     assert first.ok and second.ok and server.downloads() == []
     assert "already there" in second.message
     assert _table(tmp_path / "sumstats_checksums.tsv") == rows
-    # A changed file is downloaded again.
-    (tmp_path / "a.tsv.gz").write_bytes(b"x")
-    assert _one(server, tmp_path).ok and server.downloads() == [f"{ROOT}/GCST1/{HM}"]
-    assert (tmp_path / "a.tsv.gz").read_bytes() == _study()[HM]
 
 
 def test_switching_the_file_removes_the_earlier_download(tmp_path: Path) -> None:
@@ -454,15 +452,106 @@ def test_the_build_of_a_kept_submitted_file_follows_the_table(tmp_path: Path) ->
     assert _table(tmp_path / "sumstats_checksums.tsv")[0]["build"] == "GRCh38"
 
 
-def test_a_file_placed_by_hand_is_not_touched(tmp_path: Path) -> None:
+@pytest.mark.parametrize("name", ["a.txt", "a.tsv.gz"])
+@pytest.mark.parametrize("description", [None, "columns: {}\n"])
+def test_a_file_placed_by_hand_is_not_touched(
+    tmp_path: Path, name: str, description: str | None
+) -> None:
     server = Server({"GCST1": _study()})
-    for name in ("a.txt", "a.tsv.gz"):
-        (tmp_path / name).write_bytes(b"mine")
-        (tmp_path / "a.yaml").write_text("columns: {}\n", encoding="utf-8")
-        result = _one(server, tmp_path)
-        assert not result.ok and name in result.message and server.downloads() == []
-        assert (tmp_path / name).read_bytes() == b"mine"
-        (tmp_path / name).unlink()
+    (tmp_path / name).write_bytes(b"mine")
+    if description:
+        (tmp_path / "a.yaml").write_text(description, encoding="utf-8")
+    result = _one(server, tmp_path)
+    assert not result.ok and name in result.message and "not recorded" in result.message
+    assert server.downloads() == [] and (tmp_path / name).read_bytes() == b"mine"
+
+
+@pytest.mark.parametrize("submitted", [False, True])
+def test_a_recorded_file_that_the_author_replaced_is_not_touched(
+    tmp_path: Path, submitted: bool
+) -> None:
+    server = Server({"GCST1": _study()})
+    assert _one(server, tmp_path).ok
+    rows, described = _table(tmp_path / "sumstats_checksums.tsv"), _yaml(tmp_path)
+    (tmp_path / "a.tsv.gz").write_bytes(b"mine")
+    server.asked.clear()
+    result = _one(server, tmp_path, submitted=submitted)
+    assert not result.ok and "a.tsv.gz" in result.message and "sha256" in result.message
+    assert server.downloads() == [] and (tmp_path / "a.tsv.gz").read_bytes() == b"mine"
+    assert _table(tmp_path / "sumstats_checksums.tsv") == rows and _yaml(tmp_path) == described
+
+
+def _interrupt_at(monkeypatch: pytest.MonkeyPatch, point: str) -> None:
+    """Raise ``KeyboardInterrupt`` once the run reaches ``point``."""
+
+    def stop(*_: object, **__: object) -> None:
+        raise KeyboardInterrupt
+
+    if point in ("file_digest", "_header", "match_header"):
+        monkeypatch.setattr(fetch_module, point, stop)
+        return
+    real = os.replace
+
+    def replace(source: str | Path, destination: str | Path) -> None:
+        if Path(destination).name == point:
+            raise KeyboardInterrupt
+        real(source, destination)
+
+    monkeypatch.setattr(os, "replace", replace)
+
+
+@pytest.mark.parametrize("replacing", [False, True])
+@pytest.mark.parametrize(
+    "point",
+    ["file_digest", "_header", "match_header", "sumstats_checksums.tsv", "a.tsv.gz", "a.yaml"],
+)
+def test_a_run_after_an_interruption_heals(tmp_path: Path, point: str, replacing: bool) -> None:
+    server = Server({"GCST1": _study()})
+    if replacing:  # another file takes the place of one with the same name
+        assert _one(server, tmp_path).ok
+    with pytest.MonkeyPatch.context() as patch:
+        _interrupt_at(patch, point)
+        with pytest.raises(KeyboardInterrupt):
+            _one(server, tmp_path, submitted=replacing)
+    data = tmp_path / "a.tsv.gz"
+    if data.exists():  # then the record already speaks of it
+        [row] = _table(tmp_path / "sumstats_checksums.tsv")
+        assert row["sha256"] == hashlib.sha256(data.read_bytes()).hexdigest()
+    result = _one(server, tmp_path, submitted=replacing)
+    assert result.ok, result.message
+    wanted = SUBMITTED if replacing else HM
+    assert data.read_bytes() == _study()[wanted]
+    assert _yaml(tmp_path)["source"] == f"{ROOT}/GCST1/{wanted}"
+    [row] = _table(tmp_path / "sumstats_checksums.tsv")
+    assert row["file_url"] == f"{ROOT}/GCST1/{wanted}"
+    assert {p.name for p in tmp_path.iterdir() if not p.name.startswith(".")} == {
+        "a.tsv.gz",
+        "a.yaml",
+        "sumstats_checksums.tsv",
+    }
+
+
+_GOOD = _file(HM_HEADER)
+_CORRUPT = {
+    "not_gzip": b"<html>busy</html>",
+    "truncated": _GOOD[:-12],
+    "damaged": _GOOD[:10] + b"\xff" * 20 + _GOOD[30:],
+}
+
+
+@pytest.mark.parametrize("kind", _CORRUPT)
+def test_a_download_that_is_no_gzip_file_leaves_nothing(tmp_path: Path, kind: str) -> None:
+    result = _one(Server({"GCST1": _study(**{HM: _CORRUPT[kind]})}), tmp_path)
+    assert not result.ok and "gzip" in result.message
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_a_corrupt_download_does_not_replace_the_file(tmp_path: Path) -> None:
+    server = Server({"GCST1": _study(**{SUBMITTED: _CORRUPT["damaged"]})})
+    assert _one(server, tmp_path).ok
+    before = {p.name: p.read_bytes() for p in tmp_path.iterdir()}
+    assert not _one(server, tmp_path, submitted=True).ok
+    assert {p.name: p.read_bytes() for p in tmp_path.iterdir()} == before
 
 
 def test_a_hand_written_yaml_is_kept(tmp_path: Path) -> None:
