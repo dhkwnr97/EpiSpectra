@@ -129,8 +129,7 @@ def main() -> None:
     print("| design | sets | " + " | ".join(RULES) + " |")
     print("|---" * (len(RULES) + 2) + "|")
     with ProcessPoolExecutor() as pool:
-        for *design, n_sets in DESIGNS:
-            kind, n_loci, n_groups, q = design
+        for kind, n_loci, n_groups, q, n_sets in DESIGNS:
             run = partial(one_set, (kind, n_loci, n_groups, q))
             selected = np.array(list(pool.map(run, range(n_sets), chunksize=5)))
             rates = " | ".join(f"{rate:.3f}" for rate in selected.mean(axis=0))
