@@ -11,6 +11,7 @@ import numpy as np
 import polars as pl
 from numpy.typing import NDArray
 
+from epispectra.bundle.manifest import identity_files
 from epispectra.bundle.reader import Bundle
 from epispectra.config import FinemapConfig, SequenceConfig, config_hash
 from epispectra.core.abf import TraitType, default_w, log_abf
@@ -226,7 +227,7 @@ def pass1_inputs(ctx: RunContext) -> dict[str, Path]:
         "m0_variants": ctx.path("m0_variants.parquet"),
         "m3_context": ctx.path("m3_context.parquet"),
         "m4_variant": ctx.path("m4_variant.parquet"),
-        "bundle_manifest": ctx.cfg.reference.bundle / "bundle_manifest.json",
+        **identity_files(ctx.cfg.reference.bundle),
     }
 
 

@@ -17,6 +17,7 @@ import numpy as np
 import polars as pl
 from numpy.typing import NDArray
 
+from epispectra.bundle.manifest import identity_files
 from epispectra.bundle.reader import Bundle
 from epispectra.config import config_hash
 from epispectra.pipeline import RunContext
@@ -419,7 +420,7 @@ def inputs(ctx: RunContext) -> dict[str, Path]:
         "m1_bf": ctx.path("m1_bf.parquet"),
         "m0_variants": ctx.path("m0_variants.parquet"),
         "m3_groups": ctx.path("m3_groups.json"),
-        "bundle_manifest": ctx.cfg.reference.bundle / "bundle_manifest.json",
+        **identity_files(ctx.cfg.reference.bundle),
     }
 
 

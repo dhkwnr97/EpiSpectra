@@ -18,6 +18,7 @@ import polars as pl
 from numpy.typing import NDArray
 from scipy.stats import norm
 
+from epispectra.bundle.manifest import identity_files
 from epispectra.bundle.reader import Bundle
 from epispectra.config import config_hash
 from epispectra.core.candidates import excluded_mass_bound
@@ -413,7 +414,7 @@ def inputs(ctx: RunContext) -> dict[str, Path]:
         "m0_variants": ctx.path("m0_variants.parquet"),
         "m3_context": ctx.path("m3_context.parquet"),
         "m4_variant": ctx.path("m4_variant.parquet"),
-        "bundle_manifest": ctx.cfg.reference.bundle / "bundle_manifest.json",
+        **identity_files(ctx.cfg.reference.bundle),
     }
     if ctx.cfg.sequence.backend != "none":
         files["m2_variant"] = ctx.path("m2_variant.parquet")

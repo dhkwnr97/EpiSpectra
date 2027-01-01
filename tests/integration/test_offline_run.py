@@ -414,3 +414,34 @@ def test_dry_run_report(offline_cfg: Config) -> None:
 
 def test_config_file_gives_the_same_run(offline_cfg: Config, tmp_path: Path) -> None:
     assert load_config(write_yaml(tmp_path, offline_cfg)) == offline_cfg
+
+
+def test_locally_built_files_are_part_of_the_bundle_identity(offline_cfg: Config) -> None:
+    """Two bundles that differ only in ``local_files.json`` are two different inputs."""
+    bundle_stages = ("m3", "m4", "m1_pass1", "m5")
+    local = offline_cfg.reference.bundle / "local_files.json"
+
+    def recorded(rd: Path) -> dict[str, dict[str, str]]:
+        stages = json.loads((rd / "manifest.json").read_text(encoding="utf-8"))["stages"]
+        return {
+            name: {k: v for k, v in record["input_hashes"].items() if k.startswith("bundle_")}
+            for name, record in stages.items()
+        }
+
+    rd = run_pipeline(offline_cfg)
+    plain = recorded(rd)
+    local.write_text("{}", encoding="utf-8")
+    assert run_pipeline(offline_cfg, resume=True) == rd
+    first = recorded(rd)
+    local.write_text("{}\n", encoding="utf-8")
+    run_pipeline(offline_cfg, resume=True)
+    second = recorded(rd)
+    for stage in bundle_stages:
+        assert set(plain[stage]) == {"bundle_manifest"}
+        assert set(first[stage]) == {"bundle_manifest", "bundle_local_files"}
+        assert first[stage]["bundle_manifest"] == plain[stage]["bundle_manifest"]
+        assert first[stage] != second[stage]
+    assert plain["m0"] == second["m0"] == {}
+    local.unlink()
+    run_pipeline(offline_cfg, resume=True)
+    assert recorded(rd) == plain
