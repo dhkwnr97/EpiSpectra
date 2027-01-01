@@ -2,9 +2,10 @@
 
 import math
 from collections import Counter
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from importlib import resources
 from pathlib import Path
+from typing import Literal
 
 import jinja2
 import polars as pl
@@ -63,11 +64,14 @@ def write_panel_outputs(
     *,
     violations: Sequence[str] | None = None,
     reference_trait: str | None = None,
+    file_builds: Mapping[str, Literal["hg19", "hg38"]] | None = None,
 ) -> None:
     """Write ``theta_frozen.json``, ``panel_report.md``, ``panel_traits.tsv``, ``per_trait.tsv``.
 
     ``traits`` may hold more than the panel; only the traits of ``fit`` are written.
     ``violations`` is the result of ``check_panel_conditions``, None if it was not run.
+    ``file_builds`` holds the traits whose ``<trait_id>.yaml`` states the build of the
+    file; for the others the build of the traits table was used.
     """
     used = sorted((t for t in traits if t.trait_id in fit.n_loci), key=lambda t: t.trait_id)
     unknown = sorted(set(fit.n_loci) - {t.trait_id for t in used})
@@ -93,6 +97,14 @@ def write_panel_outputs(
         },
     )
 
+    stated = file_builds or {}
+    builds = {
+        t.trait_id: (
+            _BUILD_NAMES[stated.get(t.trait_id, t.build)],
+            f"{t.trait_id}.yaml" if t.trait_id in stated else "traits table",
+        )
+        for t in used
+    }
     intervals = fit.theta.intervals or {}
     environment = jinja2.Environment(
         trim_blocks=True,
@@ -110,6 +122,7 @@ def write_panel_outputs(
         ranges.append((name, min(found, default=math.nan), max(found, default=math.nan)))
     report = environment.from_string(template.read_text(encoding="utf-8")).render(
         local=LOCAL,
+        builds=builds,
         estimates=[(n, fit.theta.values[n], *intervals[n]) for n in LOCAL],
         lookup=[(n, fit.theta.values[n]) for n in LOOKUP],
         fit=fit,
@@ -144,13 +157,14 @@ def write_panel_outputs(
     _write(
         out_dir / "per_trait.tsv",
         _tsv(
-            ("trait_id", "weight", "estimate", "n_loci"),
+            ("trait_id", "weight", "estimate", "n_loci", "build", "build_source"),
             [
                 (
                     t.trait_id,
                     name,
                     repr(fit.per_trait[t.trait_id][name]),
                     str(fit.n_loci[t.trait_id]),
+                    *builds[t.trait_id],
                 )
                 for t in used
                 for name in LOCAL

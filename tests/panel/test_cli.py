@@ -1,11 +1,14 @@
 """``epispectra panel fit``: input files and exit codes."""
 
+import dataclasses
+import gzip
 import json
 from collections.abc import Sequence
 from pathlib import Path
 
 import polars as pl
 import pytest
+import yaml
 from click.testing import Result
 from typer.testing import CliRunner
 
@@ -13,9 +16,12 @@ import epispectra.cli as cli_module
 from epispectra.cli import app
 from epispectra.m0.refseq import RefGenome
 from epispectra.panel import traits as traits_module
-from epispectra.panel.traits import TRAIT_COLUMNS
+from epispectra.panel.fetch import fetch_panel
+from epispectra.panel.traits import TRAIT_COLUMNS, load_panel_traits
+from tests.fixtures.genome import make_chain
 from tests.fixtures.mini_bundle import MiniBundle
 from tests.panel.conftest import write_sumstats
+from tests.panel.test_fetch import ROOT, Server
 
 _ROWS = {
     "a": {"ancestry": "EAS", "context_groups": "b_cell"},
@@ -165,3 +171,125 @@ def test_a_failing_run_exits_1(
 
 def test_help_lists_the_group() -> None:
     assert "panel" in CliRunner().invoke(cli_module.app, ["--help"]).stdout
+
+
+def _describe(args: dict[str, Path | str], trait_id: str, **extra: object) -> None:
+    columns = {"beta": "effect"} if trait_id == "b" else {}
+    text = yaml.safe_dump({"columns": columns} | extra)
+    (Path(args["--sumstats-dir"]) / f"{trait_id}.yaml").write_text(text, encoding="utf-8")
+
+
+def _no_violations(monkeypatch: pytest.MonkeyPatch) -> None:
+    def no_violation(*_: object) -> list[str]:
+        return []
+
+    monkeypatch.setattr(traits_module, "check_panel_conditions", no_violation)
+
+
+def _per_trait(args: dict[str, Path | str]) -> pl.DataFrame:
+    return pl.read_csv(Path(args["--out"]) / "per_trait.tsv", separator="\t")
+
+
+def test_the_build_of_the_description_replaces_that_of_the_table(
+    monkeypatch: pytest.MonkeyPatch, args: dict[str, Path | str], tmp_path: Path
+) -> None:
+    _no_violations(monkeypatch)
+    _write_traits(Path(args["--traits"]), build="GRCh37")
+    _describe(args, "a", build="GRCh38")  # b says nothing, so the table decides
+    # Lifting would move chr1 by 1000 bases and drop chr2.
+    chain = make_chain(tmp_path, [("chr1", 0, 200_000_000, "chr1", 1000, "+")])
+    result = _run(args, ["--chain", str(chain)])
+    assert result.exit_code == 0, result.output
+    assert "a: 2 estimation loci" in result.stdout and "a: 2 validation loci" in result.stdout
+    assert "b: 0 validation loci" in result.stdout
+    table = _per_trait(args)
+    assert table.columns == ["trait_id", "weight", "estimate", "n_loci", "build", "build_source"]
+    assert set(table.select("trait_id", "build", "build_source").unique().rows()) == {
+        ("a", "GRCh38", "a.yaml"),
+        ("b", "GRCh37", "traits table"),
+    }
+    report = (Path(args["--out"]) / "panel_report.md").read_text(encoding="utf-8")
+    assert "| a | GRCh38 | a.yaml |" in report and "| b | GRCh37 | traits table |" in report
+    # The table of the panel still describes the studies.
+    assert load_panel_traits(Path(args["--out"]) / "panel_traits.tsv")[0].build == "hg19"
+
+
+def test_no_chain_is_needed_when_nothing_is_lifted(
+    monkeypatch: pytest.MonkeyPatch, args: dict[str, Path | str]
+) -> None:
+    _no_violations(monkeypatch)
+    _write_traits(Path(args["--traits"]), build="GRCh37")
+    for trait_id, build in (("a", "hg38"), ("b", "GRCh38")):
+        _describe(args, trait_id, build=build)
+    result = _run(args)
+    assert result.exit_code == 0, result.output
+    assert "b: 2 validation loci" in result.stdout
+
+
+@pytest.mark.parametrize("build", ["GRCh37", "hg19"])
+def test_a_description_on_hg19_needs_a_chain(args: dict[str, Path | str], build: str) -> None:
+    _describe(args, "b", build=build)
+    result = _run(args)
+    assert result.exit_code == 2 and "--chain" in result.stderr, result.output
+
+
+@pytest.mark.parametrize("build", ["GRCh36", None])
+def test_an_unknown_build_names_the_file(args: dict[str, Path | str], build: str | None) -> None:
+    _describe(args, "b", build=build)
+    result = _run(args)
+    assert result.exit_code == 2 and "b.yaml" in result.stderr and "build" in result.stderr
+
+
+def _served(frame: pl.DataFrame) -> bytes:
+    text = frame.write_csv(separator="\t", null_value="NA")
+    return gzip.compress(text.encode(), mtime=0)
+
+
+def test_fit_reads_what_fetch_leaves(
+    monkeypatch: pytest.MonkeyPatch, args: dict[str, Path | str], genome: RefGenome, tmp_path: Path
+) -> None:
+    """One trait from old harmonised columns, one from a submitted GWAS-SSF file."""
+    _no_violations(monkeypatch)
+    ssf = {
+        seed: pl.read_csv(write_sumstats(genome, tmp_path / f"{seed}.tsv", seed), separator="\t")
+        for seed in (1, 2)
+    }
+    # The submitted columns beside the harmonised ones are on other positions.
+    harmonised = (
+        ssf[1]
+        .rename(
+            {
+                "chromosome": "hm_chrom",
+                "base_pair_location": "hm_pos",
+                "effect_allele": "hm_effect_allele",
+                "other_allele": "hm_other_allele",
+                "beta": "hm_beta",
+                "odds_ratio": "hm_odds_ratio",
+                "effect_allele_frequency": "hm_effect_allele_frequency",
+            }
+        )
+        .with_columns(chromosome=pl.col("hm_chrom"), base_pair_location=pl.lit(1))
+    )
+    server = Server(
+        {
+            "GCST1": {"harmonised/x.h.tsv.gz": _served(harmonised)},
+            "GCST2": {"y.tsv.gz": _served(ssf[2])},
+        }
+    )
+    _write_traits(Path(args["--traits"]), build="GRCh38")
+    panel = [
+        dataclasses.replace(trait, accession=f"GCST{i}", url=f"{ROOT}/GCST{i}")
+        for i, trait in enumerate(load_panel_traits(Path(args["--traits"])), 1)
+    ]
+    panel[0] = dataclasses.replace(panel[0], build="hg19")  # the study's, not the file's
+    fetched = tmp_path / "fetched"
+    assert all(r.ok for r in fetch_panel(panel, fetched, client=server.client))
+    _write_traits(Path(args["--traits"]), build="GRCh37")
+    text = Path(args["--traits"]).read_text(encoding="utf-8").splitlines()
+    text[2] = text[2].replace("GRCh37", "GRCh38")  # b's submitted file is on hg38
+    Path(args["--traits"]).write_text("\n".join(text) + "\n", encoding="utf-8")
+
+    result = _run(args | {"--sumstats-dir": fetched})
+    assert result.exit_code == 0, result.output
+    for line in ("a: 2 estimation", "b: 2 estimation", "a: 2 validation", "b: 2 validation"):
+        assert line in result.stdout

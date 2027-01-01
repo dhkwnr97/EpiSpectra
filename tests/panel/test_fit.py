@@ -245,7 +245,8 @@ def test_output_contents(tmp_path, small_fit, mini):
 
     assert load_panel_traits(tmp_path / "panel_traits.tsv") == TRAITS
     per_trait = pl.read_csv(tmp_path / "per_trait.tsv", separator="\t")
-    assert per_trait.columns == ["trait_id", "weight", "estimate", "n_loci"] and per_trait.height == 6
+    assert per_trait.columns == ["trait_id", "weight", "estimate", "n_loci", "build", "build_source"]
+    assert per_trait.height == 6 and set(per_trait["build_source"]) == {"traits table"}
     assert per_trait["estimate"][0] == small_fit.per_trait["t0"]["ctx_active"]
 
 

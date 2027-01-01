@@ -6,6 +6,7 @@ files, bundle or stage name). Results go to stdout, warnings and errors to stder
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import logging
 import os
@@ -13,7 +14,7 @@ import re
 import sys
 from importlib import resources
 from pathlib import Path
-from typing import Annotated, NoReturn
+from typing import Annotated, Literal, NoReturn
 
 import typer
 import yaml
@@ -436,7 +437,7 @@ def panel_fit(
         typer.Option(
             metavar="DIR",
             help="One file <trait_id>.* per trait, with an optional <trait_id>.yaml "
-            "that names its columns.",
+            "that names its columns and may state its build.",
         ),
     ],
     bundle: Annotated[Path, typer.Option(metavar="DIR", help="Bundle directory.")],
@@ -449,7 +450,8 @@ def panel_fit(
     ],
     out: Annotated[Path, typer.Option(metavar="DIR", help="Output directory.")],
     chain: Annotated[
-        Path | None, typer.Option(metavar="FILE", help="hg19 to hg38 chain file.")
+        Path | None,
+        typer.Option(metavar="FILE", help="hg19 to hg38 chain file; needed if a file is on hg19."),
     ] = None,
 ) -> None:
     """Estimate the local prior weights from a panel of GWAS."""
@@ -461,6 +463,7 @@ def panel_fit(
         VAL_CHROMS,
         check_panel_conditions,
         find_sumstats,
+        load_build,
         load_columns,
         load_controls,
         load_panel_traits,
@@ -476,10 +479,16 @@ def panel_fit(
             annotations.resolve_groups(trait.context_groups)
         reference = RefGenome(genome)
         lifter = None if chain is None else Lifter(chain)
-        if lifter is None and any(trait.build == "hg19" for trait in panel):
-            raise ValueError("--chain is required: the panel has hg19 summary statistics")
         files = {t.trait_id: find_sumstats(sumstats_dir, t.trait_id) for t in panel}
         columns = {t.trait_id: load_columns(sumstats_dir, t.trait_id) for t in panel}
+        # The build of the table describes the study; a description, the file on disk.
+        stated = {t.trait_id: load_build(sumstats_dir, t.trait_id) for t in panel}
+        file_builds: dict[str, Literal["hg19", "hg38"]] = {
+            name: build for name, build in stated.items() if build is not None
+        }
+        on_file = {t.trait_id: file_builds.get(t.trait_id, t.build) for t in panel}
+        if lifter is None and "hg19" in on_file.values():
+            raise ValueError("--chain is required: the panel has hg19 summary statistics")
         out.mkdir(parents=True, exist_ok=True)
     except Exception as error:  # whatever a reader raises, the input is at fault
         _fail(f"{type(error).__name__}: {error}", 2)
@@ -491,7 +500,7 @@ def panel_fit(
             name = trait.trait_id
             try:
                 found[name] = build_trait_batch(
-                    trait,
+                    dataclasses.replace(trait, build=on_file[name]),
                     files[name],
                     annotations,
                     reference,
@@ -529,6 +538,7 @@ def panel_fit(
             out,
             violations=violations,
             reference_trait=reference_trait,
+            file_builds=file_builds,
         )
     except typer.Exit:
         raise

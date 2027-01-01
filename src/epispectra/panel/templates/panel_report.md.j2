@@ -36,6 +36,14 @@ Objective value: {{ fit.fit.objective | num }}. Converged: {{ "yes" if fit.fit.c
 
 {% endfor %}
 
+## Genome build of the files
+
+| Trait | Build used | Taken from |
+| --- | --- | --- |
+{% for trait_id, (build, source) in builds.items() %}
+| {{ trait_id | cell }} | {{ build }} | {{ source | cell }} |
+{% endfor %}
+
 ## Leave one trait out
 
 | Weight | Lowest | Highest |

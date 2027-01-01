@@ -232,20 +232,41 @@ def find_sumstats(directory: Path, trait_id: str) -> Path:
     return found[0]
 
 
-def load_columns(directory: Path, trait_id: str) -> dict[str, str]:
-    """The column names of a trait's file, from the optional ``<trait_id>.yaml``.
+def _description(directory: Path, trait_id: str) -> dict[str, object]:
+    """The content of the optional ``<trait_id>.yaml``; empty if there is no such file.
 
-    The file reads like the ``input`` section of a run config: ``columns:`` with
-    standard names as keys and the names in the summary statistics as values.
+    It reads like the ``input`` section of a run config: ``columns:`` with standard
+    names as keys and the names in the summary statistics as values. It may state the
+    ``build:`` of the file, and ``source:``, where ``panel fetch`` took the file from.
     """
     path = directory / f"{trait_id}.yaml"
     if not path.is_file():
         return {}
     data: object = yaml.safe_load(path.read_text(encoding="utf-8"))
     if isinstance(data, dict):
-        top = cast("dict[object, object]", data)
-        columns = top.get("columns")
-        if set(top) == {"columns"} and isinstance(columns, dict):
-            pairs = cast("dict[object, object]", columns)
-            return {str(key): str(value) for key, value in pairs.items()}
-    raise ValueError(f"{path.name}: must hold one mapping named columns")
+        top = cast("dict[str, object]", data)
+        if set(top) <= {"columns", "build", "source"} and isinstance(top.get("columns"), dict):
+            return top
+    raise ValueError(
+        f"{path.name}: must hold a mapping named columns, and beside it build and source only"
+    )
+
+
+def load_columns(directory: Path, trait_id: str) -> dict[str, str]:
+    """The column names of a trait's file, from its ``<trait_id>.yaml``, if there is one."""
+    columns = _description(directory, trait_id).get("columns", {})
+    pairs = cast("dict[object, object]", columns)
+    return {str(key): str(value) for key, value in pairs.items()}
+
+
+def load_build(directory: Path, trait_id: str) -> Literal["hg19", "hg38"] | None:
+    """The genome build that ``<trait_id>.yaml`` states for the file, or None."""
+    described = _description(directory, trait_id)
+    if "build" not in described:
+        return None
+    build = described["build"]
+    if not isinstance(build, str) or build not in _BUILDS:
+        raise ValueError(
+            f"{trait_id}.yaml: unknown build {build!r}; one of {', '.join(_BUILDS)} is needed"
+        )
+    return _BUILDS[build]
