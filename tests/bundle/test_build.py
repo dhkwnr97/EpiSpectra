@@ -1,7 +1,9 @@
 """The bundle build, run on small synthetic sources that a mock transport serves."""
 
 import csv
+import dataclasses
 import gzip
+import hashlib
 import json
 import shutil
 from collections.abc import Callable, Iterator
@@ -28,6 +30,7 @@ from epispectra.bundle_build import build as build_module
 from epispectra.bundle_build.build import STEPS, BuildError, build_bundle, build_from_source
 from epispectra.bundle_build.config import ConfigError, load_recipe, read_config
 from epispectra.bundle_build.pack import pack_bundle
+from epispectra.bundle_build.sources import Source, load_sources
 from epispectra.cli import app
 from tests.bundle.test_fetch import API, RECORD, client_for, ranged, serve, tree
 from tests.bundle.test_gencode import tiny_lines, write_gtf
@@ -128,6 +131,7 @@ class World:
         }
         self.restricted = restricted
         self.licence = "test licence"
+        self.stated: dict[str, str] = {}  # file name -> sha256 in the source list
         self.sources = root / "SOURCES.tsv"
         self.config = root / "build.yaml"
         self.data: dict[str, Any] = {
@@ -187,7 +191,11 @@ class World:
             ]
             for name, (component, data) in self.files.items()
         ]
-        tables = {**self.tables, "SOURCES.tsv": [HEADER, *rows]}
+        header = HEADER
+        if self.stated:
+            header = [*HEADER, "sha256"]
+            rows = [[*row, self.stated.get(row[1], "")] for row in rows]
+        tables = {**self.tables, "SOURCES.tsv": [header, *rows]}
         for name, content in tables.items():
             with (self.root / name).open("w", encoding="utf-8", newline="") as handle:
                 csv.writer(handle, delimiter="\t", lineterminator="\n").writerows(content)
@@ -661,6 +669,93 @@ def test_source_without_a_step_is_reported(tmp_path: Path, world: World) -> None
     assert build_from_source(bundle, tmp_path / "u") == []
 
 
+# --- the checksums of the sources -----------------------------------------------------
+
+
+def _sha(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def _listed(bundle: Path) -> dict[str, Source]:
+    return {row.source: row for row in load_sources(bundle / "SOURCES.tsv")}
+
+
+@pytest.mark.parametrize("delete", [False, True])
+def test_assembled_bundle_states_the_checksum_of_every_download(
+    tmp_path: Path, world: World, delete: bool
+) -> None:
+    world.restricted = ("signals", "e2g")
+    world.files["hg38.fa.gz"] = ("reference", b"never downloaded")
+    world.files["spare.txt.gz"] = ("signals", b"named by no matrix")
+    _set("signals.delete_matrices", delete)(world)
+    world.write()
+    work = tmp_path / "w"
+    world.build(work)
+    assert (work / "downloads" / "signals" / "dnase.txt.gz").exists() is not delete
+    expected = {
+        name: None if name in ("hg38.fa.gz", "spare.txt.gz") else _sha(data)
+        for name, (_, data) in world.files.items()
+    }
+    listed = _listed(work / "bundle")
+    assert {name: row.sha256 for name, row in listed.items()} == expected
+    written = {row.source: row for row in load_sources(world.sources)}
+    for name, row in listed.items():  # nothing else is different from the author's list
+        assert dataclasses.replace(row, sha256=None) == written[name]
+    fetched = load_manifest(work / "bundle").fetch_from_source
+    assert {c.component for c in fetched} == {"signals", "e2g"}
+    assert all(row.sha256 == expected[row.source] for c in fetched for row in c.sources)
+    assert world.build(work) == []  # what was filled in makes no step run again
+
+
+def test_stated_checksum_is_checked(tmp_path: Path, world: World) -> None:
+    world.stated = {"motifs.txt": "0" * 64}
+    world.write()
+    with pytest.raises(FetchError, match=r"motifs\.txt: sha256 differs"):
+        world.build(tmp_path / "w", only=["motifs"])
+    assert not (tmp_path / "w" / "state" / "motifs.json").exists()
+    world.stated = {"motifs.txt": _sha(world.files["motifs.txt"][1])}
+    world.write()
+    world.build(tmp_path / "w")
+    listed = _listed(tmp_path / "w" / "bundle")
+    assert all(row.sha256 == _sha(world.files[name][1]) for name, row in listed.items())
+
+
+def test_work_directory_without_a_record_of_its_downloads(tmp_path: Path, world: World) -> None:
+    work = tmp_path / "w"
+    world.build(work)
+    before = (work / "bundle" / "SOURCES.tsv").read_bytes()
+    record = work / "state" / "downloads.json"
+    record.unlink()
+    again = {"only": ["assemble"], "force": True}
+    world.build(work, **again)
+    assert (work / "bundle" / "SOURCES.tsv").read_bytes() == before
+    bundle = tree(work / "bundle")
+    record.unlink()
+    (work / "downloads" / "signals" / "dnase.txt.gz").unlink()
+    with pytest.raises(BuildError, match=r"dnase\.txt\.gz.*run the step signals again"):
+        world.build(work, **again)
+    assert tree(work / "bundle") == bundle
+    world.build(work, only=["signals"], force=True)
+    world.build(work, **again)
+    assert (work / "bundle" / "SOURCES.tsv").read_bytes() == before
+
+
+def test_signals_take_the_bed_that_the_ccre_table_was_made_from(
+    tmp_path: Path, world: World
+) -> None:
+    work = tmp_path / "w"
+    world.build(work, only=["ccre", "biosamples"])
+    bed = work / "downloads" / "ccre" / "ccre.bed"
+    good = bed.read_bytes()
+    bed.write_bytes(good.replace(b"RD1\t", b"RD2\t"))
+    world.build(work, only=["signals"])
+    assert bed.read_bytes() == good
+    bed.unlink()
+    world.files["ccre.bed"] = ("ccre", good.replace(b"RD1\t", b"RD2\t"))  # changed upstream
+    with pytest.raises(FetchError, match=r"ccre\.bed: sha256 differs"):
+        world.build(work, only=["signals"], force=True)
+
+
 # --- building from the sources --------------------------------------------------------
 
 CASES = [("e2g",), ("signals",), ("ccre", "signals", "e2g"), ("genes", "motifs")]
@@ -753,6 +848,19 @@ def test_interrupted_download_resumes(tmp_path: Path) -> None:
     asked = {r.url.path: r.headers.get("range") for r in seen}
     assert asked == {"/links_b.bed.gz": "bytes=10-", "/links_d.bed.gz": None}
     fetched.check("signals", "e2g")
+
+
+def test_other_content_of_the_same_size_is_refused(tmp_path: Path) -> None:
+    fetched = Fetched(tmp_path, "e2g")
+    before = tree(fetched.dest)
+    links = [("chr1", 1000, "ENSG_A", 0.9), ("chr1", 2000, "ENSG_A", 0.2)]  # 0.1 at the author
+    other = _gz(_links(links))
+    good = fetched.world.files["links_a.bed.gz"][1]
+    assert len(other) == len(good) and other != good
+    fetched.world.files["links_a.bed.gz"] = ("e2g", other)
+    with pytest.raises(FetchError, match=r"links_a\.bed\.gz: sha256 differs"):
+        fetched.build()
+    assert tree(fetched.dest) == before
 
 
 def test_interrupted_move_resumes_without_building_again(
@@ -964,6 +1072,6 @@ def test_fetch_command_failures(tmp_path: Path, monkeypatch: pytest.MonkeyPatch)
     good = fetched.world.files["links_a.bed.gz"]
     fetched.world.files["links_a.bed.gz"] = ("e2g", b"x" * len(good[1]))
     failed = cli(*call)
-    assert failed.exit_code == 1 and "links_a.bed.gz: no column" in failed.stderr
+    assert failed.exit_code == 1 and "links_a.bed.gz: sha256 differs" in failed.stderr
     assert "Traceback" not in failed.output and fetched.work.is_dir()  # kept for the next try
     assert unbuilt_components(fetched.dest) == ["e2g"]

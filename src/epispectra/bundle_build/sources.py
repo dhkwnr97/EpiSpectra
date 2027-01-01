@@ -9,7 +9,7 @@ their case. One URL may be listed more than once, but not with two different sha
 import hashlib
 import json
 import re
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Literal
@@ -102,6 +102,30 @@ def load_sources(path: Path) -> list[Source]:
     return sources
 
 
+def fill_checksums(path: Path, known: Mapping[tuple[str, str], str]) -> str:
+    """The text of a source list, with a sha256 in the rows that state none.
+
+    ``known`` holds them by component and ``accession_or_url``. A row that it does not
+    name stays as it is. ``path`` has to be a list that ``load_sources`` accepts.
+    """
+    lines = path.read_text(encoding="utf-8-sig").split("\n")
+    header = [name.strip() for name in lines[0].split("\t")]
+    width = len(header)
+    if "sha256" not in header:
+        header.append("sha256")
+    column, component, url = map(header.index, ("sha256", "component", "accession_or_url"))
+    filled = ["\t".join(header)]
+    for line in lines[1:]:
+        if not line.strip():
+            filled.append(line)
+            continue
+        fields = [field.strip() for field in line.split("\t")]
+        fields += [""] * (len(header) - width)
+        fields[column] = fields[column] or known.get((fields[component], fields[url]), "")
+        filled.append("\t".join(fields))
+    return "\n".join(filled)
+
+
 def _check_header(header: list[str]) -> None:
     for name in _REQUIRED:
         if name not in header:
@@ -155,7 +179,7 @@ def fetch(source: Source, dest_dir: Path, client: httpx.Client | None = None) ->
     The file is named after the URL and checked against the size (and the sha256, when
     the source has one); ``download`` says how it is resumed.
     """
-    destination = dest_dir / _file_name(source.accession_or_url)
+    destination = dest_dir / file_name(source.accession_or_url)
     checksum = None if source.sha256 is None else ("sha256", source.sha256)
     return download(
         source.accession_or_url, destination, client, size=source.bytes, checksum=checksum
@@ -166,7 +190,7 @@ def _last_segment(url: str) -> str:
     return unquote(urlsplit(url).path.rsplit("/", 1)[-1])
 
 
-def _file_name(url: str) -> str:
+def file_name(url: str) -> str:
     """The last path segment of an HTTPS URL, if it is a plain file name on any system."""
     if not is_https(url):
         # The text is not repeated: it may hold a password.

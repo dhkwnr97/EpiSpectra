@@ -7,7 +7,8 @@ their names in the bundle), ``state/`` (one JSON per finished step), ``bundle/``
 components that a bundle does not ship, and moves the results into the bundle.
 
 A step writes into ``scratch/`` and its files are moved into ``stage/`` when all of them
-are there; its state is written after that. A step without a state is not finished,
+are there; its state is written after that. ``state/downloads.json`` holds the sha256 of
+the downloaded source files, which ``assemble`` writes into the source list it ships. A step without a state is not finished,
 whatever ``stage/`` holds, and no later step takes its files.
 """
 
@@ -22,9 +23,9 @@ import sys
 import time
 from collections.abc import Callable, Generator, Iterable, Mapping, Sequence
 from contextlib import contextmanager
+from dataclasses import replace
 from pathlib import Path
 from typing import NamedTuple
-from urllib.parse import unquote, urlsplit
 
 import httpx
 import numpy as np
@@ -66,7 +67,14 @@ from epispectra.bundle_build.signals import (
     build_group_signal,
     build_top_biosamples,
 )
-from epispectra.bundle_build.sources import Source, fetch, load_sources, sources_hash
+from epispectra.bundle_build.sources import (
+    Source,
+    fetch,
+    file_name,
+    fill_checksums,
+    load_sources,
+    sources_hash,
+)
 from epispectra.core.theta import load_theta_frozen
 from epispectra.provenance import RedactingFormatter, sha256_file
 
@@ -85,6 +93,7 @@ _INPUTS: dict[str, dict[str, str]] = {
 }
 _COMPONENTS = tuple(step for step in STEPS if step in COMPONENT_PATHS)
 _LOG_NAME = "build.log"
+_DOWNLOADS = "downloads.json"  # in ``state/``
 _LOG = logging.getLogger(__name__)
 
 
@@ -241,6 +250,63 @@ class _Steps:
         text = json.dumps(data, indent=2, sort_keys=True) + "\n"
         _write_atomic(self._state / f"{step}.json", text, self._scratch / f"{step}.state")
 
+    # The checksums of the source files.
+
+    def _recorded(self) -> dict[str, dict[str, BundleFile]]:
+        """The downloaded files by component and URL."""
+        try:
+            data = json.loads((self._state / _DOWNLOADS).read_text(encoding="utf-8"))
+            return {
+                component: {url: BundleFile.model_validate(e) for url, e in files.items()}
+                for component, files in data.items()
+            }
+        except (OSError, ValueError, TypeError, AttributeError):
+            return {}
+
+    def _record(self, component: str, files: Mapping[str, BundleFile]) -> None:
+        recorded = self._recorded()
+        recorded[component] = recorded.get(component, {}) | dict(files)
+        data = {c: {u: e.model_dump() for u, e in rows.items()} for c, rows in recorded.items()}
+        text = json.dumps(data, indent=2, sort_keys=True) + "\n"
+        _write_atomic(self._state / _DOWNLOADS, text, self._scratch / _DOWNLOADS)
+
+    def _checksum(self, row: Source) -> str | None:
+        """The stated sha256 of a source file, or else the recorded one."""
+        if row.sha256 is not None:
+            return row.sha256
+        entry = self._recorded().get(row.component, {}).get(row.accession_or_url)
+        return entry.sha256 if entry is not None and entry.bytes == row.bytes else None
+
+    def checksums(self) -> dict[tuple[str, str], str]:
+        """The sha256 of every source file that the steps download, by component and URL.
+
+        A file without a record, as in a work directory of an earlier version, is hashed
+        if it is still in ``downloads/``.
+        """
+        found: dict[tuple[str, str], str] = {}
+        recorded = self._recorded()
+        for component in _COMPONENTS:
+            rows = self._signal_rows() if component == "signals" else self._sources[component]
+            hashed: dict[str, BundleFile] = {}
+            for row in rows:
+                url = row.accession_or_url
+                entry = recorded.get(component, {}).get(url)
+                if row.sha256 is not None:
+                    found[component, url] = row.sha256
+                    continue
+                if entry is None or entry.bytes != row.bytes:
+                    path = self._downloads / component / file_name(url)
+                    if not path.is_file() or path.stat().st_size != row.bytes:
+                        raise BuildError(
+                            f"assemble: no checksum is recorded for {url}, and its file is not "
+                            f"in downloads; run the step {component} again, with --force"
+                        )
+                    entry = hashed[url] = BundleFile(sha256=sha256_file(path), bytes=row.bytes)
+                found[component, url] = entry.sha256
+            if hashed:
+                self._record(component, hashed)
+        return found
+
     def _find(self, name: str) -> Path | None:
         """A file of the bundle, in ``stage/`` or else in the bundle to complete."""
         for root in (self.stage, self._bundle):
@@ -368,8 +434,7 @@ class _Steps:
         _remove(self._scratch / step)
         if step == "signals" and self._plan is not None and self._plan.delete_matrices:
             for mark, row in self._matrix_rows().items():
-                name = unquote(urlsplit(row.accession_or_url).path.rpartition("/")[2])
-                path = self._downloads / "signals" / name
+                path = self._downloads / "signals" / file_name(row.accession_or_url)
                 if path.is_file():
                     path.unlink()
                     _LOG.info("signals: deleted the matrix file of %s", mark)
@@ -385,13 +450,25 @@ class _Steps:
                 raise FetchError(
                     f"{row.accession_or_url}: {type(error).__name__}: {error}"
                 ) from error
+        if self._plan is not None:  # a user's rows come with the author's checksums
+            files = {
+                row.accession_or_url: BundleFile(
+                    sha256=row.sha256 or sha256_file(path), bytes=row.bytes
+                )
+                for row, path in zip(rows, paths, strict=True)
+            }
+            self._record(component, files)
         return paths
 
-    def _single(self, component: str) -> Path:
+    def _single(self, component: str, *, recorded: bool = False) -> Path:
+        """Download the one source file; ``recorded`` asks for the one recorded before."""
         rows = self._sources.get(component, ())
         if len(rows) != 1:
             raise BuildError(f"{component}: {len(rows)} source files, expected 1")
-        return self._download(component, rows)[0]
+        row = rows[0]
+        if recorded:
+            row = replace(row, sha256=self._checksum(row))
+        return self._download(component, [row])[0]
 
     def _read(self, name: str) -> pl.DataFrame:
         path = self._find(name)
@@ -432,17 +509,24 @@ class _Steps:
             for mark, matrix in self._recipe.signals.matrices.items()
         }
 
+    def _signal_rows(self) -> list[Source]:
+        """The source rows that the matrices name, each once; others are not downloaded."""
+        by_url = {row.accession_or_url: row for row in self._sources.get("signals", ())}
+        matrices = self._recipe.signals.matrices.values()
+        return [
+            _named_row(by_url, u) for u in sorted({u for m in matrices for u in m.named_sources()})
+        ]
+
     def _needs_bed(self) -> bool:
         matrices = self._recipe.signals.matrices.values()
         return any(matrix.layout.key_kind == "rdhs" for matrix in matrices)
 
     def _signals(self, out: Path) -> None:
         recipe = self._recipe.signals
-        by_url = {row.accession_or_url: row for row in self._sources.get("signals", ())}
-        urls = sorted({url for m in recipe.matrices.values() for url in m.named_sources()})
-        rows = [_named_row(by_url, url) for url in urls]
+        rows = self._signal_rows()
+        urls = [row.accession_or_url for row in rows]
         paths = dict(zip(urls, self._download("signals", rows), strict=True))
-        bed = self._single("ccre") if self._needs_bed() else None
+        bed = self._single("ccre", recorded=True) if self._needs_bed() else None
         # The matrices are neither released nor deleted before the state is written.
         source = MatrixSignalSource(
             [_signal_matrix(mark, m, paths) for mark, m in recipe.matrices.items()],
@@ -623,13 +707,14 @@ def _assemble(steps: _Steps, work: Path, plan: BuildPlan, sources: Path, force: 
     steps.require("assemble", STEPS[:-1])
     bundle, scratch = work / "bundle", work / "scratch"
     recipe = plan.recipe.text()
+    listed_sources = fill_checksums(sources, steps.checksums())
     digest = _digest(
         {
             "version": plan.version,
             "optional": plan.optional,
             "package": __version__,
             "recipe": recipe,
-            "sources": sha256_file(sources),
+            "sources": listed_sources,
             "stage": _stage_hashes(steps),
         }
     )
@@ -660,16 +745,20 @@ def _assemble(steps: _Steps, work: Path, plan: BuildPlan, sources: Path, force: 
     for left in work.glob(".bundle.partial-*"):  # of an assembly that was killed
         _remove(left)
     _write_atomic(steps.stage / RECIPE_NAME, recipe, scratch / RECIPE_NAME)
+    filled = scratch / "SOURCES.tsv"
+    filled.write_text(listed_sources, encoding="utf-8", newline="\n")
     old = scratch / "replaced-bundle"
     _remove(old)
     if replaced:
         bundle.rename(old)
     try:
-        assemble(steps.stage, bundle, plan.version, sources, plan.optional)
+        assemble(steps.stage, bundle, plan.version, filled, plan.optional)
     except BaseException:
         if replaced and not bundle.exists():
             old.rename(bundle)
         raise
+    finally:
+        filled.unlink()
     _remove(old)
     listed = load_manifest(bundle)
     total = sum(entry.bytes for entry in listed.files.values())

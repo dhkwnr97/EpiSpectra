@@ -41,10 +41,9 @@ uv run epispectra bundle verify WORK/bundle
 - An assembled bundle is replaced only with `--force`; use it with `--only assemble`, because it repeats every selected step.
 - To ship other prior weights, put them at `WORK/stage/theta_frozen.json` and assemble again. The step `theta` never overwrites that file.
 - Read `WORK/build.log` for the counts: rows dropped by reason, unmatched matrix columns and missing values.
+- The build records the sha256 of every source file that it downloads, and `assemble` writes it into the `SOURCES.tsv` and the manifest of the bundle, so that every user's download is checked against it. A `sha256` column in your own list is optional; a value in it is checked.
 - Changing anything of the `signals` step after `delete_matrices: true` downloads the matrices again.
 
 ## Before publishing
-
-A source row without `sha256` is checked by its size only, here and on every user's machine. Add a `sha256` column to the source list from the files in `WORK/downloads` and run the build again; the files are not downloaded again. Steps whose rows changed run again.
 
 If `redistribution` is not `yes` for every row of a component, the component is not in the bundle. Users build it with `epispectra bundle fetch --build-from-source` from the recipe in `build_recipe.json`. Their files are byte-identical to yours only with the same EpiSpectra and library versions. `bundle verify WORK/bundle` then reports these components as not built yet, which is expected.
