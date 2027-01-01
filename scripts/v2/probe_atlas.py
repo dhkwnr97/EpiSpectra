@@ -8,8 +8,9 @@ The report holds scorer descriptions, timings and error messages. Of the scores
 themselves it keeps only the minimum and maximum per scorer. A step that fails is
 recorded as ``error_type`` / ``error_message`` and the probe goes on.
 
-Exit status: 0 report written and a throughput run succeeded; 2 report written but
-no throughput run succeeded; 1 no report (no key, no client, or it cannot be written).
+Exit status: 0 report written and a throughput run succeeded; 1 no report (no key,
+no client, or it cannot be written); 2 usage error, including an ``--out`` that is a
+directory; 3 report written but no throughput run succeeded.
 """
 
 from __future__ import annotations
@@ -55,8 +56,9 @@ def _sanitize(message: str) -> str:
     key = os.environ.get(KEY_VARIABLE)
     if key:
         message = message.replace(key, "<redacted>")
-    message = _ASSIGNED_SECRET.sub(r"\1\2<redacted>", message)
+    # Paths first: the secret pattern could otherwise eat a drive prefix.
     message = _LOCAL_PATH.sub("<path>", message)
+    message = _ASSIGNED_SECRET.sub(r"\1\2<redacted>", message)
     message = _LONG_TOKEN.sub("<redacted>", message)
     return message.encode("ascii", "replace").decode("ascii")[:MAX_MESSAGE_CHARS]
 
@@ -276,12 +278,25 @@ def _positive_int(text: str) -> int:
     return value
 
 
+def _check_writable(out: Path) -> None:
+    """Raise OSError if ``out`` cannot be written; leave an existing file untouched."""
+    out.parent.mkdir(parents=True, exist_ok=True)
+    existed = out.exists()
+    with out.open("a", encoding="utf-8"):
+        pass
+    if not existed:
+        out.unlink()
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Measure the AlphaGenome Atlas lookup service.")
     parser.add_argument("--out", required=True, help="path of the JSON report")
     parser.add_argument("--workers", type=_positive_int, nargs="+", default=list(DEFAULT_WORKERS))
     parser.add_argument("--n-variants", type=_positive_int, default=DEFAULT_N_VARIANTS)
     args = parser.parse_args(argv)
+    out = Path(args.out)
+    if out.is_dir():
+        parser.error("--out is a directory; give a file path")
 
     api_key = os.environ.get(KEY_VARIABLE)
     if not api_key:
@@ -289,10 +304,14 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 1
 
     try:
+        _check_writable(out)  # fail before probing, not after
+    except OSError as error:  # the error text names the path, so print only its type
+        print(f"ERROR: cannot write the --out file: {type(error).__name__}", file=sys.stderr)
+        return 1
+
+    try:
         from alphagenome.atlas import atlas
 
-        out = Path(args.out)
-        out.parent.mkdir(parents=True, exist_ok=True)  # fail before probing, not after
         client = atlas.create(api_key, timeout=CHANNEL_TIMEOUT_S)
         report = build_report(client, workers=tuple(args.workers), n_variants=args.n_variants)
         out.write_text(json.dumps(report, indent=2, allow_nan=False) + "\n", encoding="utf-8")
@@ -301,7 +320,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 1
     if all(run["seconds"] is None for run in report["throughput"]):
         print("Report written, but no throughput run succeeded.", file=sys.stderr)
-        return 2
+        return 3
     print("Report written.")
     return 0
 

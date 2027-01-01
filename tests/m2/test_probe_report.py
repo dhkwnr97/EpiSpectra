@@ -315,7 +315,7 @@ def test_report_survives_failed_scorer_metadata() -> None:
 
 @pytest.mark.parametrize(
     ("failure", "code"),
-    [({"fail_workers": 3}, 0), ({"fail_intervals": [0]}, 2)],
+    [({"fail_workers": 3}, 0), ({"fail_intervals": [0]}, 3)],
 )
 def test_main_exit_code_follows_throughput(
     failure: dict[str, Any],
@@ -333,6 +333,66 @@ def test_main_exit_code_follows_throughput(
     out = tmp_path / "probe.json"
     assert main(["--out", str(out), "--workers", "1", "3", "--n-variants", "5"]) == code
     assert FAKE_KEY not in out.read_text(encoding="utf-8")
+
+
+def test_path_after_a_key_label_is_removed_whole() -> None:
+    sanitized = probe._sanitize("API key: C:\\Users\\Jane Doe\\x")
+    for part in ("Users", "Jane", "Doe", "\\x"):
+        assert part not in sanitized
+
+
+def _recording_create(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Patch the client factory and return the list that records each call."""
+    from alphagenome.atlas import atlas
+
+    calls: list[str] = []
+
+    def create(api_key: str, **_: object) -> FakeAtlasClient:
+        calls.append(api_key)
+        raise PermissionError("refused")
+
+    monkeypatch.setattr(atlas, "create", create)
+    monkeypatch.setenv("ALPHAGENOME_API_KEY", FAKE_KEY)
+    return calls
+
+
+def test_directory_out_is_a_usage_error_before_any_call(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    calls = _recording_create(monkeypatch)
+    with pytest.raises(SystemExit) as stopped:
+        main(["--out", str(tmp_path)])
+    assert stopped.value.code == 2
+    assert calls == []
+    assert "directory" in capsys.readouterr().err
+
+
+def test_unwritable_out_stops_before_any_call(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    calls = _recording_create(monkeypatch)
+    blocker = tmp_path / "file"
+    blocker.write_text("x", encoding="utf-8")
+    assert main(["--out", str(blocker / "probe.json")]) == 1
+    assert calls == []
+    err = capsys.readouterr().err
+    assert "--out" in err
+    assert FAKE_KEY not in err
+    assert str(tmp_path) not in err
+
+
+def test_write_check_leaves_the_out_path_as_it_was(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls = _recording_create(monkeypatch)
+    old = tmp_path / "old.json"
+    old.write_text("earlier report", encoding="utf-8")
+    new = tmp_path / "new.json"
+    assert main(["--out", str(old)]) == 1
+    assert main(["--out", str(new)]) == 1
+    assert len(calls) == 2
+    assert old.read_text(encoding="utf-8") == "earlier report"
+    assert not new.exists()
 
 
 def test_importing_the_script_does_not_import_alphagenome() -> None:
