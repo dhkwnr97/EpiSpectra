@@ -1,0 +1,471 @@
+"""The final posterior over the candidates with its evidence ledger: stage ``m5``.
+
+The posterior is computed on the candidates of pass 1. The uniform-prior baseline
+(``alpha_uniform`` and the columns named after it) always refers to the whole window.
+"""
+
+import dataclasses
+import math
+from collections.abc import Sequence
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any, Literal
+
+import numpy as np
+import polars as pl
+from numpy.typing import NDArray
+from scipy.stats import norm
+
+from epispectra.bundle.reader import Bundle
+from epispectra.config import config_hash
+from epispectra.core.candidates import excluded_mass_bound
+from epispectra.core.diagnostics import (
+    close_competitor,
+    prior_dominated,
+    top_stable_under_theta,
+    top_stable_under_w,
+)
+from epispectra.core.posterior import Ledger, credible_set, make_ledger
+from epispectra.core.theta import ANNOTATIONS, LOCAL, LOOKUP, Theta, uniform_theta
+from epispectra.m1.finemap import (
+    COVERAGE_LOW,
+    locus_slices,
+    mass_outside,
+    read_local,
+    resolve_w,
+    with_local,
+)
+from epispectra.pipeline import RunContext
+from epispectra.provenance import StageRecord, make_stage_record, sha256_file
+from epispectra.schemas import (
+    M0_VARIANTS,
+    M1_LOCI,
+    M1_VARIANTS,
+    M2_VARIANT,
+    M5_LOCI,
+    M5_POSTERIOR,
+    validate_columns,
+)
+
+STAGE = "m5"
+# ``runtime.threads`` is read but not hashed: it does not change any output.
+SECTIONS = ("input", "finemap", "prior", "sequence")
+POSTERIOR_OUTPUT = "m5_posterior.parquet"
+LOCI_OUTPUT = "m5_loci.parquet"
+THETA_OUTPUT = "m5_theta.json"
+
+_TOLERANCE = 1e-9
+_MAX_NAMED = 10
+_EB_MESSAGE = 'prior.mode "eb" is not implemented yet'
+
+Mode = Literal["uniform", "fixed", "eb"]
+_Floats = NDArray[np.float64]
+
+
+def assemble_annotations(
+    candidates: pl.DataFrame, local: pl.DataFrame, m2_variant: pl.DataFrame | None
+) -> pl.DataFrame:
+    """``variant_id``, ``ANNOTATIONS`` and ``backend_missing``, in the order of ``candidates``.
+
+    A candidate has no lookup value when there is no lookup table, or when the table has
+    no row or no score for it or calls it missing. Its ``backend_missing`` is then true
+    and both lookup annotations are 0.
+    """
+    table = with_local(candidates.select("variant_id"), local)
+    if m2_variant is None:
+        table = table.with_columns(score=pl.lit(None, dtype=pl.Float64))
+    else:
+        found = m2_variant.filter(~pl.col("backend_missing"))
+        table = table.join(
+            found.select("variant_id", pl.col("ag_impact").cast(pl.Float64).alias("score")),
+            on="variant_id",
+            how="left",
+            validate="m:1",
+            maintain_order="left",
+        )
+    return table.with_columns(
+        ag_impact=pl.col("score").fill_null(0.0),
+        backend_missing=pl.col("score").is_null(),
+    ).select(
+        "variant_id",
+        *LOCAL,
+        "ag_impact",
+        (pl.col("ag_impact") * pl.col("ctx_active")).alias("ag_x_ctx"),
+        "backend_missing",
+    )
+
+
+@dataclass(frozen=True)
+class IntegrateOutputs:
+    posterior: pl.DataFrame  # M5_POSTERIOR, one row per candidate
+    loci: pl.DataFrame  # M5_LOCI
+    theta_json: dict[str, Any]
+
+
+@dataclass(frozen=True)
+class _Window:
+    """All variants of one locus, in window order."""
+
+    first: int  # the row of the first variant in the window table
+    alpha_uniform: _Floats
+    alpha_local: _Floats  # under the local weights of the final posterior
+    is_candidate: NDArray[np.bool_]
+    id_rank: NDArray[np.int64]  # order of the variant IDs
+
+
+@dataclass(frozen=True)
+class _Candidates:
+    """The candidates of one locus, in window order."""
+
+    log_bf: _Floats
+    a: _Floats  # (n, annotations)
+    z: _Floats
+    v: _Floats
+
+
+@dataclass(frozen=True)
+class _LocusResult:
+    """The results of one locus. The arrays are in rank order."""
+
+    rows: NDArray[np.int64]  # rows of the window table
+    places: NDArray[np.int64]  # places among the candidates of the locus
+    ledger: Ledger
+    alpha: _Floats
+    in_cs: NDArray[np.bool_]
+    in_cs_uniform: NDArray[np.bool_]
+    close_competitor: NDArray[np.bool_]
+    prior_dominated: NDArray[np.bool_]
+    residual: float  # the largest error of the ledger and of the sum of alpha
+    cs_size_uniform: int
+    top_uniform: int  # row of the window table
+    bound: float
+    uniform_outside: float
+    w_stable: bool
+    theta_stable: bool
+
+
+def _by_rank(alpha: _Floats, id_rank: NDArray[np.int64]) -> NDArray[np.int64]:
+    """The order of falling ``alpha``; ties by variant ID."""
+    return np.lexsort((id_rank, -alpha))
+
+
+def _integrate_locus(
+    window: _Window, candidates: _Candidates, theta: Theta, w: float, level: float
+) -> _LocusResult:
+    ledger = make_ledger(candidates.log_bf, candidates.a, theta.vector())
+    alpha = np.exp(ledger.log_alpha)
+    chosen = np.flatnonzero(window.is_candidate)
+    order = _by_rank(alpha, window.id_rank[chosen])
+    ranked = alpha[order]
+
+    uniform_order = _by_rank(window.alpha_uniform, window.id_rank)
+    in_cs_uniform = np.zeros(window.alpha_uniform.shape, dtype=np.bool_)
+    in_cs_uniform[uniform_order] = credible_set(window.alpha_uniform[uniform_order], level)
+
+    # In rank order, so that the top variant of equal ones is the same everywhere.
+    log_bf, a = candidates.log_bf[order], candidates.a[order]
+    score = ledger.contrib[order].sum(axis=1)
+    m_out = mass_outside(window.alpha_local, window.is_candidate)
+    return _LocusResult(
+        rows=window.first + chosen[order],
+        places=order,
+        ledger=ledger,
+        alpha=ranked,
+        in_cs=credible_set(ranked, level),
+        in_cs_uniform=in_cs_uniform[chosen[order]],
+        close_competitor=close_competitor(ranked),
+        prior_dominated=prior_dominated(ranked, window.alpha_uniform[chosen[order]]),
+        # np.maximum keeps a NaN, which the check then refuses.
+        residual=float(np.maximum(ledger.residual().max(), abs(alpha.sum() - 1.0))),
+        cs_size_uniform=int(in_cs_uniform.sum()),
+        top_uniform=window.first + int(uniform_order[0]),
+        bound=excluded_mass_bound(m_out, theta.lookup_sum()),
+        uniform_outside=mass_outside(window.alpha_uniform, window.is_candidate),
+        w_stable=top_stable_under_w(candidates.z[order], candidates.v[order], score, w),
+        theta_stable=top_stable_under_theta(log_bf, a, theta),
+    )
+
+
+def _check(locus_ids: Sequence[str], results: Sequence[_LocusResult]) -> None:
+    """Fail if the ledger or the sum of ``alpha`` of a locus is off by more than 1e-9."""
+    failed = [
+        (locus_id, result.residual)
+        for locus_id, result in zip(locus_ids, results, strict=True)
+        if not result.residual <= _TOLERANCE
+    ]
+    if failed:
+        names = ", ".join(locus_id for locus_id, _ in failed[:_MAX_NAMED])
+        more = ", ..." if len(failed) > _MAX_NAMED else ""
+        largest = float(np.max([residual for _, residual in failed]))
+        raise RuntimeError(
+            f"the posterior of {len(failed)} loci does not add up ({names}{more}): "
+            f"largest residual {largest:.3e}, allowed {_TOLERANCE:.0e}"
+        )
+
+
+def _candidate_table(
+    m1_variants: pl.DataFrame, m0: pl.DataFrame, annot: pl.DataFrame
+) -> pl.DataFrame:
+    """The candidates in window order with their annotations and their M0 columns."""
+    validate_columns(annot, ("variant_id", *ANNOTATIONS, "backend_missing"), "annot")
+    statistics = m0.select(
+        "variant_id",
+        "z",
+        "v",
+        pl.col("flags")
+        .cast(pl.List(pl.String))
+        .list.contains("direction_ambiguous")
+        .alias("direction_ambiguous"),
+    )
+    table = m1_variants.filter("is_candidate")
+    for name, other, column in (
+        ("annotations", annot.select("variant_id", *ANNOTATIONS, "backend_missing"), "ag_impact"),
+        ("M0 variants", statistics, "z"),
+    ):
+        table = table.join(
+            other, on="variant_id", how="left", validate="m:1", maintain_order="left"
+        )
+        missing = table[column].null_count()
+        if missing:
+            raise ValueError(f"the {name} lack {missing} candidates")
+    return table
+
+
+def _stack(arrays: Sequence[NDArray[Any]], empty: NDArray[Any]) -> NDArray[Any]:
+    return np.concatenate([empty, *arrays])
+
+
+def _posterior_table(
+    m1_variants: pl.DataFrame,
+    candidates: pl.DataFrame,
+    starts: Sequence[int],
+    results: Sequence[_LocusResult],
+) -> pl.DataFrame:
+    """The ``M5_POSTERIOR`` table. ``starts`` is each locus's first row in ``candidates``."""
+    integers, floats = np.zeros(0, dtype=np.int64), np.zeros(0)
+    bools = np.zeros(0, dtype=np.bool_)
+    rows = _stack([r.rows for r in results], integers)
+    own = _stack([s + r.places for s, r in zip(starts, results, strict=True)], integers)
+    contrib = _stack([r.ledger.contrib[r.places] for r in results], np.zeros((0, len(ANNOTATIONS))))
+    alpha = _stack([r.alpha for r in results], floats)
+    table = pl.concat(
+        [
+            m1_variants[rows].select("locus_id", "variant_id", "log_bf", "alpha_uniform"),
+            candidates[own].select(*ANNOTATIONS, "backend_missing", "direction_ambiguous"),
+        ],
+        how="horizontal",
+    ).with_columns(
+        *(pl.Series(f"contrib_{name}", contrib[:, i]) for i, name in enumerate(ANNOTATIONS)),
+        pl.Series("prior_score", contrib.sum(axis=1)),
+        pl.Series(
+            "log_z_locus",
+            _stack([np.full(r.rows.size, r.ledger.log_z) for r in results], floats),
+        ),
+        pl.Series("log_alpha", _stack([r.ledger.log_alpha[r.places] for r in results], floats)),
+        pl.Series("alpha", alpha),
+        pl.Series("pip", alpha),  # one signal per locus
+        pl.Series("in_cs95", _stack([r.in_cs for r in results], bools)),
+        pl.Series("in_cs95_uniform", _stack([r.in_cs_uniform for r in results], bools)),
+        pl.Series("rank", _stack([np.arange(1, r.rows.size + 1) for r in results], integers)).cast(
+            pl.UInt32
+        ),
+        pl.Series("close_competitor", _stack([r.close_competitor for r in results], bools)),
+        pl.Series("prior_dominated", _stack([r.prior_dominated for r in results], bools)),
+    )
+    # In alphabetical order, so that the lists are sorted.
+    names = ("backend_missing", "close_competitor", "direction_ambiguous", "prior_dominated")
+    flags = pl.concat_list(
+        pl.when(pl.col(name)).then(pl.lit(name, dtype=pl.String)) for name in names
+    )
+    return table.with_columns(flags=flags.list.drop_nulls()).select(M5_POSTERIOR)
+
+
+def _locus_flags(result: _LocusResult, lowered: bool) -> list[str]:
+    present = {
+        "coverage_low": result.bound > COVERAGE_LOW,
+        "coverage_lowered": lowered,
+        "single_signal_assumed": True,
+        "theta_sensitive": not result.theta_stable,
+        "w_sensitive": not result.w_stable,
+    }
+    return sorted(name for name, holds in present.items() if holds)
+
+
+def _loci_table(
+    m1_variants: pl.DataFrame, m1_loci: pl.DataFrame, results: Sequence[_LocusResult]
+) -> pl.DataFrame:
+    """The ``M5_LOCI`` table, in the order of ``m1_loci``."""
+    ids = m1_variants["variant_id"]
+    top = ids.gather([int(r.rows[0]) for r in results])
+    top_uniform = ids.gather([r.top_uniform for r in results])
+    # The log of the survival function, so that a tiny p does not underflow.
+    log_p = np.asarray(norm.logsf(np.abs(m1_loci["lead_z"].to_numpy()))) + math.log(2)
+    lowered = ["coverage_lowered" in flags for flags in m1_loci["flags"].to_list()]
+    return m1_loci.with_columns(
+        pl.Series("excluded_mass_bound", [r.bound for r in results], dtype=pl.Float64),
+        pl.Series("uniform_mass_outside", [r.uniform_outside for r in results], dtype=pl.Float64),
+        pl.Series("lead_neg_log10_p", -log_p / math.log(10), dtype=pl.Float64),
+        pl.Series("cs95_size", [int(r.in_cs.sum()) for r in results], dtype=pl.UInt32),
+        pl.Series("cs95_size_uniform", [r.cs_size_uniform for r in results], dtype=pl.UInt32),
+        top.alias("top_variant"),
+        top_uniform.alias("top_variant_uniform"),
+        (top != top_uniform).alias("prior_changed_top"),
+        pl.Series("w_stable", [r.w_stable for r in results], dtype=pl.Boolean),
+        pl.Series("theta_stable", [r.theta_stable for r in results], dtype=pl.Boolean),
+        pl.Series(
+            "flags",
+            [_locus_flags(r, low) for r, low in zip(results, lowered, strict=True)],
+            dtype=pl.List(pl.String),
+        ),
+    ).select(M5_LOCI)
+
+
+def integrate(
+    m1_variants: pl.DataFrame,
+    m1_loci: pl.DataFrame,
+    m0: pl.DataFrame,
+    annot: pl.DataFrame,
+    theta: Theta,
+    mode: Mode,
+    w: float,
+    level: float = 0.95,
+    threads: int = 1,
+) -> IntegrateOutputs:
+    """The posterior of the candidates, the locus summary and the weights behind them.
+
+    ``annot`` is the output of ``assemble_annotations`` for the candidates. Mode "uniform"
+    sets every weight to 0, whatever ``theta`` is. Mode "fixed" uses ``theta``, whose local
+    weights must be those of pass 1; without a lookup backend the caller sets its lookup
+    weights to 0.
+
+    ``excluded_mass_bound`` takes the mass outside the candidates of the window-wide
+    posterior under the local weights used here, and the sum of the lookup weights used
+    here. In mode "uniform" it is therefore ``uniform_mass_outside``.
+
+    Raises ``RuntimeError`` naming the loci whose ledger or ``alpha`` sum is off by more
+    than 1e-9. The number of threads does not change the result.
+    """
+    if mode == "eb":
+        raise NotImplementedError(_EB_MESSAGE)
+    if mode == "uniform":
+        theta = uniform_theta()
+    slices = locus_slices(m1_variants)
+    locus_ids: list[str] = m1_loci["locus_id"].to_list()
+    if set(slices) != set(locus_ids):
+        raise ValueError("m1_variants and m1_loci do not hold the same loci")
+    candidates = _candidate_table(m1_variants, m0, annot)
+
+    is_candidate = m1_variants["is_candidate"].to_numpy()
+    before = np.concatenate([[0], np.cumsum(is_candidate, dtype=np.int64)])
+    alpha_uniform = m1_variants["alpha_uniform"].to_numpy()
+    alpha_local = alpha_uniform if mode == "uniform" else m1_variants["alpha_pass1"].to_numpy()
+    id_rank = m1_variants["variant_id"].rank("ordinal").cast(pl.Int64).to_numpy()
+    a = candidates.select(ANNOTATIONS).to_numpy()
+    log_bf, z, v = (candidates[name].to_numpy() for name in ("log_bf", "z", "v"))
+
+    def one(locus_id: str) -> _LocusResult:
+        rows = slices[locus_id]
+        own = slice(int(before[rows.start]), int(before[rows.stop]))
+        window = _Window(
+            first=rows.start,
+            alpha_uniform=alpha_uniform[rows],
+            alpha_local=alpha_local[rows],
+            is_candidate=is_candidate[rows],
+            id_rank=id_rank[rows],
+        )
+        return _integrate_locus(
+            window, _Candidates(log_bf[own], a[own], z[own], v[own]), theta, w, level
+        )
+
+    with ThreadPoolExecutor(max_workers=threads) as pool:
+        results = list(pool.map(one, locus_ids))  # in locus order
+    _check(locus_ids, results)
+    starts = [int(before[slices[locus_id].start]) for locus_id in locus_ids]
+    return IntegrateOutputs(
+        posterior=_posterior_table(m1_variants, candidates, starts, results),
+        loci=_loci_table(m1_variants, m1_loci, results),
+        theta_json={
+            "mode": mode,
+            "theta": {name: theta.values[name] for name in ANNOTATIONS},
+            "source": dict(theta.source),
+            "version": theta.version,
+            "w": w,
+        },
+    )
+
+
+def _without_lookup(theta: Theta) -> Theta:
+    """``theta`` with lookup weights of 0, as a run without a backend uses it."""
+    return dataclasses.replace(
+        theta,
+        values=theta.values | dict.fromkeys(LOOKUP, 0.0),
+        source=theta.source | {"lookup": "uniform"},
+    )
+
+
+def inputs(ctx: RunContext) -> dict[str, Path]:
+    """The files that the stage reads; the lookup table only when there is a backend."""
+    files = {
+        "m1_variants": ctx.path("m1_variants.parquet"),
+        "m1_loci": ctx.path("m1_loci.parquet"),
+        "m0_variants": ctx.path("m0_variants.parquet"),
+        "m3_context": ctx.path("m3_context.parquet"),
+        "m4_variant": ctx.path("m4_variant.parquet"),
+        "bundle_manifest": ctx.cfg.reference.bundle / "bundle_manifest.json",
+    }
+    if ctx.cfg.sequence.backend != "none":
+        files["m2_variant"] = ctx.path("m2_variant.parquet")
+    return files
+
+
+def run(ctx: RunContext) -> StageRecord:
+    """Write the three ``m5`` files and return the record, which the caller writes."""
+    started = datetime.now(UTC)
+    cfg = ctx.cfg
+    mode, backend = cfg.prior.mode, cfg.sequence.backend
+    if mode == "eb":
+        raise NotImplementedError(_EB_MESSAGE)
+    files = inputs(ctx)
+    if "m2_variant" in files and not files["m2_variant"].is_file():
+        raise FileNotFoundError(
+            f'm2_variant.parquet is missing: with sequence.backend "{backend}" the lookup '
+            "stage must run before m5"
+        )
+    input_hashes = {name: sha256_file(path) for name, path in files.items()}
+    bundle = Bundle(cfg.reference.bundle)
+    theta = uniform_theta() if mode == "uniform" else bundle.theta_frozen()
+    m2_variant = None
+    if backend == "none":
+        theta = _without_lookup(theta)
+    else:
+        m2_variant = ctx.read("m2_variant.parquet", M2_VARIANT)
+    m1_variants = ctx.read("m1_variants.parquet", M1_VARIANTS)
+    annot = assemble_annotations(m1_variants.filter("is_candidate"), read_local(ctx), m2_variant)
+    result = integrate(
+        m1_variants,
+        ctx.read("m1_loci.parquet", M1_LOCI),
+        ctx.read("m0_variants.parquet", M0_VARIANTS),
+        annot,
+        theta,
+        mode,
+        resolve_w(cfg.finemap, cfg.input.trait_type),
+        level=cfg.finemap.credible_level,
+        threads=cfg.runtime.threads,
+    )
+    ctx.write(POSTERIOR_OUTPUT, result.posterior, M5_POSTERIOR)
+    ctx.write(LOCI_OUTPUT, result.loci, M5_LOCI)
+    ctx.write_json(
+        THETA_OUTPUT, result.theta_json | {"bundle_version": bundle.version, "backend": backend}
+    )
+    return make_stage_record(
+        STAGE,
+        ctx.run_dir,
+        input_hashes=input_hashes,
+        config_hash=config_hash(cfg, SECTIONS),
+        outputs=[POSTERIOR_OUTPUT, LOCI_OUTPUT, THETA_OUTPUT],
+        rows={POSTERIOR_OUTPUT: result.posterior.height, LOCI_OUTPUT: result.loci.height},
+        warnings=[],
+        started=started,
+    )
