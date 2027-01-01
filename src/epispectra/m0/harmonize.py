@@ -74,6 +74,8 @@ _OTHER_CHROMS = {
 }
 _CHROM_ORDER = {name: i for i, name in enumerate([*_AUTOSOMES.values(), "chrX", "chrY", "chrM"])}
 _CHUNK = 1_000_000  # rows cleaned and lifted at a time
+# Fewer rows on the other strand than this never stop a run.
+_MIN_FLIPPED_TO_STOP = 20
 # Why a row is dropped, in the order in which the steps run, which is that of the counts.
 REASONS = (
     "non_autosomal",
@@ -523,6 +525,28 @@ def _finish(
     return unique.sort("pos", "ref", "alt").select(M0_VARIANTS)
 
 
+def count_strand_flipped(table: pl.DataFrame) -> int:
+    """The rows of an ``M0_VARIANTS`` table that match on the other strand only."""
+    return int(table["flags"].list.contains("strand_flipped").sum())
+
+
+def too_many_strand_flipped(flipped: int, kept: int, limit: float) -> bool:
+    """Whether so many kept rows are ``strand_flipped`` that the run must stop.
+
+    ``flipped`` of the ``kept`` rows match the reference on the other strand only. That
+    is the sign of a file read on the wrong genome build, or with a wrong position or
+    allele column: there about 43% of the kept rows are flipped. The run stops when
+    ``flipped`` is at least 20 and more than ``limit`` times ``kept``; exactly at the
+    limit it does not, and a limit of 1 never stops it. The floor of 20 keeps a small
+    file with a handful of real strand flips from stopping. A file with 100 kept rows or
+    more on a wrong build is caught practically always (the chance of fewer than 20
+    flipped rows among 100 is below 1 in 10,000 even at a flipped share of 40%); a
+    smaller file is not checked reliably.
+    """
+    # The share, not ``limit * kept``: 0.29 * 100 is below 29 in floating point.
+    return flipped >= _MIN_FLIPPED_TO_STOP and flipped / kept > limit
+
+
 def inputs(ctx: RunContext) -> dict[str, Path]:
     """The files that the stage reads."""
     files = {"sumstats": ctx.cfg.input.sumstats, "genome": ctx.cfg.reference.genome}
@@ -545,10 +569,12 @@ def run(ctx: RunContext) -> StageRecord:
         RefGenome(files["genome"]),
         lifter,
     )
-    ctx.write(OUTPUT, table, M0_VARIANTS)
     warnings = [f"excluded {reason}: {count}" for reason, count in sorted(counts.items())]
     for warning in warnings:
         ctx.log.info(warning)
+    flipped, kept = count_strand_flipped(table), table.height
+    ctx.log.info(f"strand_flipped: {flipped} of {kept} kept rows")
+    ctx.write(OUTPUT, table, M0_VARIANTS)
     return make_stage_record(
         STAGE,
         ctx.run_dir,
@@ -558,4 +584,5 @@ def run(ctx: RunContext) -> StageRecord:
         rows={OUTPUT: table.height},
         warnings=warnings,
         started=started,
+        counts={"strand_flipped": flipped},
     )

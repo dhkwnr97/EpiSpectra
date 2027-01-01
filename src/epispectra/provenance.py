@@ -114,6 +114,7 @@ class StageRecord:
     seconds: float
     max_rss_mb: float
     warnings: list[str]
+    counts: dict[str, int] = dataclasses.field(default_factory=dict[str, int])
 
 
 def _record_path(run_dir: Path, stage: str) -> Path:
@@ -297,6 +298,7 @@ def make_stage_record(
     rows: Mapping[str, int],
     warnings: Sequence[str],
     started: datetime,
+    counts: Mapping[str, int] | None = None,
 ) -> StageRecord:
     """The record of a stage that succeeded; hashes the ``outputs`` files in ``run_dir``."""
     finished = datetime.now(UTC)
@@ -312,4 +314,5 @@ def make_stage_record(
         seconds=max(0.0, (finished - started).total_seconds()),
         max_rss_mb=peak_rss_mb(),
         warnings=list(warnings),
+        counts=dict(counts or {}),
     )

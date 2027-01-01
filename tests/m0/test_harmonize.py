@@ -26,6 +26,7 @@ from epispectra.m0.harmonize import (
     inputs,
     read_sumstats,
     run,
+    too_many_strand_flipped,
 )
 from epispectra.m0.refseq import RefGenome
 from epispectra.pipeline import RunContext
@@ -497,4 +498,51 @@ def test_inputs_include_the_chain_only_for_hg19(tmp_path):
         cfg = load_config(write_cfg(tmp_path, input={"build": build}, reference=reference))
         ctx = RunContext(cfg=cfg, run_dir=tmp_path, log=logging.getLogger("test_m0"))
         assert list(inputs(ctx)) == names
+
+
+
+# --- rows that match the reference on the other strand only ------------------------
+
+
+@pytest.mark.parametrize(
+    ("flipped", "kept", "limit", "stops"),
+    [
+        (19, 100, 0.05, False),
+        (19, 19, 0.0, False),  # below the floor, whatever the share
+        (20, 100, 0.05, True),
+        (20, 20, 1.0, False),  # 1 turns the stop off
+        (20, 100, 0.2, False),  # exactly at the limit
+        (21, 100, 0.2, True),
+        (29, 100, 0.29, False),  # 0.29 * 100 is below 29 in floating point
+        (0, 0, 0.0, False),
+    ],
+)
+def test_rule_on_the_share_of_flipped_rows(flipped, kept, limit, stops):
+    assert too_many_strand_flipped(flipped, kept, limit) is stops
+
+
+def _flipped_file(tmp_path: Path, flipped: int, **settings: Any) -> RunContext:
+    """A run on 100 rows that are all kept, the first ``flipped`` on the other strand."""
+    ctx = _context(tmp_path, input={"columns": {}, "n_total": 1000} | settings)
+    genome = RefGenome(ctx.cfg.reference.genome)
+    lines = ["chromosome\tbase_pair_location\teffect_allele\tother_allele\tbeta\tstandard_error"]
+    for i in range(100):
+        row = snv(genome, 101 + i)
+        ea, nea = row["ea"], row["nea"]
+        if i < flipped:
+            ea, nea = _COMPLEMENT[ea], _COMPLEMENT[nea]
+        lines.append(f"1\t{row['pos']}\t{ea}\t{nea}\t0.1\t0.02")
+    ctx.cfg.input.sumstats.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    ctx.run_dir.mkdir()
+    return ctx
+
+
+@pytest.mark.parametrize("flipped", [0, 20])
+def test_stage_records_the_flipped_rows(tmp_path, caplog, flipped):
+    ctx = _flipped_file(tmp_path, flipped)
+    with caplog.at_level(logging.INFO, logger="test_m0"):
+        rec = run(ctx)
+    assert rec.counts == {"strand_flipped": flipped}
+    assert rec.rows == {"m0_variants.parquet": 100}
+    assert f"strand_flipped: {flipped} of 100 kept rows" in caplog.messages
 

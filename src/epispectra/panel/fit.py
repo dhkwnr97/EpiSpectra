@@ -24,7 +24,7 @@ from epispectra.core.eb import (
     mean_log_marginal,
 )
 from epispectra.core.theta import LOCAL, LOOKUP, PRESPECIFIED, Theta
-from epispectra.m0.harmonize import Filters, harmonize, read_sumstats
+from epispectra.m0.harmonize import Filters, count_strand_flipped, harmonize, read_sumstats
 from epispectra.m0.liftover import Lifter
 from epispectra.m0.refseq import RefGenome
 from epispectra.m1.finemap import compute_bf, locus_slices, resolve_w
@@ -93,8 +93,8 @@ def build_trait_batch(
     raw = [read_sumstats(sumstats, cfg.columns)]
     rows_read = raw[0].height
     variants, dropped = harmonize(raw.pop(), cfg, genome, lifter, Filters())
-    flipped = variants["flags"].list.contains("strand_flipped").sum()
-    counts = M0Counts(rows_read, variants.height, dropped, int(flipped))
+    flipped = count_strand_flipped(variants)
+    counts = M0Counts(rows_read, variants.height, dropped, flipped)
     loci = define_loci(variants, LociConfig())
     use = pl.col("chrom").is_in(list(chroms))
     for chrom, start, end in exclude_windows:

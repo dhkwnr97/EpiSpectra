@@ -28,6 +28,7 @@ from epispectra.bundle.manifest import MANIFEST_NAME, BundleError, verify_bundle
 from epispectra.bundle.reader import Bundle
 from epispectra.config import load_config
 from epispectra.core.eb import LocusBatch
+from epispectra.m0.harmonize import too_many_strand_flipped
 from epispectra.m0.liftover import Lifter
 from epispectra.m0.refseq import RefGenome
 from epispectra.pipeline import STAGES, RunContext, UsageError, dry_run_report, run_pipeline
@@ -489,7 +490,7 @@ def _check_strands(counts: Mapping[str, M0Counts], limit: float) -> None:
     over = {
         name: found
         for name, found in counts.items()
-        if found.strand_flipped > limit * found.rows_kept
+        if too_many_strand_flipped(found.strand_flipped, found.rows_kept, limit)
     }
     if not over:
         return

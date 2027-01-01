@@ -545,6 +545,18 @@ def test_the_default_limit_of_flipped_rows(
     assert f"{count} strand_flipped" in result.stdout
 
 
+@pytest.mark.parametrize(("count", "code"), [(19, 0), (20, 1)])
+def test_fewer_than_20_flipped_rows_do_not_stop_the_run(
+    monkeypatch: pytest.MonkeyPatch, args: dict[str, Path | str], count: int, code: int
+) -> None:
+    _no_violations(monkeypatch)
+    rows = _edit_sumstats(args)
+    assert _complemented(args, (count + 0.5) / rows) == count
+    result = _run(args, ["--max-strand-flipped", "0"])  # any share is above this limit
+    assert result.exit_code == code, result.output
+    assert f"{count} strand_flipped" in result.stdout
+
+
 @pytest.mark.parametrize("value", ["-0.1", "1.5", "nan"])
 def test_a_limit_outside_0_to_1_is_a_usage_error(args: dict[str, Path | str], value: str) -> None:
     result = _run(args, ["--max-strand-flipped", value])

@@ -8,6 +8,7 @@ import re
 from collections.abc import Callable, Sequence
 from importlib import resources
 from pathlib import Path
+from typing import Any
 
 import polars as pl
 import pytest
@@ -139,6 +140,23 @@ def test_error_message_holds_no_api_key(
     monkeypatch.setitem(STAGE_FUNCS, "m0", fail)
     res = cli(["run", str(offline_cfg_path)])
     assert res.exit_code == 1 and key not in res.output and "refused [REDACTED]" in res.stderr
+
+
+# --- the stage record of M0 --------------------------------------------------------
+
+
+def _m0_record(run_dir: Path) -> dict[str, Any]:
+    return json.loads((run_dir / "stages" / "m0.json").read_text(encoding="utf-8"))
+
+
+def test_a_file_on_the_right_build_records_no_flipped_rows(
+    cli: Cli, offline_cfg_path: Path
+) -> None:
+    res = cli(["run", str(offline_cfg_path), "--stage", "m0"])
+    assert res.exit_code == 0, res.output
+    assert _m0_record(last_run(res))["counts"] == {"strand_flipped": 0}
+    manifest = json.loads((last_run(res) / "manifest.json").read_text(encoding="utf-8"))
+    assert manifest["stages"]["m0"]["counts"] == {"strand_flipped": 0}
 
 
 # --- init ------------------------------------------------------------------------
