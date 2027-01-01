@@ -34,7 +34,7 @@ dev = [
 research = ["pywavelets>=1.6"]
 shell = ["fastmcp>=0.4", "pydantic-ai>=0.0.14", "fastapi>=0.110"]
 susie = []
-bundle-build = ["pyBigWig>=0.3.22; sys_platform == 'linux'"]
+bundle-build = []
 
 [project.scripts]
 epispectra = "epispectra.cli:app"

@@ -1,0 +1,50 @@
+# Building the annotation bundle
+
+`epispectra bundle build` reads a source list (`SOURCES.tsv`) and the configuration beside it (`build.yaml`). It checks both completely before it downloads anything, so everything below has to be filled in first, also for a run of a few steps.
+
+## Fill in
+
+1. `SOURCES.tsv`: copy `SOURCES.draft.tsv` and fill in the five empty `bytes` cells (`scripts/v2/survey_bundle_sources.py` reads the sizes). Set `redistribution` as decided with the data owners. Leave out the `compartments` rows: no step builds them yet.
+2. `biosamples.tsv`: one row per biosample with `biosample_id`, `name`, `ontology_id` and `organ` (may be empty). An id may hold letters, digits, `.`, `_` and `-`. Which marks a biosample has follows from the column tables. Columns `has_<mark>` with `true` or `false` may be added and are then compared with them.
+3. `columns_<mark>.tsv`: `label` (as in the matrix) and `biosample_id`. At most one column per biosample and mark; a label that is not listed is skipped, a listed one that the matrix lacks is an error.
+4. `e2g_files.tsv`: `accession_or_url` and `biosample_id`, one line for every `e2g` row of the source list.
+5. `build.yaml`: every value marked UNCONFIRMED.
+
+A biosample gets the same id in all tables; that is what joins its signals and its links. The log says how many have signals only, links only and both.
+
+## Check at the build host
+
+The start of a file is enough to see its layout:
+
+```bash
+curl -sL -r 0-20000000 MATRIX_URL | gzip -dc 2>/dev/null | head -n 2 | cut -c 1-400
+curl -sL -r 0-20000000 MATRIX_URL | gzip -dc 2>/dev/null | head -n 1 | tr '\t' '\n' > labels.txt
+curl -sL LINKS_URL | gzip -dc | head -n 3
+awk -F'\t' '$1 == "e2g" {print $3 "\t" $2}' SOURCES.tsv
+```
+
+- Matrix: is there a header line, which column holds the row key, and is the key `EH38E...` (`key_kind: ccre`) or `EH38D...` (`rdhs`)? If the row keys or the column labels are in files of their own, add these as `signals` rows to the source list and name their URLs as `keys_file` (then without `key_column`) and `labels_file` beside `source`. Further tokens for a missing value go into `layout.missing`.
+- rE2G: the header names, whether the gene column holds Ensembl ids, and the threshold. 0 keeps every link of the thresholded files.
+- cCRE BED: six columns, with the accession `EH38E...` in the fifth and the class in the sixth.
+
+## Run
+
+```bash
+uv run epispectra bundle build --sources design/v2/bundle/SOURCES.tsv --work WORK --only genes,ccre,motifs
+uv run epispectra bundle build --sources design/v2/bundle/SOURCES.tsv --work WORK --only biosamples,signals
+uv run epispectra bundle build --sources design/v2/bundle/SOURCES.tsv --work WORK --only e2g,theta,assemble --version 2.0.0-rc1
+uv run epispectra bundle verify WORK/bundle
+```
+
+- `assemble` needs all other steps, `theta` included. Without `--only` all steps run.
+- Finished steps are skipped as long as nothing they depend on has changed, and an interrupted build continues when the command is given again. An earlier step that has become out of date has to run before a later one.
+- An assembled bundle is replaced only with `--force`; use it with `--only assemble`, because it repeats every selected step.
+- To ship other prior weights, put them at `WORK/stage/theta_frozen.json` and assemble again. The step `theta` never overwrites that file.
+- Read `WORK/build.log` for the counts: rows dropped by reason, unmatched matrix columns and missing values.
+- Changing anything of the `signals` step after `delete_matrices: true` downloads the matrices again.
+
+## Before publishing
+
+A source row without `sha256` is checked by its size only, here and on every user's machine. Add a `sha256` column to the source list from the files in `WORK/downloads` and run the build again; the files are not downloaded again. Steps whose rows changed run again.
+
+If `redistribution` is not `yes` for every row of a component, the component is not in the bundle. Users build it with `epispectra bundle fetch --build-from-source` from the recipe in `build_recipe.json`. Their files are byte-identical to yours only with the same EpiSpectra and library versions. `bundle verify WORK/bundle` then reports these components as not built yet, which is expected.

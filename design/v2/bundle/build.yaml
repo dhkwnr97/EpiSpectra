@@ -1,0 +1,60 @@
+# Configuration of `epispectra bundle build`, read beside the source list.
+# BUILD.md says what to check and fill in. Values marked UNCONFIRMED are guesses: nobody
+# has opened the files yet. Paths are relative to this file.
+version: "2.0.0-rc1"
+
+motifs:
+  release: "2026"
+
+biosamples:
+  metadata: biosamples.tsv      # to be filled in: one row per biosample
+  rules: group_rules.yaml
+
+signals:
+  top_k: 3
+  delete_matrices: false        # true deletes the 28.6 GB of matrices after the step
+  matrices:
+    access:
+      source: https://www.encodeproject.org/files/ENCFF434ORT/@@download/ENCFF434ORT.txt.gz
+      layout:
+        key_kind: ccre          # UNCONFIRMED: ccre (EH38E...) or rdhs (EH38D...)
+        key_column: 0           # UNCONFIRMED: 0-based position of the row key
+        delimiter: "\t"         # UNCONFIRMED
+      columns: columns_access.tsv     # to be filled in: matrix column label, biosample_id
+    h3k27ac:
+      source: https://www.encodeproject.org/files/ENCFF701TDA/@@download/ENCFF701TDA.txt.gz
+      layout:
+        key_kind: ccre          # UNCONFIRMED
+        key_column: 0           # UNCONFIRMED
+        delimiter: "\t"         # UNCONFIRMED
+      columns: columns_h3k27ac.tsv
+    h3k4me3:
+      source: https://www.encodeproject.org/files/ENCFF015SIE/@@download/ENCFF015SIE.txt.gz
+      layout:
+        key_kind: ccre          # UNCONFIRMED
+        key_column: 0           # UNCONFIRMED
+        delimiter: "\t"         # UNCONFIRMED
+      columns: columns_h3k4me3.tsv
+    ctcf:
+      source: https://www.encodeproject.org/files/ENCFF590RSL/@@download/ENCFF590RSL.txt.gz
+      layout:
+        key_kind: ccre          # UNCONFIRMED
+        key_column: 0           # UNCONFIRMED
+        delimiter: "\t"         # UNCONFIRMED
+      columns: columns_ctcf.tsv
+
+e2g:
+  # UNCONFIRMED: the listed files hold only links above ENCODE's own threshold, whose
+  # value the survey did not find; 0 keeps all of them.
+  threshold: 0.0
+  layout:                       # UNCONFIRMED: names in the header line
+    chrom: chr
+    start: start
+    end: end
+    gene_id: TargetGeneEnsemblID
+    score: Score
+  files: e2g_files.tsv          # to be filled in: every e2g URL and its biosample_id
+
+optional:
+  - ccre_signal/
+  - compartments.parquet
