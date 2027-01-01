@@ -356,14 +356,25 @@ def _direct_select_low(
         a, f = per_locus["a"].to_numpy(), per_locus["f"].to_numpy()
         if a.sum() == 0 or any(a[d].sum() == 0 for d in draws):
             continue
-        replicates = np.array([np.log(a[d].mean() / f[d].mean()) for d in draws])
-        replicate_errors = np.array([se(a[d], f[d]) for d in draws])
-        if np.ptp(replicates) <= 1e-12 or min(se(a, f), replicate_errors.min()) <= 1e-12:
+        replicates = [np.log(a[d].mean() / f[d].mean()) for d in draws]
+        if np.ptp(replicates) <= 1e-12 or se(a, f) <= 1e-12:
             continue
         logs[group] = np.log(a.mean() / f.mean())
         errors[group] = se(a, f)
-        deviations.append((replicates - logs[group]) / replicate_errors)
-    c = np.quantile(np.max(deviations, axis=0), 0.975)
+        row = []
+        for d, replicate in zip(draws, replicates, strict=True):
+            difference, spread = replicate - logs[group], se(a[d], f[d])
+            if spread > 1e-12:
+                row.append(difference / spread)
+            else:  # the limit of the ratio
+                row.append(np.inf if difference > 1e-12 else -np.inf if difference < -1e-12 else 0)
+        deviations.append(row)
+    maxima = np.sort(np.max(deviations, axis=0))
+    position = 0.975 * (n_boot - 1)
+    below, above = maxima[int(np.floor(position))], maxima[int(np.ceil(position))]
+    if not (np.isfinite(below) and np.isfinite(above)):
+        return dict.fromkeys(logs, 0.0)
+    c = below + (above - below) * (position - np.floor(position))
     return {group: float(np.exp(logs[group] - c * errors[group])) for group in logs}
 
 
@@ -401,17 +412,35 @@ def test_select_low_is_null_for_a_ratio_that_is_constant_up_to_rounding(mini):
     t_cell = table.row(by_predicate=pl.col("group") == "t_cell", named=True)
     assert t_cell["ci_high"] - t_cell["ci_low"] < 1e-12
     assert t_cell["select_low"] is None
-    assert table.row(by_predicate=pl.col("group") == "hepatocyte", named=True)["select_low"] > 0
+    assert table["select_low"].null_count() == 1
+
+
+def test_select_low_keeps_a_group_with_a_replicate_without_spread(mini):
+    """A resample with no causal active in b_cell has a zero standard error."""
+    bundle = Bundle(mini.root)
+    bf = bf_with_causals_in(mini, None, n_loci=40, seed=109)
+    table = group_enrichment(bf, bundle)
+    expected = _direct_select_low(bf, bundle, table["group"].to_list(), 2000, 20270101)
+    assert sorted(expected) == ["b_cell", "hepatocyte"]
+    got = dict(table.select("group", "select_low").drop_nulls().iter_rows())
+    assert got == pytest.approx(expected)
+    assert 0 < got["b_cell"] < 1
 
 
 def test_select_low_is_null_with_a_zero_standard_error(mini):
-    bundle = Bundle(mini.root)
     # Equal loci: the standard error of the estimate is zero.
-    same = group_enrichment(_on_the_enhancer(mini, [0.7] * 12), bundle).row(0, named=True)
-    assert same["enrichment"] == pytest.approx(1.4) and same["select_low"] is None
-    # Three loci: some replicate holds one of them three times and has no spread.
-    few = group_enrichment(_on_the_enhancer(mini, [0.9, 0.6, 0.3]), bundle).row(0, named=True)
-    assert few["ci_low"] < few["ci_high"] and few["select_low"] is None
+    table = group_enrichment(_on_the_enhancer(mini, [0.7] * 12), Bundle(mini.root))
+    b_cell = table.row(0, named=True)
+    assert b_cell["enrichment"] == pytest.approx(1.4) and b_cell["select_low"] is None
+
+
+def test_select_low_is_zero_when_the_critical_value_is_infinite(mini):
+    """With three loci, over 2.5% of resamples repeat the strongest one three times."""
+    bundle = Bundle(mini.root)
+    bf = _on_the_enhancer(mini, [0.9, 0.6, 0.3])
+    table = group_enrichment(bf, bundle)
+    assert table["select_low"].to_list() == [0.0, None, None]
+    assert _direct_select_low(bf, bundle, ["b_cell"], 2000, 20270101) == {"b_cell": 0.0}
 
 
 def _enrichment(*rows: tuple[str, float | None, float | None]) -> pl.DataFrame:

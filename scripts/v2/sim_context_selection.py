@@ -1,129 +1,141 @@
 """Compare rules by which ``context.groups: auto`` could select a cell-type group.
 
-Run with ``uv run python scripts/v2/sim_context_selection.py``. It needs numpy only,
-takes a few minutes and prints one Markdown table: for each design, the share of
-simulated data sets in which a rule selects some group.
+Run with ``uv run python scripts/v2/sim_context_selection.py``. It prints one Markdown
+table: for each design, the share of simulated data sets (seeds 0, 1, ...) in which a
+rule selects some group. The share under a null design is the family-wise error rate.
 
-Model. A locus has 30 variants, 20 of them in cCREs. Each of those is active in each
-of G independent groups with probability 0.2. One causal variant has posterior 0.9 and
-the other 29 share 0.1, either equally or in random (Dirichlet(1, ..., 1)) shares. With
-equal shares a locus whose causal variant is not active has a_lg exactly proportional to
-f_lg, so a replicate of such loci only has a standard error of zero; real posteriors do
-not do that. With probability q the causal variant is drawn from those
-active in the first group, and otherwise from all 30. q = 0 is the global null.
+Designs. A locus has V variants, the first C of them in cCREs; each of those is active
+in each of G independent groups with probability 0.2. There is one causal variant. With
+probability q it is drawn from the variants active in the first group, and otherwise
+from all V; q = 0 is the global null.
 
-Per locus l and group g, a_lg is the posterior on active variants and f_lg the fraction
-of active variants; the enrichment is E_g = mean(a) / mean(f). All rules resample loci
-B times, with the same resamples for every group, and select a group when its lower
-bound is above 1:
+- "equal": V = 30, C = 20, the causal variant has posterior 0.9 and the others share
+  0.1 equally. A locus without an active causal variant then has its numerator exactly
+  proportional to its denominator.
+- "random": the same with random (Dirichlet(1, ..., 1)) shares.
+- "sparse": V = 200, C = 10 (about 1% of a locus is active in a group), the causal
+  posterior uniform on [0.3, 0.95] and random shares of the rest. Closest to real loci.
+
+Rules. Per locus l and group g, a_lg is the posterior on active variants and f_lg the
+fraction of active variants; E_g = mean(a) / mean(f). All rules resample loci 2000 times
+with the same resamples for every group, and select a group whose lower bound is above 1:
 
 - marginal: the 2.5% percentile of the replicates of E_g, each group on its own;
-- sign-flipped: exp(ln E_g - c s_g), where s_g is the standard deviation of ln E*_g and
-  c the 97.5% quantile over replicates of max_g (ln E_g - ln E*_g) / s_g;
-- bootstrap-t: exp(ln E_g - c se_g), where se_g is the delta-method standard error of
-  ln E_g and c the 97.5% quantile of max_g (ln E*_g - ln E_g) / se*_g. This is the rule
-  of ``epispectra.m3.context``.
-
-The last two leave out a group with a replicate of zero or without spread, and
-bootstrap-t also one with a zero standard error.
+- sign-flipped: exp(ln E_g - c s_g), with s_g the standard deviation of ln E*_g and c the
+  97.5% quantile over replicates of max_g (ln E_g - ln E*_g) / s_g;
+- bootstrap-t: the rule of ``epispectra.m3.context``, whose own functions are called.
 """
+
+from concurrent.futures import ProcessPoolExecutor
+from functools import partial
 
 import numpy as np
 from numpy.typing import NDArray
+
+from epispectra.m3.context import (
+    _simultaneous_low,  # pyright: ignore[reportPrivateUsage]
+    _studentized,  # pyright: ignore[reportPrivateUsage]
+)
 
 N_BOOT = 2000
 BOOT_SEED = 20270101
 ZERO = 1e-12
 RULES = ("marginal", "sign-flipped", "bootstrap-t")
-# label, loci, groups, q, data sets
-DESIGNS = (
-    ("null", 40, 3, 0.0, 1000),
-    ("null", 10, 3, 0.0, 1000),
-    ("null", 40, 20, 0.0, 500),
-    ("null", 150, 20, 0.0, 300),
-    ("weak signal", 40, 3, 0.2, 500),
-    ("weak signal", 150, 20, 0.2, 300),
-    ("strong signal", 40, 3, 1.0, 300),
+# kind, loci, groups, q, data sets
+DESIGNS: tuple[tuple[str, int, int, float, int], ...] = (
+    *(
+        (kind, n_loci, n_groups, 0.0, n_sets)
+        for kind in ("equal", "random")
+        for n_loci, n_groups, n_sets in (
+            (40, 3, 1000),
+            (10, 3, 1000),
+            (40, 20, 500),
+            (150, 20, 500),
+        )
+    ),
+    *(
+        ("sparse", n_loci, n_groups, 0.0, 500)
+        for n_loci, n_groups in ((40, 20), (150, 30), (300, 30))
+    ),
+    *(
+        (kind, n_loci, n_groups, q, n_sets)
+        for kind in ("equal", "random")
+        for n_loci, n_groups, q, n_sets in (
+            (40, 3, 0.2, 500),
+            (150, 20, 0.2, 300),
+            (40, 3, 1.0, 300),
+        )
+    ),
+    ("sparse", 150, 30, 0.2, 500),
 )
-SHARES = ("equal", "random")
 Array = NDArray[np.float64]
 
 
-def simulate(seed: int, n_loci: int, n_groups: int, q: float, shares: str) -> tuple[Array, Array]:
+def simulate(seed: int, kind: str, n_loci: int, n_groups: int, q: float) -> tuple[Array, Array]:
     """``a`` and ``f`` of shape (loci, groups)."""
     rng = np.random.default_rng(seed)
-    on = np.zeros((n_loci, 30, n_groups))
-    on[:, :20] = rng.random((n_loci, 20, n_groups)) < 0.2
-    alpha = np.empty((n_loci, 30))
+    n_variants, n_ccre = (200, 10) if kind == "sparse" else (30, 20)
+    on = np.zeros((n_loci, n_variants, n_groups))
+    on[:, :n_ccre] = rng.random((n_loci, n_ccre, n_groups)) < 0.2
+    alpha = np.empty((n_loci, n_variants))
     for locus in range(n_loci):
         active = np.flatnonzero(on[locus, :, 0])
         planted = active.size > 0 and rng.random() < q
-        causal = rng.choice(active) if planted else rng.integers(30)
-        rest = rng.dirichlet(np.ones(29)) if shares == "random" else np.full(29, 1 / 29)
-        alpha[locus, np.arange(30) != causal] = 0.1 * rest
-        alpha[locus, causal] = 0.9
+        causal = rng.choice(active) if planted else rng.integers(n_variants)
+        mass = rng.uniform(0.3, 0.95) if kind == "sparse" else 0.9
+        others = n_variants - 1
+        rest = np.full(others, 1 / others) if kind == "equal" else rng.dirichlet(np.ones(others))
+        alpha[locus, np.arange(n_variants) != causal] = (1 - mass) * rest
+        alpha[locus, causal] = mass
     return np.einsum("lv,lvg->lg", alpha, on), on.mean(axis=1)
 
 
-def delta_se(a: Array, f: Array) -> Array:
-    """Standard error of ln(mean(a) / mean(f)) over the last axis."""
-    u = a / a.mean(axis=-1, keepdims=True) - f / f.mean(axis=-1, keepdims=True)
-    return u.std(axis=-1, ddof=1) / np.sqrt(a.shape[-1])
-
-
-Bound = tuple[float, float, Array]  # ln E, its scale, the deviations of the replicates
-
-
-def selects(a: Array, f: Array) -> dict[str, bool]:
-    """Whether each rule selects some group of one data set."""
+def selects(a: Array, f: Array) -> tuple[bool, bool, bool]:
+    """Whether each of ``RULES`` selects some group of one data set."""
     n_loci, n_groups = a.shape
     draws = np.random.default_rng(BOOT_SEED).integers(0, n_loci, size=(N_BOOT, n_loci))
     marginal = False
-    flipped: list[Bound] = []  # of the eligible groups
-    studentized: list[Bound] = []
+    # Of the groups eligible for the sign-flipped rule: ln E, s and the deviations.
+    flipped: list[tuple[float, float, Array]] = []
+    studentized: list[tuple[float, float, Array] | None] = []
     for g in range(n_groups):
-        a_drawn, f_drawn = a[:, g][draws], f[:, g][draws]  # (replicates, loci)
-        den = f_drawn.sum(axis=1)
+        studentized.append(_studentized(a[:, g], f[:, g], draws))
+        den = f[:, g][draws].sum(axis=1)
         if not np.any(den > 0):
             continue
-        ratios = a_drawn.sum(axis=1)[den > 0] / den[den > 0]
+        ratios = a[:, g][draws].sum(axis=1)[den > 0] / den[den > 0]
         marginal |= bool(np.quantile(ratios, 0.025) > 1)
         if ratios.size < N_BOOT or not np.all(ratios > 0):
             continue
         logs = np.log(ratios)
-        if np.ptp(logs) <= ZERO:
-            continue
-        point = float(np.log(a[:, g].sum() / f[:, g].sum()))
         spread = float(logs.std(ddof=1))
-        flipped.append((point, spread, (point - logs) / spread))
-        se = float(delta_se(a[:, g], f[:, g]))
-        se_drawn = delta_se(a_drawn, f_drawn)
-        if se > ZERO and np.all(se_drawn > ZERO):
-            studentized.append((point, se, (logs - point) / se_drawn))
+        if np.ptp(logs) > ZERO and spread > ZERO:
+            point = float(np.log(a[:, g].sum() / f[:, g].sum()))
+            flipped.append((point, spread, (point - logs) / spread))
 
-    def above_one(groups: list[Bound]) -> bool:
-        if not groups:
-            return False
-        c = np.quantile(np.max([deviation for *_, deviation in groups], axis=0), 0.975)
-        return any(point - c * scale > 0 for point, scale, _ in groups)
+    sign_flipped = False
+    if flipped:
+        c = np.quantile(np.max([deviation for *_, deviation in flipped], axis=0), 0.975)
+        sign_flipped = any(point - c * spread > 0 for point, spread, _ in flipped)
+    bootstrap_t = any(low is not None and low > 1 for low in _simultaneous_low(studentized))
+    return marginal, sign_flipped, bootstrap_t
 
-    chosen = (marginal, above_one(flipped), above_one(studentized))
-    return {rule: selected for rule, selected in zip(RULES, chosen, strict=True)}
+
+def one_set(design: tuple[str, int, int, float], seed: int) -> tuple[bool, bool, bool]:
+    return selects(*simulate(seed, *design))
 
 
 def main() -> None:
-    print("| design | " + " | ".join(RULES) + " |")
-    print("|---" * (len(RULES) + 1) + "|")
-    for shares in SHARES:
-        for label, n_loci, n_groups, q, n_sets in DESIGNS:
-            counts = {rule: 0 for rule in RULES}
-            for seed in range(n_sets):
-                a, f = simulate(seed, n_loci, n_groups, q, shares)
-                for rule, selected in selects(a, f).items():
-                    counts[rule] += selected
-            rates = " | ".join(f"{counts[rule] / n_sets:.3f}" for rule in RULES)
-            name = f"{shares} shares, {label}, q={q}, L={n_loci}, G={n_groups}, {n_sets} sets"
-            print(f"| {name} | {rates} |", flush=True)
+    print("| design | sets | " + " | ".join(RULES) + " |")
+    print("|---" * (len(RULES) + 2) + "|")
+    with ProcessPoolExecutor() as pool:
+        for *design, n_sets in DESIGNS:
+            kind, n_loci, n_groups, q = design
+            run = partial(one_set, (kind, n_loci, n_groups, q))
+            selected = np.array(list(pool.map(run, range(n_sets), chunksize=5)))
+            rates = " | ".join(f"{rate:.3f}" for rate in selected.mean(axis=0))
+            name = f"{kind}, q={q}, L={n_loci}, G={n_groups}"
+            print(f"| {name} | {n_sets} | {rates} |", flush=True)
 
 
 if __name__ == "__main__":

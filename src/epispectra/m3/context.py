@@ -236,8 +236,12 @@ def _studentized(
 
     ``a`` and ``f`` are the numerator and denominator of each locus and ``draws`` the
     loci of each replicate. None for a group without a bound: the estimate or a
-    replicate is not a positive number, the replicates do not differ, or a standard
-    error is zero.
+    replicate is not a positive number, the replicates do not differ, or the standard
+    error of the estimate is zero.
+
+    A replicate may have a zero standard error, as when every drawn locus has the same
+    ratio. Its deviation is the limit of the quotient: minus infinity below the estimate,
+    which never decides a maximum, plus infinity above it, and 0 at it.
     """
     if a.size < 2 or a.sum() <= 0 or f.sum() <= 0:
         return None
@@ -248,10 +252,27 @@ def _studentized(
     log_point = float(np.log(a.sum() / f.sum()))
     logs = np.log(a_drawn.sum(axis=1) / f_drawn.sum(axis=1))
     se = float(_delta_se(a, f))
-    se_drawn = _delta_se(a_drawn, f_drawn)
-    if np.ptp(logs) <= _ZERO or se <= _ZERO or np.any(se_drawn <= _ZERO):
+    if np.ptp(logs) <= _ZERO or se <= _ZERO:
         return None
-    return log_point, se, (logs - log_point) / se_drawn
+    difference = logs - log_point
+    se_drawn = _delta_se(a_drawn, f_drawn)
+    limit = np.where(np.abs(difference) > _ZERO, np.copysign(np.inf, difference), 0.0)
+    return log_point, se, np.divide(difference, se_drawn, out=limit, where=se_drawn > _ZERO)
+
+
+def _quantile(values: NDArray[np.float64], level: float) -> float:
+    """``np.quantile`` with its default interpolation, for values that may be infinite."""
+    ordered = np.sort(values)
+    position = level * (ordered.size - 1)
+    below, above = ordered[int(np.floor(position))], ordered[int(np.ceil(position))]
+    if below == above:
+        return float(below)
+    # Between a finite and an infinite value the quantile is the infinite one.
+    if np.isinf(above):
+        return float(above)
+    if np.isinf(below):
+        return float(below)
+    return float(below + (above - below) * (position - np.floor(position)))
 
 
 def _simultaneous_low(
@@ -260,12 +281,15 @@ def _simultaneous_low(
     """Lower bounds that hold for all groups at once: a bootstrap-t maximum over them.
 
     One quantile of the largest studentized deviation of each replicate serves every
-    group. The replicates of all groups must come from the same resampled loci.
+    group. The replicates of all groups must come from the same resampled loci. If that
+    quantile is infinite the resamples give no bound, and every bound is 0.
     """
     deviations = [group[2] for group in studentized if group is not None]
     if not deviations:
         return [None] * len(studentized)
-    critical = np.quantile(np.max(deviations, axis=0), _SELECT_LEVEL)
+    critical = _quantile(np.max(deviations, axis=0), _SELECT_LEVEL)
+    if np.isinf(critical):
+        return [None if group is None else 0.0 for group in studentized]
     return [
         None if group is None else float(np.exp(group[0] - critical * group[1]))
         for group in studentized
@@ -288,9 +312,11 @@ def group_enrichment(
     ``ci_low`` and ``ci_high`` are percentile intervals of each group on its own, the
     2.5% and 97.5% quantiles over resamples of the loci; they are not corrected for the
     number of groups. ``select_low`` is a one-sided 97.5% lower bound that holds for all
-    groups at once (bootstrap-t maximum over the groups on the log scale). It is null
-    for a group that has a replicate of zero or without an active variant, the same
-    ratio in every replicate, or a zero standard error.
+    groups at once (bootstrap-t maximum over the groups on the log scale; see
+    ``_studentized`` for a replicate without spread). It is null for a group that has a
+    replicate of zero or without an active variant, the same ratio in every replicate,
+    or a zero standard error, and 0 for every other group if the critical value is
+    infinite.
 
     ``bf`` is the ``m1_bf`` table. Without a ``ref`` column the reference allele is read
     from ``variant_id`` (``chr:pos:ref:alt``).
