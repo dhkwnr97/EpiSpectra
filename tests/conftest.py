@@ -19,6 +19,7 @@ from epispectra.m0.harmonize import GWAS_SSF
 from epispectra.m0.refseq import RefGenome
 from epispectra.util.seeds import SEED, set_global_seed
 from tests.fixtures.genome import make_genome
+from tests.fixtures.mini_bundle import MiniBundle, make_mini_bundle
 
 
 @pytest.fixture(autouse=True)
@@ -42,6 +43,12 @@ def tmp_data_root(tmp_path: Path) -> Path:
 def genome(tmp_path_factory: pytest.TempPathFactory) -> RefGenome:
     """The synthetic reference genome, written once per session."""
     return RefGenome(make_genome(tmp_path_factory.mktemp("genome")))
+
+
+@pytest.fixture
+def mini(tmp_path: Path, genome: RefGenome) -> MiniBundle:
+    """A synthetic annotation bundle of the test's own, which it may change."""
+    return make_mini_bundle(tmp_path, genome)
 
 
 @pytest.fixture
