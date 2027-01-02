@@ -7,10 +7,9 @@ stages, for the group "all". Nothing per variant is written.
 
 import logging
 import math
-import os
 import sys
 import time
-from collections.abc import Collection, Generator
+from collections.abc import Collection, Generator, Mapping
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -31,7 +30,7 @@ from epispectra.m4.links import annotate_links
 from epispectra.m5.integrate import assemble_annotations
 from epispectra.panel.traits import HOLDOUT_CHROMS, VAL_CHROMS
 from epispectra.pipeline import UsageError
-from epispectra.provenance import API_KEY_ENV, RedactingFormatter
+from epispectra.provenance import RedactingFormatter
 from epispectra.validate.metrics import cluster_bootstrap, weighted_auprc_by_chrom
 from epispectra.validate.report import InputLoader, ItemResult
 
@@ -43,11 +42,24 @@ N_BOOT = 2000
 SEED = 20270101
 _MARGIN = -0.02  # A4: the lower end of the difference to AlphaGenome alone is above it
 _MAX_DROPPED = 0.05  # share of the replicates
+_MAX_WITHOUT_SCORE = 0.05  # share of the variants of the validation chromosomes
 # The rows of the table that mean nothing without a score of the backend.
 _BACKEND_ROWS = ("ag_raw", "ag_impact", "ag_x_ctx", "diff", "diff_no_interaction")
 _CRITERION = "lower 95% end of AUPRC(prior) - AUPRC(AlphaGenome alone) above -0.02"
 
 _LOG = logging.getLogger("epispectra.validate.v1")
+
+
+def _require_columns(columns: Collection[str], path: Path) -> None:
+    missing = [name for name in _FILE_COLUMNS if name not in columns]
+    if missing:
+        noun = "column" if len(missing) == 1 else "columns"
+        raise ValueError(f"{path.name} lacks the {noun} {', '.join(missing)}")
+
+
+def check_traitgym_columns(path: Path) -> None:
+    """A ``ValueError`` that names the columns the file lacks; no row of it is read."""
+    _require_columns(list(pl.read_parquet_schema(path)), path)
 
 
 def load_traitgym(path: Path, loader: InputLoader | None = None) -> pl.DataFrame:
@@ -59,10 +71,7 @@ def load_traitgym(path: Path, loader: InputLoader | None = None) -> pl.DataFrame
     label that repeats on another chromosome is another group.
     """
     table = (loader or InputLoader()).table(path)
-    missing = [name for name in _FILE_COLUMNS if name not in table.columns]
-    if missing:
-        noun = "column" if len(missing) == 1 else "columns"
-        raise ValueError(f"{path.name} lacks the {noun} {', '.join(missing)}")
+    _require_columns(table.columns, path)
     empty = [name for name in _FILE_COLUMNS if table[name].null_count()]
     if empty:
         raise ValueError(f"{path.name} has empty values in {', '.join(empty)}")
@@ -248,16 +257,25 @@ def v1_table(
     return pl.DataFrame(rows, schema=schema, orient="row")
 
 
-def a4_entry(table: pl.DataFrame, n_scored: int, n_boot: int) -> dict[str, object]:
+def a4_entry(
+    table: pl.DataFrame, without: tuple[int, int], n_total: int, n_boot: int
+) -> dict[str, object]:
     """The verdict of A4 from the table of the validation chromosomes.
 
-    ``n_scored`` is the number of its variants that have a score of the backend.
+    ``without`` is the number of positives and of controls there that have no score of
+    the backend, ``n_total`` the number of variants.
     """
     row = table.row(by_predicate=pl.col("name") == "diff", named=True)
     low, dropped = row["ci_low"], row["n_dropped"]
+    missing = sum(without)
     verdict, reason = "not evaluable", None
-    if not n_scored:
+    if missing == n_total:
         reason = "no variant has a backend score"
+    elif missing > _MAX_WITHOUT_SCORE * n_total:
+        reason = (
+            f"{missing} of {n_total} variants on the validation chromosomes have no score "
+            f"({without[0]} positives, {without[1]} controls), more than {_MAX_WITHOUT_SCORE:.0%}"
+        )
     elif dropped > _MAX_DROPPED * n_boot:
         reason = f"{dropped} of {n_boot} replicates were dropped, more than {_MAX_DROPPED:.0%}"
     elif low is None:
@@ -265,6 +283,7 @@ def a4_entry(table: pl.DataFrame, n_scored: int, n_boot: int) -> dict[str, objec
     else:
         verdict = "pass" if low > _MARGIN else "fail"
     entry: dict[str, object] = {"criterion": _CRITERION, "verdict": verdict}
+    entry |= {"variants with a score": n_total - missing, "variants": n_total}
     if reason is not None:
         return entry | {"reason": reason}
     return entry | {
@@ -272,18 +291,15 @@ def a4_entry(table: pl.DataFrame, n_scored: int, n_boot: int) -> dict[str, objec
         "ci_low": low,
         "ci_high": row["ci_high"],
         "replicates dropped": dropped,
-        "variants with a score": n_scored,
     }
 
 
 @contextmanager
 def _logging_to_stderr() -> Generator[None]:
     """The progress of the lookups on stderr, with the API key redacted."""
-    key = os.environ.get(API_KEY_ENV)
     handler = logging.StreamHandler(sys.stderr)
-    handler.setFormatter(
-        RedactingFormatter("%(asctime)s %(levelname)s %(message)s", (key,) if key else ())
-    )
+    # It removes the key of the environment by itself.
+    handler.setFormatter(RedactingFormatter("%(asctime)s %(levelname)s %(message)s"))
     level = _LOG.level
     _LOG.addHandler(handler)
     _LOG.setLevel(logging.INFO)
@@ -322,21 +338,29 @@ def _score(
     return scored, transform
 
 
-def _table(scored: pl.DataFrame, chroms: Collection[str]) -> tuple[pl.DataFrame, int]:
-    """``v1_table`` and the number of its variants with a score.
+def _table(
+    scored: pl.DataFrame, chroms: Collection[str]
+) -> tuple[pl.DataFrame, tuple[int, int], int]:
+    """``v1_table`` with the counts of the variants without a score, those counts and
+    the number of variants of ``chroms``.
 
-    Without a score the rows of ``_BACKEND_ROWS`` are empty.
+    The counts are of positives and of controls. Without any score the rows of
+    ``_BACKEND_ROWS`` are empty.
     """
     table = v1_table(scored, chroms, N_BOOT, SEED)
     part = scored.filter(pl.col("chrom").is_in(list(chroms)))
-    n_scored = int((~part["backend_missing"]).sum())
-    if not n_scored:
+    labels = part.filter("backend_missing")["label"]
+    without = (int((labels == 1).sum()), int((labels == 0).sum()))
+    if sum(without) == part.height:
         gone = pl.col("name").is_in(_BACKEND_ROWS)
         table = table.with_columns(
             pl.when(~gone).then(name).alias(name)
             for name in ("auprc", "ci_low", "ci_high", "n_dropped")
         )
-    return table, n_scored
+    table = table.with_columns(
+        positives_without_score=pl.lit(without[0]), controls_without_score=pl.lit(without[1])
+    )
+    return table, without, part.height
 
 
 def _notes(values: dict[str, object]) -> pl.DataFrame:
@@ -349,12 +373,11 @@ def run_v1(
     config: Path,
     loader: InputLoader,
     theta: Theta,
-    transform_note: str,
+    bundle_notes: Mapping[str, str],
 ) -> ItemResult:
     """V1 on the TraitGym file with the bundle, backend and cache of the run config.
 
-    ``transform_note`` says how the transform of the bundle compares with the
-    pre-registered one.
+    ``bundle_notes`` are notes about the files of the bundle and the pre-registered ones.
     """
     cfg = load_config(config)
     bundle = Bundle(cfg.reference.bundle)
@@ -366,7 +389,7 @@ def run_v1(
     else:
         scored, transform = _score(variants, bundle, cfg, backend, theta)
 
-    table, n_scored = _table(scored, VAL_CHROMS)
+    table, without, n_total = _table(scored, VAL_CHROMS)
     sections = {"v1_auprc": table}
     if loader.holdout:
         sections["v1_auprc_holdout"] = _table(scored, HOLDOUT_CHROMS)[0]
@@ -375,20 +398,19 @@ def run_v1(
         key: None if value is None else f"{value:g}"
         for key, value in traitgym_summary(variants).iter_rows()
     }
-    without = scored.filter("backend_missing")
     notes: dict[str, object] = {
         **summary,
         "context groups": ", ".join(GROUPS),
         "GWAS likelihood": "not used",
         "weights": theta.version,
         "bundle version": bundle.version,
-        "ag_transform.json of the bundle": transform_note,
+        **bundle_notes,
         "backend": "none" if backend is None else backend.name,
         "model version": None if backend is None else backend.model_version,
         "ag_source": None if transform is None else transform.source,
         "transform version": None if transform is None else transform.version,
-        "variants without a score": without.height,
-        "positives without a score": int(without["label"].sum()),
+        "validation chromosomes: positives without a score": without[0],
+        "validation chromosomes: controls without a score": without[1],
         "variants that the backend does not have": int(
             (scored["status"] == "not_in_backend").sum()
         ),
@@ -401,6 +423,6 @@ def run_v1(
     sections["v1_notes"] = _notes(notes)
     return ItemResult(
         sections=sections,
-        acceptance={"A4": a4_entry(table, n_scored, N_BOOT)},
+        acceptance={"A4": a4_entry(table, without, n_total, N_BOOT)},
         ag_output=bool((~scored["backend_missing"]).any()),
     )

@@ -15,11 +15,13 @@ from typing import Literal
 
 import polars as pl
 import yaml
+from polars.exceptions import PolarsError
 from pydantic import BaseModel, ConfigDict
 
 from epispectra.bundle import Bundle, BundleError, verify_bundle
 from epispectra.config import load_config
 from epispectra.core.theta import Theta, load_theta_frozen, prespecified_theta
+from epispectra.m2 import lookup
 from epispectra.m2.lookup import run_transform
 from epispectra.m2.transform import load_ag_transform
 from epispectra.pipeline import UsageError
@@ -32,7 +34,7 @@ from epispectra.validate.report import (
     write_validation_report,
 )
 from epispectra.validate.sim import run_v2
-from epispectra.validate.traitgym import run_v1
+from epispectra.validate.traitgym import check_traitgym_columns, run_v1
 
 KNOWN_ITEMS = ("v1", "v2", "v3", "v4", "v5", "v6")
 VIOLATED = "pre-registration violated"
@@ -73,11 +75,37 @@ class ValidationSpec(_Section):
 
 @dataclass(frozen=True)
 class Item:
-    check: Callable[[ValidationSpec], None]  # raises UsageError; reads no input
+    # Of the spec and whether the hold-out is asked for. Raises UsageError; reads no row of an
+    # input, because it runs before a use of the hold-out is recorded.
+    check: Callable[[ValidationSpec, bool], None]
     run: Callable[[ValidationSpec, InputLoader, Theta], ItemResult]
 
 
-def _check_v1(spec: ValidationSpec) -> None:
+def _bundle_notes(item: str, bundle: Path, paths: PreRegistrationSpec) -> dict[str, str]:
+    """Require that the bundle's frozen files are those named under ``pre_registration``.
+
+    Their line endings do not count. A difference is a ``UsageError``. A named file that
+    does not exist, as before it is pre-registered, is noted.
+    """
+    notes: dict[str, str] = {}
+    for name, named in (
+        ("ag_transform.json", paths.ag_transform),
+        ("theta_frozen.json", paths.theta_frozen),
+    ):
+        expected = _file_hash(named)
+        if expected is None:
+            notes[f"{name} of the bundle"] = "no pre-registered file to compare with"
+            continue
+        if name == "theta_frozen.json" and not (bundle / name).is_file():
+            continue  # a bundle may lack the weights
+        if _file_hash(bundle / name) != expected:
+            raise UsageError(
+                f"{item}: {name} of the bundle differs from the file named under pre_registration"
+            )
+    return notes
+
+
+def _check_v1(spec: ValidationSpec, holdout: bool) -> None:
     if spec.v1 is None:
         raise UsageError("v1: the spec file has no section v1")
     if not spec.v1.traitgym.is_file():
@@ -88,6 +116,7 @@ def _check_v1(spec: ValidationSpec) -> None:
         problems = verify_bundle(root, checksums=False)
         if problems:
             raise UsageError(f"v1: reference.bundle: {root}: {'; '.join(problems)}")
+        _bundle_notes("v1", root, spec.pre_registration)
         bundle = Bundle(root)
         if cfg.sequence.backend != "none":
             run_transform(load_ag_transform(bundle), cfg.prior.ag_source, 1)
@@ -95,19 +124,24 @@ def _check_v1(spec: ValidationSpec) -> None:
         raise
     except (OSError, ValueError, yaml.YAMLError, BundleError) as error:
         raise UsageError(f"v1: run config {spec.v1.config}: {error}") from None
+    try:
+        check_traitgym_columns(spec.v1.traitgym)
+    except (OSError, ValueError, PolarsError) as error:
+        raise UsageError(f"v1: {spec.v1.traitgym}: {error}") from None
+    if holdout:  # without scores a use of the hold-out would be spent for nothing
+        try:
+            backend = lookup.make_backend(cfg)  # nothing is sent to a service
+        except UsageError as error:
+            raise UsageError(f"v1: --holdout needs a sequence backend ({error})") from None
+        if backend is None:
+            raise UsageError('v1: --holdout needs a sequence backend (sequence.backend is "none")')
 
 
 def _run_v1(spec: ValidationSpec, loader: InputLoader, theta: Theta) -> ItemResult:
     assert spec.v1 is not None  # _check_v1
     bundle = load_config(spec.v1.config).reference.bundle
-    registered = _file_hash(spec.pre_registration.ag_transform)
-    if registered is None:
-        note = "no pre-registered file"
-    elif _file_hash(bundle / "ag_transform.json") == registered:
-        note = "same as the pre-registered file"
-    else:
-        note = "differs from the pre-registered file"
-    return run_v1(spec.v1.traitgym, spec.v1.config, loader, theta, note)
+    notes = _bundle_notes("v1", bundle, spec.pre_registration)
+    return run_v1(spec.v1.traitgym, spec.v1.config, loader, theta, notes)
 
 
 _RUN_FILES = (
@@ -121,7 +155,18 @@ _RUN_FILES = (
 )
 
 
-def _check_v6(spec: ValidationSpec) -> None:
+def _compare_run_bundle(spec: ValidationSpec, run_dir: Path) -> dict[str, str]:
+    """``_bundle_notes`` for the bundle that the config of the run names, if it is there."""
+    bundle = load_config(run_dir / "config.resolved.yaml").reference.bundle
+    if not bundle.is_dir():
+        return {
+            "bundle of the run": "the bundle of the run could not be compared with the "
+            "pre-registered files"
+        }
+    return _bundle_notes("v6", bundle, spec.pre_registration)
+
+
+def _check_v6(spec: ValidationSpec, holdout: bool) -> None:
     if spec.v6 is None:
         raise UsageError("v6: the spec file has no section v6")
     run_dir = spec.v6.run_dir
@@ -137,14 +182,16 @@ def _check_v6(spec: ValidationSpec) -> None:
             missing = ["m2_variant.parquet"]
     if missing:
         raise UsageError(f"v6: {run_dir} lacks {', '.join(missing)}")
+    _compare_run_bundle(spec, run_dir)
 
 
 def _run_v6(spec: ValidationSpec, loader: InputLoader, theta: Theta) -> ItemResult:
     assert spec.v6 is not None  # _check_v6
-    return run_v6(spec.v6.run_dir, loader, theta)
+    notes = _compare_run_bundle(spec, spec.v6.run_dir)
+    return run_v6(spec.v6.run_dir, loader, theta, notes)
 
 
-def _check_v2(spec: ValidationSpec) -> None:
+def _check_v2(spec: ValidationSpec, holdout: bool) -> None:
     if spec.v2 is None:
         raise UsageError("v2: the spec file has no section v2")
     if not any(spec.v2.windows.glob("*.npz")):
@@ -299,7 +346,7 @@ def run_validation(
         ) from None
     spec = load_spec(spec_path)
     for name in names:
-        ITEMS[name].check(spec)
+        ITEMS[name].check(spec, holdout)
     if out_dir.exists() and not out_dir.is_dir():
         raise UsageError(f"--out {out_dir} is not a directory")
     registered = check_pre_registration(spec)

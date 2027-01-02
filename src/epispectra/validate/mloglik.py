@@ -37,7 +37,23 @@ _QUANTILES = (2.5, 97.5)
 EB_ROW = "eb_vs_uniform_holdout"
 _N_BOOT = 2000
 _SEED = 20270101
-_CRITERION = "lower 95% end of the mean log marginal likelihood, fixed - uniform, at least 0"
+_CRITERION = (
+    "lower 95% end of the two-step mean log marginal likelihood difference, fixed - uniform, "
+    "is at least 0"
+)
+# What the rows of the table are, for the reader of the report.
+_ROW_NOTES = (
+    "fixed_vs_uniform is a two-step value: the local weights against the uniform prior on the "
+    "whole window (local_vs_uniform_window) plus the lookup weights given the local ones on the "
+    "candidates (lookup_given_local_candidates).",
+    "It approximates the difference on the whole window, which cannot be computed because only "
+    "candidates have lookup scores. In a simulation with every lookup known it was within 0.02 "
+    "nats per locus of that difference.",
+    "fixed_vs_uniform_candidates normalises both priors over the candidates, as the comparison "
+    "was first defined. The selection of the candidates biases it downwards, so it is reported "
+    "without a verdict.",
+)
+_EB_NOTE = "The row uses the weights that the run estimated, whatever these decisions were."
 _SCHEMA: dict[str, type[pl.DataType]] = {
     "comparison": pl.String,
     "mean_diff": pl.Float64,
@@ -215,8 +231,18 @@ def _estimate(record: Mapping[str, Any]) -> Theta | None:
     return Theta(values=values, source={}, version="eb")
 
 
-def run_v6(run_dir: Path, loader: InputLoader, theta: Theta) -> ItemResult:
-    """V6 on the run directory of a finished run."""
+def _decision(step: Mapping[str, Any]) -> str:
+    reason = step["reason"]
+    return f"used {step['used']}" + (f" ({reason})" if reason else "")
+
+
+def run_v6(
+    run_dir: Path, loader: InputLoader, theta: Theta, bundle_notes: Mapping[str, str]
+) -> ItemResult:
+    """V6 on the run directory of a finished run.
+
+    ``bundle_notes`` are notes about the files of the bundle and the pre-registered ones.
+    """
     record = read_run_record(run_dir)
     mode, backend = record["mode"], record["backend"]
     cand, window, chroms = batches_from_run(run_dir, loader)
@@ -224,6 +250,8 @@ def run_v6(run_dir: Path, loader: InputLoader, theta: Theta) -> ItemResult:
     table = v6_table(cand, window, chroms, theta, theta_eb, _N_BOOT, _SEED)
 
     notes: dict[str, object] = {
+        **{f"note {i}": text for i, text in enumerate(_ROW_NOTES, 1)},
+        **bundle_notes,
         "mode of the run": mode,
         "backend of the run": backend,
         "bundle version of the run": record["bundle_version"],
@@ -238,10 +266,13 @@ def run_v6(run_dir: Path, loader: InputLoader, theta: Theta) -> ItemResult:
         notes["weights of the run equal theta_fixed"] = "yes" if same else "no"
     # The held-out loci took part in this choice, so it is quoted only with them open.
     if mode == "eb" and loader.holdout:
-        reason = record["reason"]
-        notes["decision of the run"] = f"used {record['used']}" + (f" ({reason})" if reason else "")
+        notes["decision of the run, local step"] = _decision(record)
+        if record["lookup"] is not None:
+            notes["decision of the run, lookup step"] = _decision(record["lookup"])
         if theta_eb is None:
             notes["estimate of the run"] = "none was made"
+        else:
+            notes["note on eb_vs_uniform_holdout"] = _EB_NOTE
     loci = loader.table(run_dir / "m5_loci.parquet")
     if "excluded_mass_bound" in loci.columns:
         largest = cast("float | None", loci["excluded_mass_bound"].max())
