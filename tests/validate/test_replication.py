@@ -34,7 +34,7 @@ from tests.fixtures.runs import with_patch
 
 # The run fixtures of the integration tests.
 from tests.integration.conftest import fake_cfg, genome_path, offline_cfg, with_fake
-from tests.validate.helpers import LOG, noisy_run, prepare, table, validate
+from tests.validate.helpers import LOG, noisy_run, prepare, record, table, validate
 
 __all__ = ["fake_cfg", "genome_path", "offline_cfg", "with_fake"]
 
@@ -55,9 +55,21 @@ class V:
     end: int = 1000
 
 
-def fake_run(directory: Path, variants: list[V], backend: str = "none", level: float = 0.95) -> Path:
-    """The tables of a run that V3 reads."""
+def fake_run(
+    directory: Path,
+    variants: list[V],
+    backend: str = "none",
+    level: float = 0.95,
+    input_hash: str | None = None,
+) -> Path:
+    """The tables and records of a run that V3 reads. Without ``input_hash`` the run was made
+    from summary statistics of its own."""
     directory.mkdir(parents=True)
+    (directory / "stages").mkdir()
+    digest = input_hash or hashlib.sha256(str(directory).encode()).hexdigest()
+    (directory / "stages" / "m0.json").write_text(
+        json.dumps({"input_hashes": {"sumstats": digest}}), encoding="utf-8"
+    )
     cfg = Config(
         input=InputConfig(sumstats=Path("s.tsv"), build="hg38", trait_type="quantitative"),
         reference=ReferenceConfig(genome=Path("g.fa"), bundle=Path("no_bundle")),
@@ -295,18 +307,109 @@ def test_v3_report(pair):
     assert not Path("out/v3_replication_holdout.tsv").exists()
 
 
-def test_v3_with_the_holdout_adds_tables_without_a_verdict(pair):
-    hashes = [
-        f"{name} {hashlib.sha256(Path(name).read_bytes()).hexdigest()}"
-        for name in ("theta_frozen.json", "ag_transform.json")
-    ]
-    Path("decisions.md").write_text("\n".join(hashes), encoding="utf-8")
+def test_v3_with_the_holdout_reports_the_held_out_loci_apart(tmp_path, monkeypatch):
+    def at(chrom: str, pip: float, in_cs: bool) -> V:
+        start = 0 if chrom != "chr22" else 5000
+        return V(f"{chrom}:100:A:G", f"{chrom}_100", pip, pip, chrom, in_cs, 100 + start, start=start, end=start + 1000)
+
+    # Replication holds the chr2 variant in its set and not the chr8 and chr22 ones.
+    disc = [at(c, 0.95, True) for c in ("chr2", "chr8", "chr22")]
+    rep = [at("chr2", 0.99, True), at("chr8", 0.01, False), at("chr22", 0.01, False)]
+    rep += [V(f"{c}:200:A:G", f"{c}_100", 0.4, 0.99, c, False, 5200 if c == "chr22" else 200,
+              start=5000 if c == "chr22" else 0, end=6000 if c == "chr22" else 1000) for c in ("chr8", "chr22")]
+    rep.sort(key=lambda v: v.locus)  # the rows of a locus are consecutive, as in a run
+    run_a, run_b = fake_run(tmp_path / "a", disc), fake_run(tmp_path / "b", rep)
+    monkeypatch.chdir(tmp_path)
+    prepare(tmp_path, v3={"pairs": [{"name": "p", "run_a": str(run_a), "run_b": str(run_b)}]})
+    record()
+    assert validate("v3").exit_code == 0
+    closed = {name: table(name) for name in ("v3_replication", "v3_excluded", "acceptance")}
+    assert not Path("out/v3_replication_holdout.tsv").exists()
+
     result = validate("v3", "--holdout")
     assert result.exit_code == 0, result.stderr
-    assert table("v3_replication_holdout").height == 4
-    assert table("v3_excluded_holdout").height == 16
+    for name, frame_ in closed.items():
+        assert table(name).equals(frame_), name
     assert table("acceptance")["criterion"].unique().to_list() == ["A8"]
+    first = {"pip_min": 0.9, "pair": "pooled"}
+    main = table("v3_replication").filter(**first).row(0, named=True)
+    held = table("v3_replication_holdout").filter(**first).row(0, named=True)
+    # chr2 only: the variant of both directions, which replicates.
+    assert (main["n_prior"], main["rate_prior"], main["n_clusters"]) == (2, 0.0, 1)
+    # chr8 and chr22: two targets of run a that fail under the prior; run b has none at 0.9.
+    assert (held["n_prior"], held["rate_prior"], held["n_clusters"]) == (2, 1.0, 2)
+    assert table("v3_excluded_holdout").height == table("v3_excluded").height
     assert LOG.read_text(encoding="utf-8").splitlines()[-1].split("\t")[1] == "v3"
+
+
+def test_a_locus_without_a_target_bridges_the_clusters_of_two_others(tmp_path, monkeypatch):
+    disc = [
+        V("v1", "L1", 0.95, 0.95, pos=900, start=0, end=1000),
+        V("v2", "L2", 0.95, 0.95, pos=1900, start=1800, end=2800),
+    ]
+    # The one locus of the other direction overlaps both and holds no target.
+    rep = [
+        V("v1", "R", 0.4, 0.4, pos=900, start=800, end=2000),
+        V("v2", "R", 0.4, 0.4, pos=1900, start=800, end=2000),
+    ]
+    run_a, run_b = fake_run(tmp_path / "a", disc), fake_run(tmp_path / "b", rep)
+    monkeypatch.chdir(tmp_path)
+    prepare(tmp_path, v3={"pairs": [{"name": "p", "run_a": str(run_a), "run_b": str(run_b)}]})
+    assert validate("v3").exit_code == 0
+    rows = table("v3_replication").filter(pip_min=0.9)
+    assert rows["n_prior"].to_list() == [2, 2]
+    assert rows["n_clusters"].to_list() == [1, 1]
+
+
+def _pairs(*pairs: tuple[str, str, str]) -> dict[str, Any]:
+    return {"pairs": [{"name": n, "run_a": a, "run_b": b} for n, a, b in pairs]}
+
+
+@pytest.mark.parametrize(
+    ("pairs", "message"),
+    [
+        ([("p", "a", "a")], "the two runs of pair p are the same directory"),
+        ([("p", "a", "./a")], "the two runs of pair p are the same directory"),
+        ([("p", "a", "b"), ("q", "a", "b")], "is in pair p and in pair q"),
+        ([("p", "a", "b"), ("q", "c", "./b")], "is in pair p and in pair q"),
+        ([("p", "a", "copy_of_a")], "made from the same summary statistics"),
+    ],
+)
+def test_v3_refuses_runs_that_would_be_counted_twice(tmp_path, monkeypatch, pairs, message):
+    monkeypatch.chdir(tmp_path)
+    for name, digest in (("a", "1"), ("b", "2"), ("c", "3"), ("copy_of_a", "1")):
+        fake_run(Path(name), REP, input_hash=digest * 64)
+    prepare(tmp_path, v3=_pairs(*pairs))
+    result = validate("v3")
+    assert result.exit_code == 2, result.output
+    assert message in result.stderr
+    assert not Path("out").exists()
+
+
+@pytest.mark.parametrize("content", [None, "{}", "not json"])
+def test_v3_refuses_a_run_without_a_record_of_its_input(tmp_path, monkeypatch, content):
+    monkeypatch.chdir(tmp_path)
+    fake_run(Path("a"), REP)
+    fake_run(Path("b"), REP)
+    record_file = Path("b/stages/m0.json")
+    record_file.unlink() if content is None else record_file.write_text(content, encoding="utf-8")
+    prepare(tmp_path, v3=_pairs(("p", "a", "b")))
+    result = validate("v3")
+    assert result.exit_code == 2, result.output
+    assert "stages/m0.json" in result.stderr
+
+
+def test_v3_notes_name_the_runs_and_their_inputs(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    fake_run(Path("a"), REP, input_hash="0123456789abcdef" * 4)
+    fake_run(Path("b"), REP, input_hash="f" * 64)
+    prepare(tmp_path, v3=_pairs(("p", "./a", "b")))
+    result = validate("v3")
+    assert result.exit_code == 0, result.stderr
+    notes = dict(table("v3_notes").iter_rows())
+    assert (notes["p run_a: directory"], notes["p run_b: directory"]) == ("./a", "b")
+    assert notes["p run_a: input file"] == "s.tsv"
+    assert (notes["p run_a: input SHA-256"], notes["p run_b: input SHA-256"]) == ("0123456789ab", "f" * 12)
 
 
 def test_v3_refuses_a_run_whose_bundle_differs_from_the_pre_registered_files(pair):

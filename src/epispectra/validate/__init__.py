@@ -6,6 +6,8 @@ input it reads goes through the ``InputLoader`` that it is given.
 
 import hashlib
 import importlib
+import json
+import os
 import re
 import subprocess
 from collections.abc import Callable
@@ -25,6 +27,7 @@ from epispectra.m2 import lookup
 from epispectra.m2.lookup import run_transform
 from epispectra.m2.transform import load_ag_transform
 from epispectra.pipeline import UsageError
+from epispectra.provenance import scrub
 from epispectra.validate.controls import load_expected, run_v5
 from epispectra.validate.mloglik import read_run_record, run_v6
 from epispectra.validate.mpra import load_mpra, run_v4
@@ -66,8 +69,8 @@ class V2Spec(_Section):
 
 class PairSpec(_Section):
     name: str
-    run_a: Path  # a finished run of one cohort
-    run_b: Path  # a finished run of the other cohort
+    run_a: str  # the directory of a finished run of one cohort, kept as written
+    run_b: str  # the same of the other cohort
 
 
 class V3Spec(_Section):
@@ -250,14 +253,34 @@ def _require_run(item: str, run_dir: Path, names: tuple[str, ...]) -> Config:
 _WINDOW_FILES = ("m1_variants.parquet", "m1_loci.parquet", "m5_posterior.parquet")
 
 
+def _input_hash(run_dir: Path) -> str:
+    """The SHA-256 of the summary statistics of a run, as the record of stage m0 holds it."""
+    try:
+        record = json.loads((run_dir / "stages/m0.json").read_text(encoding="utf-8"))
+        digest = record["input_hashes"]["sumstats"]
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        raise UsageError(
+            f"v3: {run_dir}: cannot read the input of the run from stages/m0.json: "
+            f"{type(error).__name__}"
+        ) from None
+    if not isinstance(digest, str) or not digest:
+        raise UsageError(f"v3: {run_dir}: stages/m0.json records no input")
+    return digest
+
+
 def _check_v3(spec: ValidationSpec, holdout: bool) -> None:
     if spec.v3 is None:
         raise UsageError("v3: the spec file has no section v3")
+    seen: list[tuple[Path, str]] = []  # the run directories of the earlier pairs
     for pair in spec.v3.pairs:
         settings: list[tuple[str, str, object]] = []
-        for run_dir in (pair.run_a, pair.run_b):
+        directories = (Path(pair.run_a), Path(pair.run_b))
+        inputs: list[str] = []
+        for run_dir in directories:
             cfg = _require_run(
-                "v3", run_dir, ("m0_variants.parquet", *_WINDOW_FILES, "m5_theta.json")
+                "v3",
+                run_dir,
+                ("m0_variants.parquet", *_WINDOW_FILES, "m5_theta.json", "stages/m0.json"),
             )
             if cfg.finemap.credible_level != 0.95:
                 raise UsageError(f"v3: {run_dir}: finemap.credible_level must be 0.95")
@@ -266,24 +289,41 @@ def _check_v3(spec: ValidationSpec, holdout: bool) -> None:
             except (OSError, ValueError, KeyError) as error:
                 raise UsageError(f"v3: {run_dir}: cannot read m5_theta.json: {error}") from None
             settings.append((cfg.finemap.method, cfg.prior.mode, weights))
+            inputs.append(_input_hash(run_dir))
             _compare_run_bundle(spec, run_dir, "v3")
         names = ("finemap.method", "prior.mode", "the prior weights")
         differ = [n for n, a, b in zip(names, *settings, strict=True) if a != b]
         if differ:
             raise UsageError(f"v3: the runs of pair {pair.name} differ in {', '.join(differ)}")
+        # Ruling S25: nothing is replicated in itself, and no locus is counted twice.
+        if os.path.samefile(*directories):
+            raise UsageError(f"v3: the two runs of pair {pair.name} are the same directory")
+        for run_dir in directories:
+            for other, name in seen:
+                if os.path.samefile(run_dir, other):
+                    raise UsageError(f"v3: {run_dir} is in pair {name} and in pair {pair.name}")
+        if inputs[0] == inputs[1]:
+            raise UsageError(
+                f"v3: the two runs of pair {pair.name} were made from the same summary statistics"
+            )
+        seen += [(run_dir, pair.name) for run_dir in directories]
 
 
 def _run_v3(spec: ValidationSpec, loader: InputLoader, theta: Theta) -> ItemResult:
     assert spec.v3 is not None  # _check_v3
     notes: dict[str, str] = {}
     for pair in spec.v3.pairs:
-        for side, run_dir in (("run_a", pair.run_a), ("run_b", pair.run_b)):
+        for side, written in (("run_a", pair.run_a), ("run_b", pair.run_b)):
+            run_dir = Path(written)
             cfg = load_config(run_dir / "config.resolved.yaml")
             key = f"{pair.name} {side}"
+            notes[f"{key}: directory"] = written
+            notes[f"{key}: input file"] = scrub(cfg.input.sumstats.name)
+            notes[f"{key}: input SHA-256"] = _input_hash(run_dir)[:12]
             notes[f"{key}: prior.mode"] = cfg.prior.mode
             notes[f"{key}: backend"] = cfg.sequence.backend
             notes[f"{key}: bundle"] = _bundle_result(spec, run_dir, "v3")
-    pairs = [(p.name, p.run_a, p.run_b) for p in spec.v3.pairs]
+    pairs = [(p.name, Path(p.run_a), Path(p.run_b)) for p in spec.v3.pairs]
     return run_v3(pairs, loader, notes)
 
 

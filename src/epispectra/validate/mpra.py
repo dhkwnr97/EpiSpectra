@@ -89,7 +89,8 @@ def load_mpra(
 
     Without a ``loader`` the rows of chr8 and chr22 are dropped. A missing column, an ID
     that does not parse, an ``emvar`` that is not a truth value or a cell type of the list
-    that the file lacks is a ``ValueError``.
+    that the file lacks is a ``ValueError``. The error about a value names the column and
+    the data row, not the value: ``emvar`` is the outcome, and the row may be held out.
     """
     names = check_mpra_columns(path, columns)
     if path.suffix == ".parquet":
@@ -107,11 +108,15 @@ def load_mpra(
         )
     table = table.select(
         pl.col("variant_id").cast(pl.String), "emvar", pl.col("cell_type").cast(pl.String)
-    )
+    ).with_row_index("row", offset=1)  # of the data rows of the file
     bad = table.filter(~pl.col("variant_id").str.contains(_VARIANT_ID).fill_null(False))
     if bad.height:
+        if "variant_id" in names:
+            column = f"column {names['variant_id']}"
+        else:
+            column = f"columns {', '.join(names[n] for n in _ALLELE_COLUMNS)}"
         raise ValueError(
-            f"{path.name}: {bad['variant_id'][0]!r} is not a variant ID chr:pos:ref:alt"
+            f"{path.name}: {column}, data row {bad['row'][0]}: not a variant ID chr:pos:ref:alt"
         )
     if cell_types is not None:
         missing = sorted(set(cell_types) - set(table["cell_type"].drop_nulls().to_list()))
@@ -124,9 +129,11 @@ def load_mpra(
     text = table["emvar"].cast(pl.String)
     truth = [None if v is None else _TRUTH.get(v.strip().lower()) for v in text.to_list()]
     if None in truth:
-        value = text[truth.index(None)]
-        raise ValueError(f"{path.name}: emvar value {value or ''!r} is not a truth value")
-    table = table.with_columns(emvar=pl.Series(truth, dtype=pl.Boolean))
+        row = table["row"][truth.index(None)]
+        raise ValueError(
+            f"{path.name}: column {names['emvar']}, data row {row}: not a truth value"
+        )
+    table = table.drop("row").with_columns(emvar=pl.Series(truth, dtype=pl.Boolean))
     return (loader or InputLoader()).rows(table, path.name)
 
 

@@ -180,14 +180,24 @@ def replication_failures(
     return _failures(replication_targets(disc_run, rep_run, chroms, pip_min, loader))
 
 
-def cluster_column(fails: pl.DataFrame, pair: str) -> pl.DataFrame:
+def cluster_column(
+    fails: pl.DataFrame, pair: str, loci: pl.DataFrame | None = None
+) -> pl.DataFrame:
     """``fails`` of both directions of a pair with the column ``cluster``.
 
     The two directions look at the same regions, so a cluster is a connected component of
     the union of the discovery-locus intervals, not a locus of one direction (ruling S11).
+    ``loci`` are all kept loci of both directions: one without a target can connect two
+    that have one (ruling S26). Without it only the loci of ``fails`` are joined.
     """
-    names = regions(fails["chrom"].to_list(), fails["start"].to_list(), fails["end"].to_list())
-    return fails.with_columns(cluster=pl.Series([f"{pair}|{n}" for n in names], dtype=pl.String))
+    interval = ["chrom", "start", "end"]
+    union = fails.select(interval)
+    if loci is not None:
+        union = pl.concat([union, loci.select(interval)])
+    union = union.unique(maintain_order=True)
+    names = regions(union["chrom"].to_list(), union["start"].to_list(), union["end"].to_list())
+    union = union.with_columns(cluster=pl.Series([f"{pair}|{n}" for n in names], dtype=pl.String))
+    return fails.join(union, on=interval, how="left", validate="m:1", maintain_order="left")
 
 
 def _rate_diff(counts: pl.DataFrame) -> float:
@@ -273,7 +283,7 @@ def _tables(
         parts: list[tuple[str, pl.DataFrame, pl.DataFrame]] = []
         for name, a, b in pairs:
             targets = pl.concat([_targets(a, b, chroms, pip_min), _targets(b, a, chroms, pip_min)])
-            fails = cluster_column(_failures(targets), name)
+            fails = cluster_column(_failures(targets), name, pl.concat([a.loci, b.loci]))
             parts.append((name, fails, targets))
             pooled_fails.append(fails)
             pooled_targets.append(targets)
@@ -313,7 +323,7 @@ def run_v3(
         **run_notes,
         "chromosomes": ", ".join(VAL_CHROMS),
         "unit": "discovery locus and variant, both directions of each pair",
-        "bootstrap clusters": "overlapping discovery loci of the two directions of a pair",
+        "bootstrap clusters": "overlapping kept discovery loci of the two directions of a pair",
         "credible level": str(_LEVEL),
         "bootstrap replicates": str(_N_BOOT),
         "seed": str(_SEED),

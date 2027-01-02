@@ -26,6 +26,7 @@ from tests.validate.helpers import (
     table,
     validate,
 )
+from tests.validate.test_replication import V, fake_run
 
 __all__ = ["fake_cfg", "genome_path", "offline_cfg", "with_fake"]
 
@@ -123,20 +124,24 @@ def test_load_mpra_with_other_names_and_the_four_columns(tmp_path):
     [
         ("variant_id\temvar\nchr2:1:A:G\t1\n", None, None, "cell_type"),
         ("emvar\tcell_type\n1\tK\n", None, None, "variant_id"),
-        ("variant_id\temvar\tcell_type\nrs123\t1\tK\n", None, None, "rs123"),
-        ("variant_id\temvar\tcell_type\n2:1:A:G\t1\tK\n", None, None, "2:1:A:G"),
-        ("variant_id\temvar\tcell_type\nchr2:1:A:G\tmaybe\tK\n", None, None, "maybe"),
-        ("variant_id\temvar\tcell_type\nchr2:1:A:G\t\tK\n", None, None, "emvar"),
+        ("variant_id\temvar\tcell_type\nrs123\t1\tK\n", None, None, "column variant_id, data row 1"),
+        ("variant_id\temvar\tcell_type\nchr2:1:A:G\t1\tK\n2:1:A:G\t1\tK\n", None, None, "column variant_id, data row 2"),
+        ("variant_id\temvar\tcell_type\nchr2:1:A:G\tmaybe\tK\n", None, None, "column emvar, data row 1"),
+        ("variant_id\thit\tcell_type\nchr2:1:A:G\t\tK\n", {"emvar": "hit"}, None, "column hit, data row 1"),
         ("variant_id\temvar\tcell_type\nchr2:1:A:G\t1\tK\n", {"emVar": "emvar"}, None, "emVar"),
         ("variant_id\temvar\tcell_type\nchr2:1:A:G\t1\tK\n", None, ["K562"], "K562"),
-        ("chrom\tpos\tref\talt\temvar\tcell_type\nchr2\tx\tA\tG\t1\tK\n", None, None, "chr2:x:A:G"),
+        ("chrom\tpos\tref\talt\temvar\tcell_type\nchr2\tx\tA\tG\t1\tK\n", None, None, "columns chrom, pos, ref, alt, data row 1"),
+        # The number is that of the row in the file, whatever the cell types drop before it.
+        ("variant_id\temvar\tcell_type\nchr2:1:A:G\t1\tX\nchr8:1:A:G\t0.73\tK\n", None, ["K"], "column emvar, data row 2"),
     ],
 )
 def test_load_mpra_errors(tmp_path, content, columns, cells, message):
     path = tmp_path / "m.tsv"
     path.write_bytes(content.encode())
-    with pytest.raises(ValueError, match=message):
+    with pytest.raises(ValueError, match=message) as error:
         load_mpra(path, columns, cells)
+    for value in ("rs123", "2:1:A:G", "maybe", "0.73", "chr2:x"):
+        assert value not in str(error.value)
 
 
 # --- the command ---
@@ -205,15 +210,15 @@ def test_v4_a_bad_value_is_a_usage_error(run):
     _prepare(run)
     result = validate("v4")
     assert result.exit_code == 2, result.output
-    assert "maybe" in result.stderr
+    assert "data row 1" in result.stderr and "maybe" not in result.stderr
 
 
 @pytest.mark.parametrize(
     ("row", "message"),
     [
-        ("rs123\t1\tK562", "rs123"),
-        ("chr2:1:A:G\tmaybe\tK562", "maybe"),
-        ("chr8:1:A:G\tmaybe\tK562", "maybe"),  # a held-out row is no later surprise either
+        ("rs123\t1\tK562", "column id, data row 1"),
+        ("chr2:1:A:G\tmaybe\tK562", "column emvar, data row 1"),
+        ("chr8:1:A:G\tmaybe\tK562", "column emvar, data row 1"),  # a held-out row is no later surprise either
     ],
 )
 def test_v4_a_bad_table_spends_no_use_of_the_holdout(run, row, message):
@@ -223,6 +228,7 @@ def test_v4_a_bad_table_spends_no_use_of_the_holdout(run, row, message):
     result = validate("v4", "--holdout")
     assert result.exit_code == 2, result.output
     assert message in result.stderr
+    assert "maybe" not in result.stderr and "rs123" not in result.stderr
     assert not LOG.exists()
     assert not Path("out").exists()
 
@@ -242,3 +248,33 @@ def test_v4_says_when_the_bundle_of_a_run_cannot_be_compared(run):
     result = validate("v4")
     assert result.exit_code == 0, result.stderr
     assert "could not be compared" in dict(table("v4_notes").iter_rows())["run 1: bundle"]
+
+
+def test_v4_with_the_holdout_reports_the_held_out_loci_apart(tmp_path, monkeypatch):
+    held = [V("chr8:100:A:G", "chr8_100", 0.95, 0.95, "chr8"), V("chr22:100:A:G", "chr22_100", 0.001, 0.001, "chr22")]
+    directory = fake_run(tmp_path / "a", [V("chr2:100:A:G", "chr2_100", 0.95, 0.95), *held])
+    monkeypatch.chdir(tmp_path)
+    rows = ["chr2:100:A:G\t1\tK", "chr8:100:A:G\t1\tK", "chr22:100:A:G\t0\tK"]
+    Path("mpra.tsv").write_bytes("\n".join(["variant_id\temvar\tcell_type", *rows, ""]).encode())
+    prepare(tmp_path, v4={"mpra": "mpra.tsv", "runs": [str(directory)]})
+    record()
+    assert validate("v4").exit_code == 0
+    closed = {name: table(name) for name in ("v4_bins", "v4_enrichment")}
+    assert not Path("out/v4_bins_holdout.tsv").exists()
+
+    result = validate("v4", "--holdout")
+    assert result.exit_code == 0, result.stderr
+    for name, before in closed.items():
+        assert table(name).equals(before), name
+    assert not Path("out/acceptance.tsv").exists()  # no verdict, and none of A8 to change
+
+    def tested(name: str) -> list[tuple[str, int, int]]:
+        prior = table(name).filter(pl.col("method") == "prior", pl.col("n_tested") > 0)
+        return prior.select("bin", "n_tested", "n_emvar").rows()
+
+    assert tested("v4_bins") == [("[0.9, 1.0]", 1, 1)]
+    assert tested("v4_bins_holdout") == [("[0.0, 0.01)", 1, 0), ("[0.9, 1.0]", 1, 1)]
+    assert table("v4_enrichment_holdout").filter(method="prior").select("n_hi", "n_lo").row(0) == (1, 1)
+    notes = dict(table("v4_notes").iter_rows())
+    assert (notes["MPRA variants"], notes["MPRA variants_holdout"]) == ("1", "2")
+    assert LOG.read_text(encoding="utf-8").splitlines()[-1].split("\t")[1] == "v4"
