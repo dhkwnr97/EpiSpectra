@@ -8,8 +8,10 @@ from pathlib import Path
 
 import polars as pl
 import pytest
+import typer
 import yaml
 from click.testing import Result
+from typer.core import TyperGroup
 from typer.testing import CliRunner
 
 import epispectra.cli as cli_module
@@ -170,7 +172,12 @@ def test_a_failing_run_exits_1(
 
 
 def test_help_lists_the_group() -> None:
-    assert "panel" in CliRunner().invoke(cli_module.app, ["--help"]).stdout
+    assert CliRunner().invoke(cli_module.app, ["--help"]).exit_code == 0
+    # The help text is rendered by Typer, differently under CI; ask what it lists instead.
+    group = typer.main.get_command(cli_module.app)
+    assert isinstance(group, TyperGroup)
+    panel = group.commands["panel"]
+    assert isinstance(panel, TyperGroup) and not panel.hidden and "fit" in panel.commands
 
 
 def _describe(args: dict[str, Path | str], trait_id: str, **extra: object) -> None:
@@ -561,7 +568,9 @@ def test_fewer_than_20_flipped_rows_do_not_stop_the_run(
 def test_a_limit_outside_0_to_1_is_a_usage_error(args: dict[str, Path | str], value: str) -> None:
     result = _run(args, ["--max-strand-flipped", value])
     assert result.exit_code == 2, result.output
-    assert "--max-strand-flipped" in result.output and "loci" not in result.stdout
+    message = f"--max-strand-flipped: a number from 0 to 1 is needed, not {float(value):g}"
+    assert result.stderr == f"Error: {message}\n" and result.stdout == ""
+    assert not Path(args["--out"]).exists()  # refused before anything was read or fitted
 
 
 def test_the_rows_are_printed_also_when_a_panel_condition_stops_the_run(

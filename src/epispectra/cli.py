@@ -511,7 +511,8 @@ def _check_strands(counts: Mapping[str, M0Counts], limit: float) -> None:
 
 def _fraction(value: float) -> float:
     if not 0 <= value <= 1:  # also true of nan
-        raise typer.BadParameter("a number from 0 to 1 is needed")
+        # Not typer.BadParameter: Typer boxes and colours that, unlike the other errors here.
+        _fail(f"--max-strand-flipped: a number from 0 to 1 is needed, not {value:g}", 2)
     return value
 
 
