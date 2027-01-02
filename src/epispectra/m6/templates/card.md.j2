@@ -31,7 +31,7 @@
 
 Mechanism class: **{{ card.mechanism_class }}**. {{ card.class_note }}
 
-Rule of this class: {{ rules[card.mechanism_class] }} Thresholds: a strong effect has an absolute quantile of at least {{ card.thresholds.strong }}, or an impact score of at least {{ card.thresholds.impact }} where the impact score is used; an active site has a ctx_active of at least {{ card.thresholds.active }}.
+Rule of this class: {{ rules[card.mechanism_class] }} Thresholds: a strong effect has an absolute quantile of at least {{ card.thresholds.strong }}, or an impact score of at least {{ card.thresholds.impact }} where the impact score is used; an active site has a ctx_active of at least {{ card.thresholds.active }}. On this card a quantile, a score or an annotation value is truncated to three decimals, not rounded, so that a printed value never reaches a threshold that the value itself does not reach.
 
 ## 1. Statistical evidence
 
@@ -74,7 +74,7 @@ The two alleles are complementary and the allele frequency does not settle the s
 | Term | Annotation value | Nats | log10 |
 | --- | --- | --- | --- |
 {% for term in card.ledger.terms %}
-| {{ ('Total: natural log of alpha in ' ~ ('effect ' ~ card.ledger.effect if card.ledger.effect is given else 'the effect with the largest alpha')) if susie and term.name == 'total' else term_names[term.name] }} | {{ term.value | three if term.value is given else '-' }} | {{ term.nat | two }} | {{ term.log10 | two }} |
+| {{ ('Total: natural log of alpha in ' ~ ('effect ' ~ card.ledger.effect if card.ledger.effect is given else 'the effect with the largest alpha')) if susie and term.name == 'total' else term_names[term.name] }} | {{ term.value | three_down if term.value is given else '-' }} | {{ term.nat | two }} | {{ term.log10 | two }} |
 {% endfor %}
 
 The terms add up to the total. They split the posterior of the model into parts; they are not measured causal contributions.
@@ -120,7 +120,7 @@ AlphaGenome values: for each output type, the track with the largest absolute qu
 {% for type in types %}
 {% set track = molecular[type] %}
 {% if track is given %}
-| {{ type }} | {{ track.track_id | cell }} | {{ track.biosample | cell }} | {{ track.target | cell }} | {{ track.quantile | three }} | {{ track.direction | cell }} | {{ track.in_context | yes_no }} |
+| {{ type }} | {{ track.track_id | cell }} | {{ track.biosample | cell }} | {{ track.target | cell }} | {{ track.quantile | three_down }} | {{ track.direction | cell }} | {{ track.in_context | yes_no }} |
 {% else %}
 | {{ type }} | No data. | No data. | No data. | No data. | No data. | No data. |
 {% endif %}
@@ -136,11 +136,11 @@ No data.
 
 {% endif %}
 {% if molecular.ag_source == 'avi' %}
-- AVI score (AlphaGenome value): {{ molecular.avi | three }}
+- AVI score (AlphaGenome value): {{ molecular.avi | three_down }}
 {% else %}
-- Largest absolute quantile among the tracks of the cell-type group (AlphaGenome value): {{ molecular.avi | three }}
+- Largest absolute quantile among the tracks of the cell-type group (AlphaGenome value): {{ molecular.avi | three_down }}
 {% endif %}
-- Impact score derived from it: {{ molecular.ag_impact | three }}
+- Impact score derived from it: {{ molecular.ag_impact | three_down }}
 - Output types with a strong effect: {{ (molecular.strong_outputs | cell) if molecular.strong_outputs else ('none' if molecular.ag_impact is given else 'No data.') }}
 
 {% if molecular.ag_impact is not given %}
@@ -235,18 +235,18 @@ The variant does not lie in a regulatory element (cCRE) of the reference bundle.
 - Element class: {{ context.ccre_class | cell }}
 {% endif %}
 - Cell-type groups of the run: {{ context.groups | cell }}{{ '' if context.groups_resolved else ' (no specific group)' }}
-- Activity (ctx_active): {{ context.ctx_active | three }}
+- Activity (ctx_active): {{ context.ctx_active | three_down }}
 - Chromatin compartment: {{ context.compartment | cell }}
 
 {% if not outside %}
 | Mark | Quantile of the observed signal |
 | --- | --- |
-| Accessibility | {{ context.q_access | three }} |
-| H3K27ac | {{ context.q_h3k27ac | three }} |
-| H3K4me1 | {{ context.q_h3k4me1 | three }} |
-| H3K4me3 | {{ context.q_h3k4me3 | three }} |
-| H3K27me3 | {{ context.q_h3k27me3 | three }} |
-| CTCF | {{ context.q_ctcf | three }} |
+| Accessibility | {{ context.q_access | three_down }} |
+| H3K27ac | {{ context.q_h3k27ac | three_down }} |
+| H3K4me1 | {{ context.q_h3k4me1 | three_down }} |
+| H3K4me3 | {{ context.q_h3k4me3 | three_down }} |
+| H3K27me3 | {{ context.q_h3k27me3 | three_down }} |
+| CTCF | {{ context.q_ctcf | three_down }} |
 
 Biosamples with the strongest signal at the element, over the whole reference bundle and not only the groups of the run: {{ context.top_biosamples | cell }}
 

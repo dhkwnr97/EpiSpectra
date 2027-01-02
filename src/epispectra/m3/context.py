@@ -19,6 +19,7 @@ from numpy.typing import NDArray
 from epispectra.bundle.manifest import identity_files
 from epispectra.bundle.reader import Bundle
 from epispectra.config import config_hash
+from epispectra.panel.traits import HOLDOUT_CHROMS
 from epispectra.pipeline import RunContext
 from epispectra.provenance import StageRecord, make_stage_record, sha256_file
 from epispectra.schemas import M3_CONTEXT
@@ -390,7 +391,8 @@ def choose_groups(
     ``select_low`` is above 1 (of equal ones the first by name), and ``all`` if there
     is none or the table covers fewer than ``AUTO_MIN_LOCI`` loci. Selection uses
     ``select_low`` because the per-group interval would select a wrong group under the
-    null at a rate that grows with the number of groups.
+    null at a rate that grows with the number of groups. ``run`` leaves the loci on
+    ``HOLDOUT_CHROMS`` out of the table that ``"auto"`` chooses from.
     """
     if cfg_groups != "auto":
         return _without_redundant(bundle.resolve_groups(cfg_groups)), []
@@ -428,12 +430,29 @@ def run(ctx: RunContext) -> StageRecord:
     if missing:
         raise ValueError(f"m0_variants.parquet lacks {missing} variants of m1_bf.parquet")
 
-    enrichment = group_enrichment(bf, bundle, seed=ctx.cfg.runtime.seed)
+    # The group that "auto" chooses defines annotations of every variant, so it is a fitted
+    # quantity, and the hold-out chromosomes take no part in the choice.
+    excluded = list(HOLDOUT_CHROMS) if requested == "auto" else []
+    covered = bf.filter(~pl.col("chrom").is_in(excluded))
+    enrichment = group_enrichment(covered, bundle, seed=ctx.cfg.runtime.seed)
     groups, flags = choose_groups(requested, enrichment, bundle)
     context = annotate_context(bf, bundle, groups)
     ctx.write(CONTEXT_OUTPUT, context, M3_CONTEXT)
     ctx.write(ENRICHMENT_OUTPUT, enrichment, tuple(_ENRICHMENT_SCHEMA))
-    ctx.write_json(GROUPS_OUTPUT, {"requested": requested, "groups": groups, "flags": flags})
+    ctx.write_json(
+        GROUPS_OUTPUT,
+        {
+            "requested": requested,
+            "groups": groups,
+            "flags": flags,
+            # Which loci the enrichment table covers.
+            "enrichment": {
+                "excluded_chroms": excluded,
+                "n_loci": covered["locus_id"].n_unique(),
+                "n_loci_run": bf["locus_id"].n_unique(),
+            },
+        },
+    )
     for flag in flags:
         ctx.log.info("%s: groups %s", flag, ", ".join(groups))
     return make_stage_record(

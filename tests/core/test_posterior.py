@@ -72,3 +72,14 @@ def test_shift_from_uniform():
     la, _ = log_posterior(log_bf, s)
     la0, _ = log_posterior(log_bf, np.zeros(50))
     assert np.allclose(la - la0, s - np.log(np.sum(np.exp(la0) * np.exp(s))), atol=1e-9)
+
+
+def test_identical_rows_have_the_same_score_to_the_last_bit():
+    rng = np.random.default_rng(3)
+    for n in (1, 2, 3, 5, 8, 17, 100):
+        row, theta = rng.random(5), rng.normal(size=5)
+        a = np.vstack([rng.random((n, 5)), np.tile(row, (n, 1))])
+        score = prior_score(a, theta)
+        assert np.unique(score[n:]).size == 1
+        # The ledger uses the same expression.
+        assert np.array_equal(score, (a * theta).sum(axis=1))

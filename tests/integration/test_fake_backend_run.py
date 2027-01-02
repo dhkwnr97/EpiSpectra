@@ -6,12 +6,14 @@
 
 import json
 import math
+import re
 
 import numpy as np
 import polars as pl
 import pytest
 
 from epispectra.core.theta import ANNOTATIONS, BOUNDS, LOCAL, LOOKUP, PRESPECIFIED
+from epispectra.m1.finemap import mass_outside
 from epispectra.m2.fake import FakeBackend
 from epispectra.m5.estimate import EB_LOOKUP_NOTICE
 from epispectra.pipeline import run_pipeline
@@ -215,3 +217,33 @@ def test_scopes_agree_within_the_bound_when_the_bound_is_not_zero(fake_cfg_60_lo
     gain, b = j["alpha"] - j["alpha_all"], j["excluded_mass_bound"]
     assert j.height == 120 and gain.max() > 0.01 and gain.min() >= -1e-12
     assert (gain <= b / (1 - b) + 1e-12).all()
+
+
+@pytest.mark.parametrize("cap", [1, 1000])
+def test_locus_report_gives_the_share_that_m5_used(fake_cfg_60_loci, with_fake, cap):
+    """The printed share is 1 minus the first-pass mass behind ``excluded_mass_bound``."""
+    rd = run_pipeline(with_patch(fake_cfg_60_loci, sequence={"max_candidates_per_locus": cap}))
+    variants = pl.read_parquet(rd / "m1_variants.parquet")
+    theta = json.loads((rd / "m5_theta.json").read_text(encoding="utf-8"))["theta"]
+    factor = math.exp(theta["ag_impact"] + theta["ag_x_ctx"])
+    shares = []
+    for row in pl.read_parquet(rd / "m5_loci.parquet").iter_rows(named=True):
+        locus = variants.filter(locus_id=row["locus_id"])
+        outside = mass_outside(locus["alpha_pass1"].to_numpy(), locus["is_candidate"].to_numpy())
+        bound = row["excluded_mass_bound"]
+        assert outside == pytest.approx(bound / (bound + (1 - bound) * factor), rel=1e-9, abs=1e-12)
+        text = (rd / "reports" / f"{row['locus_id']}.md").read_text(encoding="utf-8")
+        assert f"candidates: {row['coverage']:.3f}\n" in text
+        found = re.search(r"- Share of the first-pass posterior .*: (\d\.\d{3})$", text, re.M)
+        assert found is not None
+        assert 0 <= (1 - outside) - float(found[1]) < 0.001 + 1e-9
+        shares.append(float(found[1]))
+        assert "Posterior share of the candidates after" not in text
+    assert min(shares) >= 0.998 if cap > 1 else min(shares) < 0.9
+
+
+def test_summary_of_an_auto_run_names_the_loci_of_its_table(fake_cfg_60_loci, with_fake):
+    rd = run_pipeline(with_patch(fake_cfg_60_loci, context={"groups": "auto"}))
+    text = (rd / "reports" / "summary.md").read_text(encoding="utf-8")
+    assert "The table covers the loci outside chr8 and chr22: 36 of the 60 loci of the run." in text
+    assert set(pl.read_parquet(rd / "m3_enrichment.parquet")["n_loci"]) == {36}

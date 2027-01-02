@@ -22,6 +22,27 @@ set to 0 (no AlphaGenome backend)
 {{ row.source }}
 {%- endif %}
 {% endmacro %}
+{% macro end(value, at_bound) %}
+{{ value | two }}{{ ' (bound)' if at_bound else '' }}
+{%- endmacro %}
+{% macro heldout(part, names) %}
+{% set decision = ('the estimate is used' if part.used == 'eb' else 'the frozen weights are used') ~ (' (' ~ part.reason ~ ')' if part.reason is given else '') %}
+{% if part.holdout is given %}
+mean log marginal likelihood per held-out locus: {% for key, label in names %}{{ label }} {{ part.holdout[key] | three }}{{ ', ' if not loop.last else '' }}{% endfor %}. Decision: {{ decision }}.{{ ' The estimate was not tested, because that needs at least two held-out loci.' if part.holdout_test is not given else '' }} Note: {{ part.holdout_use }}.
+{%- else %}
+not made, because there was no {{ 'estimate' if part.fit is not given else 'held-out locus' }}. Decision: {{ decision }}.
+{%- endif %}
+{% endmacro %}
+{% macro fit_state(part, what) %}
+{% if part.fit is given and not part.fit.converged %}
+
+The optimizer did not report convergence for the estimate of the {{ what }} weights.
+{% endif %}
+{% if part.fit is given and part.multiple_optima %}
+
+The estimate of the {{ what }} weights has more than one optimum: other starting values gave another solution.
+{% endif %}
+{% endmacro %}
 # Run summary
 
 {% if not loci %}
@@ -47,10 +68,26 @@ Mode: {{ theta.mode }}
 | Annotation | Weight (nats) | Interval | Source |
 | --- | --- | --- | --- |
 {% for row in weights %}
-| {{ row.name }} ({{ annotation_text[row.name] }}) | {{ row.value | two }} | {{ (row.interval[0] | two) ~ ' to ' ~ (row.interval[1] | two) if row.interval is given else 'No data.' }} | {{ source(row) | trim }} |
+| {{ row.name }} ({{ annotation_text[row.name] }}) | {{ end(row.value, row.at_bound) }} | {{ end(row.interval[0], row.low_at_bound) ~ ' to ' ~ end(row.interval[1], row.high_at_bound) if row.interval is given else 'No data.' }} | {{ source(row) | trim }} |
 {% endfor %}
 
 These are the weights that the posterior was computed with. A weight is added to the log prior odds of a variant for an annotation value of 1.
+{% if eb is given %}
+{% if weights | selectattr('marked') | list %}
+
+(bound) marks an estimated weight, or an end of its interval, that lies at a bound of the range allowed for the weight. The value is set by that range and not by the data alone, and an interval is cut off there.
+{% endif %}
+
+{{ ('The estimate of the local weights used ' ~ eb.n_loci_est ~ ' loci') if eb.fit is given else ('The local weights were not estimated, because only ' ~ eb.n_loci_est ~ ' loci were available') }}; the number of loci held out is {{ eb.n_loci_holdout }}.{{ ' Each interval is a 95% percentile bootstrap interval over loci, from ' ~ eb.n_boot ~ ' resamples.' if eb.used == 'eb' else '' }}
+
+Held-out comparison of the local weights: {{ heldout(eb, [('uniform', 'uniform prior'), ('fixed', 'frozen weights'), ('eb', 'estimate')]) | trim }}
+{{ fit_state(eb, 'local') -}}
+{% if eb.lookup is given %}
+
+Held-out comparison of the AlphaGenome weights (on the candidates): {{ heldout(eb.lookup, [('none', 'weights of 0'), ('fixed', 'frozen weights'), ('eb', 'estimate')]) | trim }}
+{{ fit_state(eb.lookup, 'AlphaGenome') -}}
+{% endif %}
+{% endif %}
 {% if eb_lookup_notice is given %}
 
 {{ eb_lookup_notice }}
@@ -88,17 +125,30 @@ Largest bound on the posterior mass outside the candidates of a locus: {{ diagno
 - Group flags: {{ groups.flags | cell if groups.flags else 'none' }}
 {% if 'context_unresolved' in groups.flags %}
 
-No single group was selected from the enrichment, so all biosamples were used.
+context_unresolved: no group met the conditions for an automatic choice, so all biosamples were used.
+{% endif %}
+{% if 'context_auto_selected' in groups.flags %}
+
+context_auto_selected: the group was chosen from the enrichment table of this run, not named in the config.
 {% endif %}
 
 {% if enrichment %}
 | Group | Enrichment | 95% interval | Simultaneous lower bound | Loci |
 | --- | --- | --- | --- | --- |
 {% for row in enrichment %}
-| {{ row.group | cell }} | {{ row.enrichment | two }} | {{ (row.ci_low | two) ~ ' to ' ~ (row.ci_high | two) if row.ci_low is given and row.ci_high is given else 'No data.' }} | {{ row.select_low | two }} | {{ row.n_loci }} |
+| {{ row.group | cell }} | {{ row.enrichment | two }} | {{ (row.ci_low | two) ~ ' to ' ~ (row.ci_high | two) if row.ci_low is given and row.ci_high is given else 'No data.' }} | {{ (row.select_low | two) if row.select_low is given and row.select_low > 0 else 'not defined' }} | {{ row.n_loci }} |
 {% endfor %}
 
 Enrichment is the posterior under the uniform prior that lies in active elements of a group, divided by the fraction of variants in them. Each interval is a 95% percentile bootstrap interval for its group alone. The simultaneous lower bound is a one-sided 97.5% bound that holds for all groups at once (bootstrap-t on the log scale); because the two use different bootstrap methods, it can lie above the lower end of a group's own interval.
+
+{% if groups.enrichment.excluded_chroms %}
+The table covers the loci outside {{ groups.enrichment.excluded_chroms | join(' and ') }}: {{ groups.enrichment.n_loci }} of the {{ groups.enrichment.n_loci_run }} loci of the run.
+{% else %}
+The table covers all loci of the run: {{ groups.enrichment.n_loci }} of {{ groups.enrichment.n_loci_run }}.
+{% endif %}
+{% if groups.requested == 'auto' %}
+The setting auto takes the group with the largest enrichment among those whose simultaneous lower bound is above 1, if the table has at least {{ auto_min_loci }} loci; the interval of a group plays no part.
+{% endif %}
 {% else %}
 Enrichment: No data.
 {% endif %}

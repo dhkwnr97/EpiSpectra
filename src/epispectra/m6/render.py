@@ -8,6 +8,7 @@ An undefined field is an error (``jinja2.UndefinedError``), and None is ``No dat
 import math
 from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
+from decimal import ROUND_DOWN, Decimal
 from functools import cache
 from typing import Any
 
@@ -15,6 +16,7 @@ import jinja2
 import polars as pl
 
 from epispectra.core.theta import ANNOTATIONS, LOCAL
+from epispectra.m3.context import AUTO_MIN_LOCI
 from epispectra.m5.estimate import EB_LOOKUP_NOTICE
 from epispectra.m6 import mechanism, notice
 from epispectra.m6.cards import CLASS_NOTE, RunTables
@@ -23,6 +25,7 @@ from epispectra.pipeline import STAGES
 NO_DATA = "No data."
 # Posterior ratios are written out between these natural logs, as 10^x beyond them.
 _PLAIN_RATIO = math.log(1e4)
+_AT_BOUND = 1e-9  # a weight this close to a bound of its range lies at it
 
 
 def _or_no_data(form: Callable[[float], str]) -> Callable[[Any], str]:
@@ -40,6 +43,12 @@ def _or_no_data(form: Callable[[float], str]) -> Callable[[Any], str]:
 def _fixed(digits: int, sign: str = "") -> Callable[[float], str]:
     """``digits`` decimals, without a minus sign at a value that rounds to 0."""
     return lambda value: f"{round(value, digits) + 0.0:{sign}.{digits}f}"
+
+
+def _three_down(value: float) -> str:
+    """Three decimals, truncated towards zero from the shortest decimal form of ``value``."""
+    cut = Decimal(repr(value)).quantize(Decimal("0.001"), rounding=ROUND_DOWN)
+    return f"{abs(cut) if cut == 0 else cut}"
 
 
 def _significant(value: float) -> str:
@@ -86,6 +95,7 @@ def _environment() -> jinja2.Environment:
         pip=_or_no_data(_significant),
         two=_or_no_data(_fixed(2)),
         three=_or_no_data(_fixed(3)),
+        three_down=_or_no_data(_three_down),
         offset=_or_no_data(lambda value: f"{value:+.0f}" if value else "0"),
         whole=_or_no_data(lambda value: f"{value:.0f}"),
         percent=_or_no_data(lambda value: f"{100 * value:g}%"),
@@ -146,6 +156,7 @@ def render_locus_report(locus_id: str, cards: Sequence[Mapping[str, Any]], t: Ru
     return _render(
         "locus_report.md.j2",
         locus=locus,
+        first_pass_share=t.first_pass_share[locus_id],
         candidates=candidates,
         annotations=ANNOTATIONS,
         log_z_locus=posterior["log_z_locus"][0],
@@ -159,18 +170,32 @@ def render_locus_report(locus_id: str, cards: Sequence[Mapping[str, Any]], t: Ru
 
 
 def _theta_rows(theta: Mapping[str, Any]) -> list[dict[str, Any]]:
-    """One row for each prior weight: its value, interval, source and a rejected estimate."""
+    """One row for each prior weight: its value, interval, source and a rejected estimate.
+
+    Of a weight estimated in the run it is also said whether the value or an end of the
+    interval lies at a bound of the range that the estimate was restricted to.
+    """
     intervals = theta["intervals"] or {}
     lookup = theta.get("lookup") or {}
     rows: list[dict[str, Any]] = []
     for name in ANNOTATIONS:
         part = "local" if name in LOCAL else "lookup"
         reason = theta.get("reason") if part == "local" else lookup.get("reason")
+        value, interval = theta["theta"][name], intervals.get(name)
+        bounds = theta["constraints"][name] if theta["source"][part] == "eb" else ()
+        at_bound, low, high = (
+            any(math.isclose(x, bound, abs_tol=_AT_BOUND) for bound in bounds)
+            for x in (value, *(interval or (math.nan, math.nan)))
+        )
         rows.append(
             {
                 "name": name,
-                "value": theta["theta"][name],
-                "interval": intervals.get(name),
+                "value": value,
+                "interval": interval,
+                "at_bound": at_bound,
+                "low_at_bound": low,
+                "high_at_bound": high,
+                "marked": at_bound or low or high,
                 "part": part,
                 "source": theta["source"][part],
                 "rejected": reason,
@@ -244,6 +269,7 @@ def render_summary(
         class_note=CLASS_NOTE,
         theta=t.theta,
         weights=_theta_rows(t.theta),
+        eb=t.theta if t.theta["mode"] == "eb" else None,
         eb_lookup_notice=EB_LOOKUP_NOTICE if lookup.get("used") == "eb" else None,
         diagnostics=_diagnostics(t),
         flags=[
@@ -253,6 +279,7 @@ def render_summary(
         flag_text=mechanism.ALL_FLAG_TEXT,
         susie_run=susie_run,
         groups=t.groups,
+        auto_min_loci=AUTO_MIN_LOCI,
         enrichment=t.enrichment.rows(named=True),
         manifest=manifest,
         warnings=[

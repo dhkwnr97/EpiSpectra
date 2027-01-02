@@ -21,6 +21,7 @@ from scipy.stats import norm
 import epispectra
 from epispectra.config import Thresholds, config_hash
 from epispectra.core.theta import ANNOTATIONS
+from epispectra.m1.finemap import mass_outside
 from epispectra.m2 import lookup
 from epispectra.m2.backend import SCORER_OUTPUT_TYPE
 from epispectra.m6 import mechanism, notice
@@ -192,11 +193,13 @@ class RunTables:
     # Whether the motif scan is known to have covered every variant in ``selected``.
     motifs_scanned: bool = True
     effects: pl.DataFrame = field(default_factory=pl.DataFrame)  # m5_effects; empty without SuSiE
+    # By locus, the share of the first-pass posterior that its candidates hold.
+    first_pass_share: dict[str, float] = field(default_factory=dict[str, float])
 
 
 def _scan(run_dir: Path, name: str, required: Sequence[str]) -> pl.LazyFrame:
     path = run_dir / _FILES[name]
-    table = pl.scan_parquet(path)
+    table = pl.scan_parquet(path, glob=False)
     validate_columns(table.head(0).collect(), required, path.name)
     return table
 
@@ -206,6 +209,20 @@ def _read_object(path: Path) -> dict[str, Any]:
     if not isinstance(data, dict):
         raise ValueError(f"{path.name} does not hold a JSON object")
     return cast(dict[str, Any], data)
+
+
+def _first_pass_share(run_dir: Path) -> dict[str, float]:
+    """By locus, the share of ``alpha_pass1`` that the candidates hold: 1 - ``mass_outside``."""
+    table = (
+        _scan(run_dir, "m1_variants", M1_VARIANTS)
+        .select("locus_id", "alpha_pass1", "is_candidate")
+        .collect()
+    )
+    return {
+        locus_id: 1.0
+        - mass_outside(part["alpha_pass1"].to_numpy(), part["is_candidate"].to_numpy())
+        for (locus_id,), part in table.group_by(["locus_id"], maintain_order=True)
+    }
 
 
 def load_run_tables(
@@ -243,7 +260,7 @@ def load_run_tables(
     loci = _scan(run_dir, "m5_loci", M5_LOCI).collect()
     effects = pl.DataFrame()
     if "n_effects" in loci.columns:  # a run with SuSiE
-        effects = pl.read_parquet(run_dir / _EFFECTS_FILE)
+        effects = pl.read_parquet(run_dir / _EFFECTS_FILE, glob=False)
         validate_columns(effects, M5_EFFECTS, _EFFECTS_FILE)
     return RunTables(
         m0=of_candidates("m0_variants", M0_VARIANTS),
@@ -264,6 +281,7 @@ def load_run_tables(
         enrichment=_scan(run_dir, "m3_enrichment", _ENRICHMENT).collect(),
         selected=selected,
         n_qualified=qualified.height,
+        first_pass_share=_first_pass_share(run_dir),
     )
 
 

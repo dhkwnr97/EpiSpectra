@@ -4,7 +4,8 @@
 - Strongest z of the locus: {{ locus.lead_z | two }} (p: {{ locus.lead_neg_log10_p | p_value }})
 - Variants in the window: {{ locus.n_variants | whole }}
 - Candidates: {{ locus.n_candidates | whole }}
-- Posterior share of the candidates after the first pass: {{ locus.coverage | three }}
+- Coverage level used to choose the candidates: {{ locus.coverage | three }}
+- Share of the first-pass posterior that the candidates hold{{ ' (single signal)' if susie else '' }}: {{ first_pass_share | three_down }}
 - Upper bound on the posterior mass outside the candidates: {{ locus.excluded_mass_bound | pip }}
 {% if susie %}
 - Effects with a signal (SuSiE): {{ locus.n_effects | whole }}

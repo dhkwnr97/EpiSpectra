@@ -13,8 +13,11 @@ from scipy.special import logsumexp
 
 
 def prior_score(a: NDArray[np.float64], theta: NDArray[np.float64]) -> NDArray[np.float64]:
-    """Log prior score ``s = a @ theta`` from annotations ``a`` (n, m) and weights (m,)."""
-    result: NDArray[np.float64] = a @ theta
+    """Log prior score ``s = a @ theta`` from annotations ``a`` (n, m) and weights (m,).
+
+    Written as the row sum of the ledger: BLAS can give identical rows different last bits.
+    """
+    result: NDArray[np.float64] = (a * theta).sum(axis=1)
     return result
 
 

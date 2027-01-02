@@ -85,7 +85,7 @@ def test_every_statistic_of_a_card_must_be_there(tables: RunTables) -> None:
 def test_number_formats(tables: RunTables) -> None:
     card = _card(tables)
     card["stat"] |= {"pip": 0.5, "pip_uniform": 0.000123456, "neg_log10_p": 349.437, "log_bf": -0.001, "z": 7.005}
-    card["molecular"]["accessibility"]["quantile"] = -0.99649
+    card["molecular"]["accessibility"]["quantile"] = -0.99679
     md = render_card_md(card)
     assert "| PIP | 0.500 | 0.000123 |" in md and "- p: 10^-349.4\n" in md
     assert "- Log Bayes factor: 0.00 nats" in md and "| -0.996 |" in md
@@ -212,6 +212,96 @@ def _sources(t: RunTables, **theta: object) -> dict[str, str]:
     return {row[0][2:].split(" ")[0]: row[3][:-2] for row in rows if len(row) == 4 and "(" in row[0] and "nats" not in row[1]}
 
 
+_HOLDOUT_USE = "the held-out loci choose the weights, so that the score is not an independent validation"
+_TEST = {"n_loci": 24, "mean_diff": 1.25, "se": 0.17, "t": 7.19, "df": 23, "p": 0.99, "alpha": 0.05, "significant": False}
+
+
+def _eb_record(**values: object) -> dict[str, Any]:
+    """The entries that mode "eb" adds to ``m5_theta.json``; numbers that occur nowhere else."""
+    fit = {"theta": {"ctx_active": 1.0}, "objective": 615.6, "converged": True}
+    return {
+        "used": "eb", "reason": None, "fit": fit, "multiple_optima": False,
+        "holdout": {"uniform": 16.191, "fixed": 16.514, "eb": 17.44}, "holdout_test": _TEST, "holdout_use": _HOLDOUT_USE,
+        "n_loci_est": 36, "n_loci_holdout": 24, "lookup": None, "n_boot": 213,
+    } | values
+
+
+def _lookup_record(**values: object) -> dict[str, Any]:
+    fit = {"theta": {"ag_impact": 1.0, "ag_x_ctx": 0.2}, "objective": 10.0, "converged": True}
+    return {
+        "used": "eb", "reason": None, "fit": fit, "multiple_optima": False,
+        "holdout": {"none": 3.111, "fixed": 3.222, "eb": 3.333}, "holdout_test": _TEST, "holdout_use": _HOLDOUT_USE,
+    } | values
+
+
+def _weights_section(t: RunTables) -> str:
+    return render_summary(t, [], _manifest()).split("## Prior weights")[1].split("## Diagnostics")[0]
+
+
+def _with_eb(t: RunTables, ctx_active: float, interval: list[float], **record: object) -> str:
+    """The section on the weights of a run whose local weights were estimated."""
+    theta = t.theta | {"mode": "eb", "source": {"local": "eb", "lookup": "prespecified"}} | _eb_record(**record)
+    theta["theta"] = t.theta["theta"] | {"ctx_active": ctx_active}
+    theta["intervals"] = {"ctx_active": interval, "e2g_linked": [-0.5, 0.25], "coding_splice": [0.1, 0.2]}
+    change(t, theta=theta)
+    return _weights_section(t)
+
+
+def test_a_weight_at_its_bound_is_marked_with_its_interval(tables: RunTables) -> None:
+    low, high = tables.theta["constraints"]["ctx_active"]
+    text = _with_eb(tables, high, [3.5, high])
+    (row,) = [line for line in text.splitlines() if line.startswith("| ctx_active")]
+    assert f"| {high:.2f} (bound) | 3.50 to {high:.2f} (bound) | estimated in this run |" in row
+    assert text.count("(bound)") == 3 and "(bound) marks an estimated weight" in text
+    # The pre-specified ag_x_ctx sits at its bound too, which says nothing of an estimate.
+    assert tables.theta["theta"]["ag_x_ctx"] == pytest.approx(tables.theta["constraints"]["ag_x_ctx"][1])
+    text = _with_eb(tables, 1.0, [low, 2.0])
+    assert f"| 1.00 | {low:.2f} (bound) to 2.00 |" in text
+
+
+def test_summary_of_an_estimate_says_what_it_rests_on(tables: RunTables) -> None:
+    text = _with_eb(tables, 1.5, [0.5, 2.5])
+    assert "(bound)" not in text and "| 1.50 | 0.50 to 2.50 | estimated in this run |" in text
+    assert "95% percentile bootstrap interval over loci, from 213 resamples" in text
+    assert "used 36 loci; the number of loci held out is 24" in text
+    (line,) = [x for x in text.splitlines() if x.startswith("Held-out comparison")]
+    for part in ("uniform prior 16.191", "frozen weights 16.514", "estimate 17.440", "Decision: the estimate is used.", _HOLDOUT_USE):
+        assert part in line
+    assert "convergence" not in text and "optimum" not in text and "not tested" not in text
+    assert "\n\n\n" not in text
+
+
+def test_summary_of_an_estimate_that_is_not_the_good_case(tables: RunTables) -> None:
+    fit = _eb_record()["fit"] | {"converged": False}
+    text = _with_eb(tables, 1.5, [0.5, 2.5], fit=fit, multiple_optima=True, holdout_test=None)
+    assert "did not report convergence" in text and "more than one optimum" in text
+    assert "was not tested" in text
+    text = _with_eb(tables, 1.5, [0.5, 2.5], holdout=None, holdout_test=None, n_loci_holdout=0)
+    assert "not made, because there was no held-out locus. Decision: the estimate is used." in text
+    rejected = _with_eb(tables, 1.5, [0.5, 2.5], used="fixed", reason="coverage_bound", n_boot=0)
+    assert "Decision: the frozen weights are used (coverage_bound)." in rejected and "resamples" not in rejected
+    few = _with_eb(tables, 1.5, [0.5, 2.5], used="fixed", reason="too_few_loci", fit=None, multiple_optima=None,
+                   holdout=None, holdout_test=None, n_boot=0, n_loci_est=12)
+    assert "were not estimated, because only 12 loci were available" in few
+    assert "not made, because there was no estimate." in few and "(too_few_loci)" in few
+
+
+def test_summary_of_estimated_lookup_weights(tables: RunTables) -> None:
+    text = _with_eb(tables, 1.5, [0.5, 2.5], lookup=_lookup_record(multiple_optima=True))
+    (line,) = [x for x in text.splitlines() if "AlphaGenome weights (on the candidates)" in x]
+    for part in ("weights of 0 3.111", "frozen weights 3.222", "estimate 3.333", _HOLDOUT_USE):
+        assert part in line
+    assert "estimate of the AlphaGenome weights has more than one optimum" in text
+    assert "\n\n\n" not in text
+
+
+def test_a_run_with_fixed_weights_says_nothing_of_an_estimate(tables: RunTables) -> None:
+    assert tables.theta["mode"] == "fixed"
+    text = _weights_section(tables)
+    for word in ("(bound)", "resamples", "eld-out", "eld out", "convergence", "optimum"):
+        assert word not in text, word
+
+
 def test_sources_of_the_prior_weights_in_words(tables: RunTables) -> None:
     def source(local: str, lookup: str) -> dict[str, str]:
         return {"local": local, "lookup": lookup}
@@ -222,21 +312,21 @@ def test_sources_of_the_prior_weights_in_words(tables: RunTables) -> None:
     assert none["ag_impact"] == "set to 0 (no AlphaGenome backend)"
     uniform = _sources(tables, mode="uniform", source=source("uniform", "uniform"))
     assert set(uniform.values()) == {"set to 0 (uniform prior)"}
-    eb = {"mode": "eb", "reason": None, "lookup": None}
-    kept = _sources(tables, **eb, used="eb", source=source("eb", "prespecified"))
+    eb = {"mode": "eb", "reason": None, "lookup": None} | _eb_record()
+    kept = _sources(tables, **eb, source=source("eb", "prespecified"))
     assert kept["ctx_active"] == "estimated in this run" and kept["ag_impact"] == "pre-specified"
-    rejected = _sources(tables, **eb | {"reason": "too_few_loci"}, used="fixed", source=source("panel", "prespecified"))
+    rejected = _sources(tables, **eb | {"reason": "too_few_loci", "used": "fixed"}, source=source("panel", "prespecified"))
     assert rejected["ctx_active"] == "estimate rejected (too_few_loci); frozen weights used"
     assert rejected["ag_impact"] == "pre-specified"
-    lookup = {"used": "fixed", "reason": "holdout_worse_than_none"}
-    half = _sources(tables, **eb | {"lookup": lookup}, used="eb", source=source("eb", "prespecified"))
+    lookup = _lookup_record() | {"used": "fixed", "reason": "holdout_worse_than_none"}
+    half = _sources(tables, **eb | {"lookup": lookup}, source=source("eb", "prespecified"))
     assert half["ag_impact"] == "estimate rejected (holdout_worse_than_none); frozen weights used"
     assert half["ctx_active"] == "estimated in this run"
 
 
 @pytest.mark.parametrize("used, shown", [("eb", True), ("fixed", False)])
 def test_notice_of_lookup_weights_estimated_from_alphagenome(tables: RunTables, used: str, shown: bool) -> None:
-    change(tables, theta=tables.theta | {"lookup": {"used": used, "reason": None}})
+    change(tables, theta=tables.theta | {"mode": "eb"} | _eb_record(lookup=_lookup_record(used=used)))
     assert (EB_LOOKUP_NOTICE in render_summary(tables, [], _manifest())) == shown
 
 
@@ -309,3 +399,61 @@ def test_summary_states_the_levels_of_the_enrichment_bounds(tables: RunTables) -
         "scale); because the two use different bootstrap methods, it can lie above the lower end of a group's own "
         "interval.\n"
     ) in render_summary(tables, [], _manifest())
+
+
+@pytest.mark.parametrize(
+    "value, shown",
+    [
+        (-0.98961, "-0.989"), (0.99, "0.990"), (0.98996, "0.989"), (0.9899999999999999, "0.989"),
+        (-0.0004, "0.000"), (0.0, "0.000"), (1.0, "1.000"), (5e-324, "0.000"), (None, "No data."),
+    ],
+)
+def test_quantiles_are_truncated(tables: RunTables, value: float | None, shown: str) -> None:
+    card = _card(tables)
+    card["molecular"]["accessibility"]["quantile"] = value
+    card["molecular"] |= {"avi": value, "ag_impact": value}
+    card["context"] |= {"in_ccre": True, "ctx_active": value, "q_ctcf": value}
+    card["ledger"]["terms"][1]["value"] = 0.98996
+    md = render_card_md(card)
+    (row,) = [line for line in md.splitlines() if line.startswith("| accessibility |")]
+    assert row.split(" | ")[4] == shown
+    assert f"- Impact score derived from it: {shown}\n" in md and f"- Activity (ctx_active): {shown}\n" in md
+    assert f"| CTCF | {shown} |" in md and " | 0.989 | " in md
+    assert md.count("truncated") == 1
+
+
+def test_locus_report_tells_the_level_from_the_measured_share(tables: RunTables) -> None:
+    locus_id = tables.loci["locus_id"][0]
+    set_row(tables, "loci", pl.col("locus_id") == locus_id, coverage=0.999)
+    change(tables, first_pass_share=tables.first_pass_share | {locus_id: 0.25796})
+    md = render_locus_report(locus_id, [], tables)
+    assert "- Coverage level used to choose the candidates: 0.999\n" in md
+    assert "- Share of the first-pass posterior that the candidates hold: 0.257\n" in md
+
+
+def test_summary_says_which_loci_the_enrichment_covers(tables: RunTables) -> None:
+    def text(requested: object, flags: list[str], excluded: list[str], n: int) -> str:
+        scope = {"excluded_chroms": excluded, "n_loci": n, "n_loci_run": 60}
+        groups = {"requested": requested, "groups": ["b_cell"], "flags": flags, "enrichment": scope}
+        change(tables, groups=groups)
+        return render_summary(tables, [], _manifest())
+
+    auto = text("auto", ["context_auto_selected"], ["chr8", "chr22"], 36)
+    assert "The table covers the loci outside chr8 and chr22: 36 of the 60 loci of the run.\n" in auto
+    rule = (
+        "The setting auto takes the group with the largest enrichment among those whose simultaneous lower bound is "
+        "above 1, if the table has at least 10 loci; the interval of a group plays no part.\n"
+    )
+    assert rule in auto and "context_auto_selected: the group was chosen" in auto
+    unresolved = text("auto", ["context_unresolved"], ["chr8", "chr22"], 36)
+    assert rule in unresolved and "context_unresolved: no group met the conditions" in unresolved
+    named = text(["b_cell"], [], [], 60)
+    assert "The table covers all loci of the run: 60 of 60.\n" in named and rule not in named
+
+
+@pytest.mark.parametrize("bound, shown", [(None, "not defined"), (0.0, "not defined"), (1.234, "1.23")])
+def test_a_bound_that_is_not_defined_is_no_number(tables: RunTables, bound: float | None, shown: str) -> None:
+    change(tables, enrichment=tables.enrichment.with_columns(select_low=pl.lit(bound, pl.Float64)))
+    section = render_summary(tables, [], _manifest()).split("| Group | Enrichment |")[1]
+    rows = [line for line in section.splitlines()[2:] if line.startswith("| ")]
+    assert rows and all(row.split(" | ")[3] == shown for row in rows[: tables.enrichment.height])

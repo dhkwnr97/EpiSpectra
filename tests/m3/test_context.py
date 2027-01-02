@@ -25,6 +25,7 @@ from epispectra.m3.context import (
     inputs,
     run,
 )
+from epispectra.panel.traits import HOLDOUT_CHROMS
 from epispectra.pipeline import RunContext
 from epispectra.provenance import sha256_file
 from epispectra.schemas import M3_CONTEXT
@@ -553,11 +554,16 @@ def test_run_writes_the_tables_and_the_record(tmp_path, mini):
         )
     )
     enrichment = pl.read_parquet(ctx.path("m3_enrichment.parquet"))
-    assert enrichment.equals(group_enrichment(bf, Bundle(mini.root), seed=ctx.cfg.runtime.seed))
+    covered = bf.filter(~pl.col("chrom").is_in(HOLDOUT_CHROMS))
+    assert covered.height < bf.height
+    assert enrichment.equals(
+        group_enrichment(covered, Bundle(mini.root), seed=ctx.cfg.runtime.seed)
+    )
     assert ctx.read_json("m3_groups.json") == {
         "requested": "auto",
         "groups": ["b_cell"],
         "flags": ["context_auto_selected"],
+        "enrichment": {"excluded_chroms": ["chr8", "chr22"], "n_loci": 40, "n_loci_run": 40},
     }
 
     assert record.stage == "m3" and record.status == "ok"
@@ -588,6 +594,7 @@ def test_run_with_named_groups_still_writes_the_enrichment(tmp_path, mini):
         "requested": ["t_cell"],
         "groups": ["t_cell"],
         "flags": [],
+        "enrichment": {"excluded_chroms": [], "n_loci": 2, "n_loci_run": 2},
     }
     assert pl.read_parquet(ctx.path("m3_enrichment.parquet")).height == 3
 
@@ -600,7 +607,80 @@ def test_run_records_a_list_with_all_as_all(tmp_path, mini):
         "requested": ["b_cell", "all"],
         "groups": ["all"],
         "flags": [],
+        "enrichment": {"excluded_chroms": [], "n_loci": 2, "n_loci_run": 2},
     }
+
+
+def _loci_by_chrom(mini: MiniBundle, enriched: Sequence[str], n_loci: int = 15) -> pl.DataFrame:
+    """``n_loci`` loci on each of four chromosomes, every locus on one of them.
+
+    The posterior sits on an element that is active in b_cell only for the chromosomes in
+    ``enriched``, and between the elements for the others.
+    """
+    bundle = Bundle(mini.root)
+    strong = (pl.col("q_access") >= 128) | (pl.col("q_h3k27ac") >= 128)
+    active = bundle.group_signal(["b_cell"]).filter(strong)["ccre_idx"]
+    other = bundle.group_signal(["hepatocyte", "t_cell"]).filter(strong)["ccre_idx"]
+    rows: list[tuple[object, ...]] = []
+    for chrom in ("chr1", "chr2", "chr8", "chr22"):
+        ccre = bundle.ccre().filter(pl.col("chrom") == chrom)
+        on = ccre.filter(pl.col("ccre_idx").is_in(list(set(active) - set(other))))["start"].to_list()
+        assert len(on) >= n_loci
+        for i, start in enumerate(on[:n_loci]):
+            inside = 0.6 + 0.02 * i if chrom in enriched else 0.01 + 0.002 * i
+            outside = [(start - 500 - 10 * k, (1 - inside) / 4) for k in range(4)]
+            places = [(start + 1, inside), *outside]
+            rows += [
+                (f"{chrom}_{i}", f"{chrom}:{p}:A:C", chrom, p, 0.0, alpha) for p, alpha in places
+            ]
+    names = ["locus_id", "variant_id", "chrom", "pos", "log_bf", "alpha_uniform"]
+    return pl.DataFrame(rows, schema=names, orient="row")
+
+
+@pytest.mark.parametrize(
+    ("enriched", "groups", "flag"),
+    [
+        (("chr8", "chr22"), ["all"], "context_unresolved"),
+        (("chr1", "chr2"), ["b_cell"], "context_auto_selected"),
+    ],
+)
+def test_auto_takes_no_signal_from_the_held_out_chromosomes(tmp_path, mini, enriched, groups, flag):
+    bf = _loci_by_chrom(mini, enriched)
+    bundle = Bundle(mini.root)
+    # Over all four chromosomes the signal decides, wherever it lies.
+    assert choose_groups("auto", group_enrichment(bf, bundle), bundle)[0] == ["b_cell"]
+    ctx = _context(tmp_path, mini, bf, "auto")
+    run(ctx)
+    found = ctx.read_json("m3_groups.json")
+    assert found["groups"] == groups and found["flags"] == [flag]
+    assert found["enrichment"] == {
+        "excluded_chroms": ["chr8", "chr22"],
+        "n_loci": 30,
+        "n_loci_run": 60,
+    }
+    table = pl.read_parquet(ctx.path("m3_enrichment.parquet"))
+    assert set(table["n_loci"]) == {30}
+    # Every variant gets its annotation all the same.
+    assert pl.read_parquet(ctx.path("m3_context.parquet")).height == bf.height
+
+
+@pytest.mark.parametrize("groups", [["b_cell"], "all"])
+def test_named_groups_keep_every_locus_in_the_table(tmp_path, mini, groups):
+    bf = _loci_by_chrom(mini, ("chr8",))
+    ctx = _context(tmp_path, mini, bf, groups)
+    run(ctx)
+    table = pl.read_parquet(ctx.path("m3_enrichment.parquet"))
+    assert table.equals(group_enrichment(bf, Bundle(mini.root), seed=ctx.cfg.runtime.seed))
+    scope = ctx.read_json("m3_groups.json")["enrichment"]
+    assert scope == {"excluded_chroms": [], "n_loci": 60, "n_loci_run": 60}
+
+
+def test_the_ten_loci_of_auto_are_counted_without_the_held_out_ones(tmp_path, mini):
+    bf = _loci_by_chrom(mini, ("chr1", "chr2", "chr8", "chr22"), n_loci=15)
+    few = bf.filter(pl.col("chrom").is_in(HOLDOUT_CHROMS) | pl.col("locus_id").is_in([f"chr1_{i}" for i in range(9)]))
+    ctx = _context(tmp_path, mini, few, "auto")
+    assert run(ctx).warnings == ["context_unresolved"]
+    assert ctx.read_json("m3_groups.json")["enrichment"]["n_loci"] == 9
 
 
 def test_run_without_a_kept_locus(tmp_path, mini):
