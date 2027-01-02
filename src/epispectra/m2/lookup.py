@@ -98,6 +98,15 @@ class LookupResult:
     stats: dict[str, int]  # candidates, cache_hits, lookups, not_in_backend, live_filled, failed
 
 
+class LookupProgress(NamedTuple):
+    """How far the lookups are after a batch of the backend."""
+
+    done: int  # variants with a result, from the cache or the backend
+    candidates: int
+    failed: int
+    not_in_backend: int
+
+
 class _Selection(NamedTuple):
     """The stored tracks of one variant."""
 
@@ -276,6 +285,10 @@ class _Collected:
             score = inside.max() if inside.size else np.nan
         self.score[position] = score
 
+    def progress(self, failed: int) -> LookupProgress:
+        absent = self.status.count("not_in_backend")
+        return LookupProgress(self.status.count("ok") + absent, len(self.status), failed, absent)
+
 
 def _ask(
     backend: SequenceBackend,
@@ -329,6 +342,7 @@ def run_lookup(
     max_fail_frac: float = 0.05,
     *,
     store_context: bool = True,
+    on_batch: Callable[[LookupProgress], None] | None = None,
 ) -> LookupResult:
     """Score the variants of ``candidates`` and keep what later stages read.
 
@@ -337,6 +351,10 @@ def run_lookup(
     seconds before retry ``k``. Variants that the backend does not have are not
     failures: ``live_fill`` is asked for up to ``live_fill_max`` of them, those with
     the largest ``alpha_pass1`` first. Its results are not cached.
+
+    ``on_batch`` is called after each batch that went to ``backend``, also after the
+    one that ends in ``LookupFailed``; not for what is read from the cache, nor for
+    the batches of ``live_fill``.
 
     ``cache`` must be that of ``backend``. The caller closes it, also when this
     raises, or the results that are not yet written are lost.
@@ -368,6 +386,8 @@ def run_lookup(
     ) -> None:
         spare = allowed - len(failed)
         failed.extend(_ask(source, batch, handle, retries, backoff, sleep, spare))
+        if on_batch is not None and handle is from_backend:
+            on_batch(kept.progress(len(failed)))
         if len(failed) > allowed:
             raise LookupFailed(
                 f"{len(failed)} of {len(ids)} lookups failed after {retries} retries, more "
@@ -566,13 +586,13 @@ def _without_backend(
     return LookupResult(variant, pl.DataFrame(schema=_TRACK_SCHEMA), stats), block
 
 
-def _transform(bundle: Bundle, source: Literal["avi", "context_max"]) -> AgTransform:
+def _transform(frozen: AgTransform, source: Literal["avi", "context_max"]) -> AgTransform:
     """The bundle's transform for the raw score that the config names.
 
     ``context_max`` is a quantile of tracks, whatever scale the bundle states for the
-    AVI score.
+    AVI score. A transform made for ``context_max`` states no scale for an AVI score,
+    so the stage refuses that pair before it comes here with a candidate.
     """
-    frozen = load_ag_transform(bundle)
     scale = "quantile" if source == "context_max" else frozen.input_scale
     return dataclasses.replace(frozen, source=source, input_scale=scale)
 
@@ -599,10 +619,17 @@ def _look_up(
     cfg = ctx.cfg
     bundle = Bundle(cfg.reference.bundle)
     groups: list[str] = ctx.read_json("m3_groups.json")["groups"]
-    transform = _transform(bundle, cfg.prior.ag_source)
+    frozen = load_ag_transform(bundle)
+    variants = candidates["variant_id"].n_unique()
+    if cfg.prior.ag_source == "avi" and frozen.source == "context_max" and variants:
+        raise ValueError(
+            'prior.ag_source "avi": the transform of the bundle (ag_transform.json) was made '
+            "for context_max and states no scale for an AVI score. Set prior.ag_source: "
+            "context_max."
+        )
+    transform = _transform(frozen, cfg.prior.ag_source)
     tracks = backend.track_table()
     in_context = track_in_context(tracks, bundle, groups)
-    variants = candidates["variant_id"].n_unique()
     if transform.source == "context_max" and variants and not in_context.any():
         raise ValueError(
             f'prior.ag_source "context_max": backend "{backend.name}" has no track in the '
@@ -619,6 +646,14 @@ def _look_up(
     cache = LookupCache(
         cfg.runtime.cache_dir / CACHE_FILE, backend.name, backend.model_version, tracks.hash()
     )
+
+    def log_progress(at: LookupProgress) -> None:
+        ctx.log.info(
+            "%s: %d of %d candidates have a result, %d failed, %d not in backend",
+            STAGE,
+            *at,
+        )
+
     try:
         result = run_lookup(
             candidates,
@@ -628,6 +663,7 @@ def _look_up(
             in_context,
             sleep=time.sleep,  # looked up now, not when run_lookup was defined
             store_context=omitted is None,
+            on_batch=log_progress,
         )
     finally:
         cache.close()

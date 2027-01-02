@@ -638,3 +638,57 @@ def test_live_fill_leaves_a_variant_that_it_lacks_too(cands, tmp_path):
     )
     row = _row(r, v)
     assert (row["status"], row["backend"], r.stats["live_filled"]) == ("not_in_backend", "fake", 0)
+
+
+# --- progress ---------------------------------------------------------------------
+
+
+def test_progress_is_reported_after_each_backend_batch(ctx_all, tmp_path):
+    cands = candidates(1200)
+    ids = cands["variant_id"].to_list()
+    fb = FakeBackend(missing={ids[0], ids[700]}, fail={ids[1]: 99, ids[1100]: 99})
+    seen: list[tuple[int, ...]] = []
+    run_lookup(
+        cands,
+        fb,
+        new_cache(tmp_path, fb),
+        T_AVI,
+        ctx_all,
+        sleep=lambda s: None,
+        on_batch=lambda p: seen.append(tuple(p)),
+    )
+    # (with a result, candidates, failed, not in backend) after 500, 500 and 200.
+    assert seen == [(499, 1200, 1, 1), (999, 1200, 1, 2), (1198, 1200, 2, 2)]
+
+
+def test_progress_counts_the_cache_and_is_silent_without_a_backend_batch(ctx_all, tmp_path):
+    cands = candidates(1200)
+    fb = FakeBackend(missing={cands["variant_id"][0]})
+    cache = new_cache(tmp_path, fb)
+    run_lookup(cands.head(600), fb, cache, T_AVI, ctx_all)
+    seen: list[tuple[int, ...]] = []
+
+    def run() -> None:
+        run_lookup(cands, fb, cache, T_AVI, ctx_all, on_batch=lambda p: seen.append(tuple(p)))
+
+    run()
+    assert seen == [(1100, 1200, 0, 1), (1200, 1200, 0, 1)]
+    seen.clear()
+    run()
+    assert seen == []
+
+
+def test_progress_is_reported_for_the_batch_that_ends_the_lookups(cands100, ctx_all, tmp_path):
+    fb = FakeBackend(fail_after=10)
+    seen: list[tuple[int, ...]] = []
+    with pytest.raises(LookupFailed):
+        run_lookup(
+            cands100,
+            fb,
+            new_cache(tmp_path, fb),
+            T_AVI,
+            ctx_all,
+            sleep=lambda s: None,
+            on_batch=lambda p: seen.append(tuple(p)),
+        )
+    assert len(seen) == 1 and seen[0][:2] == (10, 100) and seen[0][2] > 5

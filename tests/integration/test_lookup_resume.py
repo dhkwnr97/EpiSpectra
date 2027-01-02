@@ -19,6 +19,7 @@ from epispectra.m2.cache import LookupCache
 from epispectra.m2.fake import FakeBackend
 from epispectra.m2.lookup import LookupFailed
 from epispectra.pipeline import run_pipeline
+from epispectra.provenance import sha256_file
 from epispectra.schemas import M2_TRACKS, M2_VARIANT
 from tests.fixtures.runs import latest_run_dir, with_patch, write_yaml
 
@@ -270,3 +271,75 @@ def test_a_backend_without_adapter_exits_2_before_any_stage(
         res = cli(["run", str(write_yaml(tmp_path, cfg))])
         assert res.exit_code == 2 and "not available in this version" in res.stderr
         assert not cfg.runtime.out_dir.exists() and not cfg.runtime.cache_dir.exists()
+
+
+def _transform_for_context_max(cfg: Config) -> None:
+    """The bundle's transform made for ``context_max``, with the manifest brought in line."""
+    path = cfg.reference.bundle / "ag_transform.json"
+    path.write_bytes(json.dumps(_json(path) | {"source": "context_max"}).encode())
+    manifest_path = cfg.reference.bundle / "bundle_manifest.json"
+    manifest = _json(manifest_path)
+    entry = {"sha256": sha256_file(path), "bytes": path.stat().st_size}
+    manifest["files"][path.name] = entry
+    manifest_path.write_bytes(json.dumps(manifest).encode())
+
+
+def test_avi_on_a_context_max_transform_stops_before_any_lookup(
+    fake_cfg: Config, with_fake: FakeBackend, cli, tmp_path: Path
+) -> None:
+    _transform_for_context_max(fake_cfg)
+    with pytest.raises(ValueError, match="made for context_max") as caught:
+        run_pipeline(fake_cfg)
+    assert "prior.ag_source: context_max" in str(caught.value)
+    assert with_fake.calls == 0 and not fake_cfg.runtime.cache_dir.exists()
+    rd = latest_run_dir(fake_cfg)
+    assert _json(rd / "stages" / "m2_lookup.json")["status"] == "failed"
+    assert not (rd / "m2_variant.parquet").exists()
+
+    res = cli(["run", str(write_yaml(tmp_path, fake_cfg))])
+    assert res.exit_code == 1 and "made for context_max" in res.stderr and with_fake.calls == 0
+
+    way_out = with_patch(fake_cfg, prior={"ag_source": "context_max"})
+    assert (run_pipeline(way_out) / "m5_posterior.parquet").is_file()
+
+
+def test_a_context_max_transform_does_not_stop_a_run_without_lookups(
+    offline_cfg: Config, offline_cfg_null: Config, with_fake: FakeBackend
+) -> None:
+    _transform_for_context_max(offline_cfg)
+    assert (run_pipeline(offline_cfg) / "m5_posterior.parquet").is_file()
+    # A backend, but no candidate.
+    no_locus = with_patch(offline_cfg_null, sequence={"backend": "atlas"})
+    assert (run_pipeline(no_locus) / "m5_posterior.parquet").is_file()
+    assert with_fake.calls == 0
+
+
+def _progress(run_dir: Path) -> list[str]:
+    log = (run_dir / "logs" / "run.log").read_text(encoding="utf-8")
+    return [line for line in log.splitlines() if "have a result" in line]
+
+
+def test_the_log_has_a_progress_line_for_each_backend_batch(
+    fake_cfg: Config, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _use(monkeypatch, FakeBackend())
+    first = run_pipeline(fake_cfg)
+    ids = _candidates(first)["variant_id"].to_list()
+    n = len(ids)
+    ends = [*range(500, n, 500), n]
+    lines = _progress(first)
+    assert [line.split(" UTC ")[1] for line in lines] == [
+        f"INFO m2_lookup: {end} of {n} candidates have a result, 0 failed, 0 not in backend"
+        for end in ends
+    ]
+    assert _progress(run_pipeline(fake_cfg)) == []  # from the cache alone
+
+    # Another model version, so another part of the cache.
+    _use(monkeypatch, FakeBackend(seed=1, missing={ids[0]}, fail={ids[1]: 99}))
+    monkeypatch.setattr(lookup.time, "sleep", lambda s: None)
+    lines = _progress(run_pipeline(fake_cfg))
+    assert len(lines) == len(ends)
+    assert lines[-1].endswith(
+        f"{n - 1} of {n} candidates have a result, 1 failed, 1 not in backend"
+    )
+    assert not any("chr" in line or "request failed" in line for line in lines)
