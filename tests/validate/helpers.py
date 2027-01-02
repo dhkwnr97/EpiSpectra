@@ -1,5 +1,6 @@
 """A working directory for ``epispectra validate`` and two-cohort runs with the fake backend."""
 
+import hashlib
 from pathlib import Path
 
 import numpy as np
@@ -9,7 +10,7 @@ from click.testing import Result
 from typer.testing import CliRunner
 
 from epispectra.cli import app
-from epispectra.config import Config
+from epispectra.config import Config, load_config, resolved_yaml
 from epispectra.core.theta import prespecified_theta, save_theta_frozen
 from epispectra.pipeline import run_pipeline
 from tests.fixtures.runs import with_patch
@@ -50,6 +51,22 @@ def validate(which: str, *extra: str) -> Result:
 def table(name: str) -> pl.DataFrame:
     """A section of the report in ``out``."""
     return pl.read_csv(Path("out") / f"{name}.tsv", separator="\t")
+
+
+def record() -> None:
+    """Record the two frozen files of the current directory, which ``--holdout`` needs."""
+    lines = [
+        f"{name} {hashlib.sha256(Path(name).read_bytes()).hexdigest()}"
+        for name in ("theta_frozen.json", "ag_transform.json")
+    ]
+    Path("decisions.md").write_text("\n".join(lines), encoding="utf-8")
+
+
+def move_bundle(run_dir: Path) -> None:
+    """Make the config of the run name a bundle that is not there."""
+    path = run_dir / "config.resolved.yaml"
+    cfg = with_patch(load_config(path), reference={"bundle": run_dir / "no_bundle"})
+    path.write_text(resolved_yaml(cfg), encoding="utf-8")
 
 
 def noisy_run(cfg: Config, directory: Path, seed: int) -> Path:

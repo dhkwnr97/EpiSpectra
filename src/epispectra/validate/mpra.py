@@ -117,15 +117,17 @@ def load_mpra(
         missing = sorted(set(cell_types) - set(table["cell_type"].drop_nulls().to_list()))
         if missing:
             raise ValueError(f"{path.name} has no row of the cell type {', '.join(missing)}")
-    table = (loader or InputLoader()).rows(table, path.name)
     if cell_types is not None:
         table = table.filter(pl.col("cell_type").is_in(list(cell_types)))
+    # Every row is checked, also the held-out ones, before those are dropped: a check with a
+    # closed loader must find all that can be wrong, before a use of the hold-out is recorded.
     text = table["emvar"].cast(pl.String)
     truth = [None if v is None else _TRUTH.get(v.strip().lower()) for v in text.to_list()]
     if None in truth:
         value = text[truth.index(None)]
         raise ValueError(f"{path.name}: emvar value {value or ''!r} is not a truth value")
-    return table.with_columns(emvar=pl.Series(truth, dtype=pl.Boolean))
+    table = table.with_columns(emvar=pl.Series(truth, dtype=pl.Boolean))
+    return (loader or InputLoader()).rows(table, path.name)
 
 
 def _key(column: str = "variant_id") -> pl.Expr:
@@ -259,12 +261,12 @@ def run_v4(
     cell_types: Sequence[str] | None,
     runs: Sequence[Path],
     loader: InputLoader,
+    run_notes: Mapping[str, str],
 ) -> ItemResult:
     """V4 on the concatenated windows of ``runs``.
 
     The tables are for the validation chromosomes; with the hold-out open there are the
-    same ones once more for chr8 and chr22. A table that ``load_mpra`` refuses is a
-    ``ValueError``.
+    same ones once more for chr8 and chr22. ``run_notes`` are added to the notes.
     """
     mpra = load_mpra(mpra_path, columns, cell_types, loader)
     population = _population(runs, loader)
@@ -283,6 +285,7 @@ def run_v4(
             label = "MPRA variants" if key == "variants" else f"MPRA variants {key}"
             notes[f"{label}{suffix}"] = str(count)
     notes |= {
+        **run_notes,
         "chromosomes": ", ".join(VAL_CHROMS),
         "runs": str(len(runs)),
         "enrichment": f"PIP >= {_HI} over PIP < {_LO}",

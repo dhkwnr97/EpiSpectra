@@ -13,7 +13,8 @@ import polars as pl
 import pytest
 import yaml
 
-from epispectra.config import load_config, parse_region
+from epispectra.config import Config, load_config, parse_region
+from epispectra.m0.refseq import RefGenome
 from epispectra.m6.cards import safe_name
 from epispectra.m6.mechanism import CLASSES
 from epispectra.pipeline import run_pipeline
@@ -21,10 +22,23 @@ from epispectra.validate import ValidationSpec
 from epispectra.validate.controls import control_row, controls_report, load_expected
 
 # The run fixtures of the integration tests.
-from tests.integration.conftest import fake_cfg, genome_path, offline_cfg, with_fake
-from tests.validate.helpers import prepare, table, validate
+from tests.fixtures.mini_bundle import MiniBundle
+from tests.fixtures.runs import with_patch
+from tests.integration.conftest import genome_path, ld_locus, make_offline_cfg, with_fake
+from tests.validate.helpers import move_bundle, prepare, table, validate
 
-__all__ = ["fake_cfg", "genome_path", "offline_cfg", "with_fake"]
+__all__ = ["genome_path", "with_fake"]
+
+
+@pytest.fixture
+def fake_cfg(tmp_path: Path, genome: RefGenome, genome_path: Path, mini: MiniBundle) -> Config:
+    """A run with the fake backend, group b_cell, whose leads lie on elements that are active
+    in b_cell, so that the card of a control can be right about its context (ruling S23). The
+    loci of the integration fixture of this name lie outside every element."""
+    names = ("active_enhancer", "active_promoter")
+    loci = [part for i, n in enumerate(names) for part in ld_locus(*mini.spots[n], i)]
+    cfg = make_offline_cfg(tmp_path, genome, genome_path, mini, loci)
+    return with_patch(cfg, sequence={"backend": "atlas"}, loci={"window_kb": 50})
 
 _ROOT = Path(__file__).parents[2]
 _DESIGN = _ROOT / "design" / "v2"
@@ -73,6 +87,27 @@ def test_the_group_of_a_top_biosample_counts_for_the_context(fake_cfg, with_fake
     row = control_row(rd, expected)
     assert row["context_ok"] is True and row["biosample_groups"] == [biosample["group"]]
     assert control_row(rd, expected | {"groups": ["other"]})["context_ok"] is False
+
+
+@pytest.mark.parametrize(
+    ("ctx_active", "biosample", "context_ok"),
+    [
+        (0.49, False, False),  # the configured group alone is not enough
+        (None, False, False),
+        (0.5, False, True),  # the group is configured and the element is active
+        (0.0, True, True),  # a top biosample is of the group
+    ],
+)
+def test_context_ok_needs_an_active_element_or_a_top_biosample(fake_cfg, with_fake, ctx_active, biosample, context_ok):
+    rd = run_pipeline(fake_cfg); card = top_card(rd)
+    table_ = pl.read_parquet(fake_cfg.reference.bundle / "biosamples.parquet")
+    own = table_.filter(pl.col("group") == "b_cell")["biosample_id"][0]
+    other = table_.filter(~pl.col("group").is_in(["b_cell", "all"]))["biosample_id"][0]
+    card["context"] |= {"groups": ["b_cell"], "ctx_active": ctx_active, "top_biosamples": [own if biosample else other]}
+    assert card["thresholds"]["active"] == 0.5
+    _card_path(rd, card).write_text(json.dumps(card), encoding="utf-8")
+    row = control_row(rd, {"name": "x", "variant_id": card["variant_id"], "classes": [], "groups": ["b_cell"], "genes": []})
+    assert (row["context_ok"], row["ctx_active"]) == (context_ok, ctx_active)
 
 
 def _card_path(rd: Path, card: dict[str, Any]) -> Path:
@@ -145,7 +180,7 @@ def test_v5_report(tmp_path, fake_cfg, with_fake, monkeypatch):
     rd = run_pipeline(fake_cfg); top = top_card(rd)
     monkeypatch.chdir(tmp_path)
     _expected(Path("expected.yaml"), top["variant_id"])
-    prepare(tmp_path, v5={"expected": "expected.yaml", "runs": {"made_up": str(rd)}})
+    prepare(tmp_path, bundle=fake_cfg.reference.bundle, v5={"expected": "expected.yaml", "runs": {"made_up": str(rd)}})
     result = validate("v5")
     assert result.exit_code == 0, result.stderr
     rows = table("v5_controls")
@@ -155,6 +190,35 @@ def test_v5_report(tmp_path, fake_cfg, with_fake, monkeypatch):
     assert (acceptance["controls listed"], acceptance["controls with all three checks true"]) == ("1", "0")
     report = Path("out/validation_report.md").read_text(encoding="utf-8")
     assert "| A9 | judged by the owner |" in report and "AlphaGenome" in report
+    columns = rows.columns
+    assert columns[columns.index("run groups") + 1] == "ctx_active"
+    notes = dict(table("v5_notes").iter_rows())
+    assert "ctx_active" in notes["context_ok"] and "top biosamples" in notes["context_ok"]
+    assert notes["made_up: bundle"] == "its frozen files are the pre-registered ones"
+
+
+@pytest.fixture
+def v5_run(tmp_path, fake_cfg, with_fake, monkeypatch) -> Path:
+    rd = run_pipeline(fake_cfg)
+    monkeypatch.chdir(tmp_path)
+    _expected(Path("expected.yaml"), top_card(rd)["variant_id"])
+    prepare(tmp_path, bundle=fake_cfg.reference.bundle, v5={"expected": "expected.yaml", "runs": {"made_up": str(rd)}})
+    return rd
+
+
+def test_v5_refuses_a_run_whose_bundle_differs_from_the_pre_registered_files(v5_run):
+    Path("ag_transform.json").write_bytes(b'{"schema": 2}\n')
+    result = validate("v5")
+    assert result.exit_code == 2, result.output
+    assert "v5: ag_transform.json of the bundle differs" in result.stderr
+    assert not Path("out").exists()
+
+
+def test_v5_says_when_the_bundle_of_a_run_cannot_be_compared(v5_run):
+    move_bundle(v5_run)
+    result = validate("v5")
+    assert result.exit_code == 0, result.stderr
+    assert "could not be compared" in dict(table("v5_notes").iter_rows())["made_up: bundle"]
 
 
 @pytest.mark.parametrize(

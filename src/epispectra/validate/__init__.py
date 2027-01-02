@@ -27,7 +27,7 @@ from epispectra.m2.transform import load_ag_transform
 from epispectra.pipeline import UsageError
 from epispectra.validate.controls import load_expected, run_v5
 from epispectra.validate.mloglik import read_run_record, run_v6
-from epispectra.validate.mpra import check_mpra_columns, run_v4
+from epispectra.validate.mpra import load_mpra, run_v4
 from epispectra.validate.replication import POOLED, run_v3
 from epispectra.validate.report import (
     HEADER_SECTION,
@@ -224,6 +224,16 @@ def _compare_run_bundle(
     return _bundle_notes(item, bundle, spec.pre_registration)
 
 
+def _bundle_result(spec: ValidationSpec, run_dir: Path, item: str) -> str:
+    """The note of the comparison of the run's bundle with the pre-registered files.
+
+    A difference is a ``UsageError``.
+    """
+    found = _compare_run_bundle(spec, run_dir, item)
+    text = "; ".join(f"{key}: {value}" for key, value in found.items())
+    return text or "its frozen files are the pre-registered ones"
+
+
 def _require_run(item: str, run_dir: Path, names: tuple[str, ...]) -> Config:
     """The resolved config of a run that has the files ``names``."""
     if not run_dir.is_dir():
@@ -272,11 +282,7 @@ def _run_v3(spec: ValidationSpec, loader: InputLoader, theta: Theta) -> ItemResu
             key = f"{pair.name} {side}"
             notes[f"{key}: prior.mode"] = cfg.prior.mode
             notes[f"{key}: backend"] = cfg.sequence.backend
-            found = _compare_run_bundle(spec, run_dir, "v3")
-            notes[f"{key}: bundle"] = (
-                "; ".join(f"{k}: {v}" for k, v in found.items())
-                or "its frozen files are the pre-registered ones"
-            )
+            notes[f"{key}: bundle"] = _bundle_result(spec, run_dir, "v3")
     pairs = [(p.name, p.run_a, p.run_b) for p in spec.v3.pairs]
     return run_v3(pairs, loader, notes)
 
@@ -286,21 +292,25 @@ def _check_v4(spec: ValidationSpec, holdout: bool) -> None:
         raise UsageError("v4: the spec file has no section v4")
     if not spec.v4.mpra.is_file():
         raise UsageError(f"v4: no such MPRA file: {spec.v4.mpra}")
+    # The table is small: it is read whole, with the hold-out closed, so that nothing of it
+    # can fail after a use of the hold-out is recorded.
     try:
-        check_mpra_columns(spec.v4.mpra, spec.v4.columns.model_dump(exclude_none=True))
+        load_mpra(spec.v4.mpra, spec.v4.columns.model_dump(exclude_none=True), spec.v4.cell_types)
     except (OSError, ValueError, PolarsError) as error:
         raise UsageError(f"v4: {spec.v4.mpra}: {error}") from None
     for run_dir in spec.v4.runs:
         _require_run("v4", run_dir, _WINDOW_FILES)
+        _bundle_result(spec, run_dir, "v4")
 
 
 def _run_v4(spec: ValidationSpec, loader: InputLoader, theta: Theta) -> ItemResult:
     assert spec.v4 is not None  # _check_v4
     columns = spec.v4.columns.model_dump(exclude_none=True)
-    try:  # the values of the file are read here only, after a use of the hold-out is recorded
-        return run_v4(spec.v4.mpra, columns, spec.v4.cell_types, spec.v4.runs, loader)
-    except (ValueError, PolarsError) as error:
-        raise UsageError(f"v4: {error}") from None
+    notes = {
+        f"run {i}: bundle": _bundle_result(spec, run_dir, "v4")
+        for i, run_dir in enumerate(spec.v4.runs, 1)
+    }
+    return run_v4(spec.v4.mpra, columns, spec.v4.cell_types, spec.v4.runs, loader, notes)
 
 
 def _check_v5(spec: ValidationSpec, holdout: bool) -> None:
@@ -326,11 +336,16 @@ def _check_v5(spec: ValidationSpec, holdout: bool) -> None:
         _require_run(
             "v5", run_dir, ("m0_variants.parquet", "m5_posterior.parquet", "stages/m6.json")
         )
+        _bundle_result(spec, run_dir, "v5")
 
 
 def _run_v5(spec: ValidationSpec, loader: InputLoader, theta: Theta) -> ItemResult:
     assert spec.v5 is not None  # _check_v5
-    return run_v5(load_expected(spec.v5.expected), spec.v5.runs, loader)
+    notes = {
+        f"{name}: bundle": _bundle_result(spec, run_dir, "v5")
+        for name, run_dir in spec.v5.runs.items()
+    }
+    return run_v5(load_expected(spec.v5.expected), spec.v5.runs, loader, notes)
 
 
 def _check_v6(spec: ValidationSpec, holdout: bool) -> None:

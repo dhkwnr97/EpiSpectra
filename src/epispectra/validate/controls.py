@@ -24,6 +24,11 @@ _TOP_GENES = 3
 _CHECKS = ("class_ok", "context_ok", "gene_ok")
 VERDICT = "judged by the owner"
 _CRITERION = "the mechanism cards of the positive-control loci agree with the literature"
+_CONTEXT_RULE = (
+    "true if the groups of the run overlap the expected groups and the card says that the "
+    "element of the variant is active there (ctx_active is at least the threshold active of "
+    "the card), or if the groups of the top biosamples of the card overlap the expected groups"
+)
 
 
 class ExpectedControl(BaseModel):
@@ -94,7 +99,8 @@ def control_row(
 
     ``name``, ``variant_id``, ``found`` (a card of the variant or of an alternate),
     ``rank``, ``pip``, ``mechanism_class``, ``groups``, ``top_biosamples``, ``top_genes``,
-    ``class_ok``, ``context_ok``, ``gene_ok``; ``in_input``, ``top_variant_id`` (the
+    ``class_ok``, ``context_ok`` (``_CONTEXT_RULE``), ``gene_ok``; ``ctx_active`` of the
+    card; ``in_input``, ``top_variant_id`` (the
     largest PIP of the run), ``card_variant_id``, ``biosample_groups``, and the expected
     values under ``expected_classes``, ``expected_groups``, ``expected_genes``, ``doi``
     and ``note``. Without a card the three checks are false, and ``rank`` and ``pip``
@@ -121,6 +127,7 @@ def control_row(
         "pip": None,
         "mechanism_class": None,
         "groups": [],
+        "ctx_active": None,
         "top_biosamples": [],
         "biosample_groups": [],
         "top_genes": [],
@@ -145,16 +152,21 @@ def control_row(
     biosamples: list[str] = card["context"]["top_biosamples"] or []
     of_biosamples = _groups_of(run_dir, biosamples)
     genes = [gene["gene_symbol"] for gene in card["genes"]["list"][:_TOP_GENES]]
+    # The configured group alone would be right by configuration (ruling S23).
+    active: float | None = card["context"]["ctx_active"]
+    active_in_run = active is not None and active >= card["thresholds"]["active"]
     return row | {
         "rank": card["stat"]["rank"],
         "pip": card["stat"]["pip"],
         "mechanism_class": card["mechanism_class"],
         "groups": groups,
+        "ctx_active": active,
         "top_biosamples": biosamples,
         "biosample_groups": of_biosamples,
         "top_genes": genes,
         "class_ok": card["mechanism_class"] in wanted.classes,
-        "context_ok": bool(set(wanted.groups) & {*groups, *(of_biosamples or [])}),
+        "context_ok": (active_in_run and bool(set(wanted.groups) & set(groups)))
+        or bool(set(wanted.groups) & set(of_biosamples or [])),
         "gene_ok": bool(set(wanted.genes) & set(genes)),
     }
 
@@ -188,6 +200,7 @@ def _columns(row: Mapping[str, Any]) -> dict[str, str]:
         "class_ok": row["class_ok"],
         "expected groups": row["expected_groups"],
         "run groups": row["groups"],
+        "ctx_active": row["ctx_active"],
         "groups of the top biosamples": "bundle not available" if unknown else row["biosample_groups"],
         "top biosamples": row["top_biosamples"],
         "context_ok": row["context_ok"],
@@ -219,13 +232,20 @@ def a9_entry(rows: Sequence[Mapping[str, Any]]) -> dict[str, object]:
 
 
 def run_v5(
-    expected: Sequence[ExpectedControl], runs: Mapping[str, Path], loader: InputLoader
+    expected: Sequence[ExpectedControl],
+    runs: Mapping[str, Path],
+    loader: InputLoader,
+    run_notes: Mapping[str, str],
 ) -> ItemResult:
-    """V5 on one finished run per control."""
+    """V5 on one finished run per control. ``run_notes`` are added to the notes."""
     rows = [control_row(runs[e.name], e.model_dump(), loader) for e in expected]
     table = pl.DataFrame([_columns(row) for row in rows])
+    notes = {"context_ok": _CONTEXT_RULE, **run_notes}
     return ItemResult(
-        sections={"v5_controls": table},
+        sections={
+            "v5_controls": table,
+            "v5_notes": pl.DataFrame({"key": list(notes), "value": list(notes.values())}),
+        },
         acceptance={"A9": a9_entry(rows)},
         ag_output=uses_backend(runs[e.name] for e in expected),
     )

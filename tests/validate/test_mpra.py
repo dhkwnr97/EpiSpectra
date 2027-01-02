@@ -10,13 +10,22 @@ from typing import Any
 import polars as pl
 import pytest
 
+from epispectra.config import load_config
 from epispectra.validate.metrics import calibration_table
 from epispectra.validate.mpra import load_mpra, match_counts, mpra_enrichment, mpra_table
 from epispectra.validate.report import InputLoader
 
 # The run fixtures of the integration tests.
 from tests.integration.conftest import fake_cfg, genome_path, offline_cfg, with_fake
-from tests.validate.helpers import noisy_run, prepare, table, validate
+from tests.validate.helpers import (
+    LOG,
+    move_bundle,
+    noisy_run,
+    prepare,
+    record,
+    table,
+    validate,
+)
 
 __all__ = ["fake_cfg", "genome_path", "offline_cfg", "with_fake"]
 
@@ -147,8 +156,14 @@ def _section(run: Path, **changes: object) -> dict[str, object]:
     return {"mpra": "mpra.tsv", "columns": {"variant_id": "id"}, "cell_types": None, "runs": [str(run)], **changes}
 
 
+def _prepare(run: Path, **changes: object) -> None:
+    """The spec, with the frozen files of the bundle of ``run``."""
+    bundle = load_config(run / "config.resolved.yaml").reference.bundle
+    prepare(Path.cwd(), bundle=bundle, v4=_section(run, **changes))
+
+
 def test_v4_report_counts_every_variant_of_the_windows(run):
-    prepare(Path.cwd(), v4=_section(run))
+    _prepare(run)
     result = validate("v4")
     assert result.exit_code == 0, result.stderr
     bins = table("v4_bins")
@@ -164,6 +179,7 @@ def test_v4_report_counts_every_variant_of_the_windows(run):
     assert int(notes["MPRA variants matched nothing"]) == 0
     assert not Path("out/acceptance.tsv").exists()
     assert not Path("out/v4_bins_holdout.tsv").exists()
+    assert notes["run 1: bundle"] == "its frozen files are the pre-registered ones"
 
 
 @pytest.mark.parametrize(
@@ -177,7 +193,7 @@ def test_v4_report_counts_every_variant_of_the_windows(run):
     ],
 )
 def test_v4_refuses(run, changes, message):
-    prepare(Path.cwd(), v4=_section(run, **changes))
+    _prepare(run, **changes)
     result = validate("v4")
     assert result.exit_code == 2, result.output
     assert message in result.stderr
@@ -186,7 +202,43 @@ def test_v4_refuses(run, changes, message):
 
 def test_v4_a_bad_value_is_a_usage_error(run):
     Path("mpra.tsv").write_bytes(b"id\temvar\tcell_type\nchr2:1:A:G\tmaybe\tK562\n")
-    prepare(Path.cwd(), v4=_section(run))
+    _prepare(run)
     result = validate("v4")
     assert result.exit_code == 2, result.output
     assert "maybe" in result.stderr
+
+
+@pytest.mark.parametrize(
+    ("row", "message"),
+    [
+        ("rs123\t1\tK562", "rs123"),
+        ("chr2:1:A:G\tmaybe\tK562", "maybe"),
+        ("chr8:1:A:G\tmaybe\tK562", "maybe"),  # a held-out row is no later surprise either
+    ],
+)
+def test_v4_a_bad_table_spends_no_use_of_the_holdout(run, row, message):
+    _prepare(run)
+    record()
+    Path("mpra.tsv").write_bytes(f"id\temvar\tcell_type\n{row}\n".encode())
+    result = validate("v4", "--holdout")
+    assert result.exit_code == 2, result.output
+    assert message in result.stderr
+    assert not LOG.exists()
+    assert not Path("out").exists()
+
+
+def test_v4_refuses_a_run_whose_bundle_differs_from_the_pre_registered_files(run):
+    _prepare(run)
+    Path("ag_transform.json").write_bytes(b'{"schema": 2}\n')
+    result = validate("v4")
+    assert result.exit_code == 2, result.output
+    assert "v4: ag_transform.json of the bundle differs" in result.stderr
+    assert not Path("out").exists()
+
+
+def test_v4_says_when_the_bundle_of_a_run_cannot_be_compared(run):
+    _prepare(run)
+    move_bundle(run)
+    result = validate("v4")
+    assert result.exit_code == 0, result.stderr
+    assert "could not be compared" in dict(table("v4_notes").iter_rows())["run 1: bundle"]
