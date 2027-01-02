@@ -61,13 +61,17 @@ These are the weights that the posterior was computed with. A weight is added to
 | Check | Count | Of |
 | --- | --- | --- |
 | Loci whose top variant differs from that under the uniform prior | {{ diagnostics.prior_changed_top }} | {{ diagnostics.n_loci }} |
-| Loci whose top variant changes when the prior weights are multiplied by {{ diagnostics.sensitivity.theta.factors | join(' or ') }} | {{ diagnostics.theta_sensitive }} | {{ diagnostics.n_loci }} |
-| Loci whose top variant changes when W is multiplied by {{ diagnostics.sensitivity.w.factors | join(' or ') }} | {{ diagnostics.w_sensitive }} | {{ diagnostics.n_loci }} |
+| Loci whose top variant changes when the prior weights are multiplied by {{ diagnostics.sensitivity.theta.factors | join(' or ') }} | {{ diagnostics.theta_sensitive }} | {{ diagnostics.n_single_signal }} |
+| Loci whose top variant changes when W is multiplied by {{ diagnostics.sensitivity.w.factors | join(' or ') }} | {{ diagnostics.w_sensitive }} | {{ diagnostics.n_single_signal }} |
 | Loci with a large bound on the posterior mass outside the candidates | {{ diagnostics.coverage_low }} | {{ diagnostics.n_loci }} |
 | Loci with a lowered candidate coverage | {{ diagnostics.coverage_lowered }} | {{ diagnostics.n_loci }} |
 | Candidates without an AlphaGenome score | {{ diagnostics.n_missing }} | {{ diagnostics.n_candidates }} |
 
 Largest bound on the posterior mass outside the candidates of a locus: {{ diagnostics.max_bound | pip }}
+{% if susie_run %}
+
+{{ diagnostics.n_loci - diagnostics.n_single_signal }} of the loci {{ 'was' if diagnostics.n_loci - diagnostics.n_single_signal == 1 else 'were' }} fitted with SuSiE for several signals. The checks of W and of the prior weights are defined for a single signal and are made on the other loci only. For a SuSiE locus the bound is the largest share of an effect's posterior outside the candidates. Comparisons with the uniform prior assume a single signal on that side, so on a locus with several signals they also differ where the prior did nothing.
+{% endif %}
 
 ## Flags of the cards
 

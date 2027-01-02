@@ -5,6 +5,7 @@
 {% set outside = context.in_ccre is given and not context.in_ccre %}
 {% set raising = stat.trait_increasing_allele %}
 {% set alleles = card.variant_id.split(':')[2:] %}
+{% set susie = 'effect' in card.ledger %}
 {% set rules = {
   'coding': 'The variant lies in the coding sequence of a protein-coding gene.',
   'splicing': 'The variant lies at a splice site, or its predicted effect on splicing is strong.',
@@ -42,6 +43,13 @@ Rule of this class: {{ rules[card.mechanism_class] }} Thresholds: a strong effec
 | Variants in the credible set | {{ stat.cs95_size | whole }} | {{ stat.cs95_size_uniform | whole }} |
 
 The values with the prior are computed among the candidates of the locus, the uniform ones among all variants of its window.
+{% if susie %}
+
+This locus was fitted with SuSiE for several signals: the PIP combines the effects, and the credible set is the union of their sets. The uniform-prior values assume a single signal.
+{% if card.ledger.effect is not given %}
+No effect with a signal was found at this locus, so every PIP is 0.
+{% endif %}
+{% endif %}
 
 {% if stat.effect_allele is given %}
 - z: {{ stat.z | two }}, for the effect allele {{ stat.effect_allele }}
@@ -49,7 +57,8 @@ The values with the prior are computed among the candidates of the locus, the un
 - Absolute z: {{ (stat.z | abs) | two }}; the effect allele or the sign is not known
 {% endif %}
 - p: {{ stat.neg_log10_p | p_value }}
-- Log Bayes factor: {{ stat.log_bf | two }} nats
+- Log Bayes factor: {{ stat.log_bf | two }} nats{% if susie %}{{ ', of effect ' ~ card.ledger.effect if card.ledger.effect is given else ', of the effect with the largest alpha' }}{% endif %}
+
 - Trait-increasing allele: {{ raising | cell }}
 {% if raising is given and 'direction_ambiguous' in card.flags.list %}
 
@@ -61,7 +70,7 @@ The two alleles are complementary and the allele frequency does not settle the s
 | Term | Annotation value | Nats | log10 |
 | --- | --- | --- | --- |
 {% for term in card.ledger.terms %}
-| {{ term_names[term.name] }} | {{ term.value | three if term.value is given else '-' }} | {{ term.nat | two }} | {{ term.log10 | two }} |
+| {{ ('Total: natural log of alpha in ' ~ ('effect ' ~ card.ledger.effect if card.ledger.effect is given else 'the effect with the largest alpha')) if susie and term.name == 'total' else term_names[term.name] }} | {{ term.value | three if term.value is given else '-' }} | {{ term.nat | two }} | {{ term.log10 | two }} |
 {% endfor %}
 
 The terms add up to the total. They split the posterior of the model into parts; they are not measured causal contributions.
@@ -77,7 +86,7 @@ This variant has no AlphaGenome score of its own. The annotation values of ag_im
 {% set other = card.ledger.next_variant %}
 Compared with {{ other.variant_id }} (rank {{ other.rank | whole }}): the log Bayes factor differs by {{ other.log_bf_diff | two }} nats and the prior terms by {{ other.prior_diff | two }} nats. The posterior ratio of this variant to that one is {{ other.log_posterior_diff | ratio }}.
 {% else %}
-Compared with the next variant: No data. This variant is the only candidate of the locus.
+Compared with the next variant: No data. This variant is the only candidate of the {{ 'effect' if susie else 'locus' }}.
 {% endif %}
 
 ## 3. Molecular effect

@@ -155,6 +155,33 @@ M5_LOCI: tuple[str, ...] = (
     "theta_stable",
     "flags",
 )
+# What a run with ``finemap.method: susie_rss`` adds. ``m5_posterior`` then has one more column,
+# ``effect`` (1 to L of susieR, null on the single-signal path and for a locus where no effect
+# was found): ``log_bf``, ``log_z_locus``, ``log_alpha`` and ``alpha`` are those of the effect,
+# and ``pip`` combines the effects. ``alpha_uniform``, ``in_cs95_uniform`` and what is derived
+# from them stay the single-signal values of ``m1_bf``. The columns of ``m5_loci`` below are
+# null for a locus on the single-signal path.
+M5_LOCI_SUSIE: tuple[str, ...] = (
+    "ld_z_lambda",
+    "alpha_outside_max",
+    "n_effects",
+    "n_no_ld",
+    "n_no_direction",
+    "alpha_max_abs_diff",
+)
+# Per kept effect, the candidates and the members of its credible set. ``in_cs`` is membership
+# in that set, which counts in ``m5_posterior`` only with a ``cs_purity`` of 0.5 or more.
+M5_EFFECTS: tuple[str, ...] = (
+    "locus_id",
+    "effect",
+    "variant_id",
+    "lbf",
+    "log_z",
+    "log_alpha",
+    "alpha",
+    "in_cs",
+    "cs_purity",
+)
 
 
 def validate_columns(df: pl.DataFrame, required: Sequence[str], name: str) -> None:

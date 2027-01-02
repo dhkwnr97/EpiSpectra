@@ -192,6 +192,16 @@ def locus_sample_size(n: pl.Series, n_total: float | None) -> int | None:
     return None if size is None else round(size)
 
 
+def ld_inputs(ld_dir: Path, locus_ids: Sequence[str]) -> dict[str, Path]:
+    """The LD files that there are, by the name under which a stage record holds their hash.
+
+    They are hashed whole, as the other large input files of a run are, so that ``--resume``
+    sees a file that was added, changed or removed.
+    """
+    paths = {locus_id: ld_path(ld_dir, locus_id) for locus_id in locus_ids}
+    return {f"ld/{locus_id}": path for locus_id, path in paths.items() if path.is_file()}
+
+
 @dataclass(frozen=True)
 class AlignedLocus:
     """One locus as susieR sees it, in the order of its LD file."""

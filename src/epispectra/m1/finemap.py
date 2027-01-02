@@ -1,9 +1,15 @@
 """Bayes factors with the uniform-prior posterior, and pass 1, which selects the candidates.
 
 Stage ``m1_bf`` needs M0 only. Stage ``m1_pass1`` also needs the local annotations of M3
-and M4.
+and M4. With ``finemap.method: susie_rss`` pass 1 chooses the candidates of a locus from a
+SuSiE fit under the local prior, and a locus whose LD matrix does not cover it takes the
+single-signal path with the flag ``ld_missing``. A dry run reads no LD matrix and estimates
+every locus by the single-signal rule.
 """
 
+import hashlib
+import json
+from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -13,13 +19,21 @@ from numpy.typing import NDArray
 
 from epispectra.bundle.manifest import identity_files
 from epispectra.bundle.reader import Bundle
-from epispectra.config import FinemapConfig, SequenceConfig, config_hash
+from epispectra.config import Config, FinemapConfig, SequenceConfig, config_hash
 from epispectra.core.abf import TraitType, default_w, log_abf
 from epispectra.core.candidates import coverage_for_budget, excluded_mass_bound, select_candidates
 from epispectra.core.posterior import log_posterior, prior_score
 from epispectra.core.theta import LOCAL, Theta
 from epispectra.m1.loci import LOCI_COLUMNS, assign_variants, define_loci
-from epispectra.pipeline import RunContext
+from epispectra.m1.susie_path import (
+    AlignedLocus,
+    LdCoverageError,
+    fit_locus,
+    ld_inputs,
+    load_aligned,
+    locus_sample_size,
+)
+from epispectra.pipeline import RunContext, UsageError
 from epispectra.provenance import StageRecord, make_stage_record, sha256_file
 from epispectra.schemas import M0_VARIANTS, M1_LOCI, M1_VARIANTS
 
@@ -35,6 +49,9 @@ VARIANTS_OUTPUT = "m1_variants.parquet"
 PASS1_LOCI_OUTPUT = "m1_loci.parquet"
 # A locus whose excluded_mass_bound is above this gets the flag ``coverage_low``.
 COVERAGE_LOW = 0.05
+# Loads the aligned LD matrix of a locus, given its rows in the window table; None for a
+# locus that takes the single-signal path.
+LdLoader = Callable[[str, slice], AlignedLocus | None]
 
 
 def resolve_w(cfg: FinemapConfig, trait_type: TraitType) -> float:
@@ -67,8 +84,11 @@ def inputs(ctx: RunContext) -> dict[str, Path]:
 
 def run_bf(ctx: RunContext) -> StageRecord:
     """Write ``m1_loci_def.parquet`` and ``m1_bf.parquet`` and return the record."""
-    if ctx.cfg.finemap.method == "susie_rss":
-        raise RuntimeError('finemap.method "susie_rss" needs the susie extra')
+    if ctx.cfg.finemap.method == "susie_rss" and ctx.cfg.finemap.ld_dir is None:
+        raise RuntimeError(
+            'finemap.method "susie_rss" needs finemap.ld_dir, the directory of the LD matrices, '
+            "and R with the package susieR"
+        )
     started = datetime.now(UTC)
     input_hashes = {name: sha256_file(path) for name, path in inputs(ctx).items()}
     variants = ctx.read("m0_variants.parquet", M0_VARIANTS)
@@ -146,12 +166,49 @@ def join_local(context: pl.DataFrame, links: pl.DataFrame) -> pl.DataFrame:
     )
 
 
+def _picks(
+    slices: dict[str, slice],
+    log_bf: NDArray[np.float64],
+    a: NDArray[np.float64],
+    weights: NDArray[np.float64],
+    alpha: NDArray[np.float64],
+    susie: LdLoader | None,
+    warnings: list[str] | None,
+) -> tuple[dict[str, tuple[NDArray[np.int64], NDArray[np.float64]]], set[str]]:
+    """Of each locus, what its candidates are chosen from: rows of the window table and
+    their posterior, with one row for each effect of a SuSiE fit. The second value names
+    the loci that ``susie`` has no LD matrix for."""
+    picks: dict[str, tuple[NDArray[np.int64], NDArray[np.float64]]] = {}
+    missing: set[str] = set()
+    for locus_id, rows in slices.items():
+        at = np.arange(rows.start, rows.stop)
+        aligned = None if susie is None else susie(locus_id, rows)
+        if aligned is None:
+            picks[locus_id] = at, alpha[rows]
+            if susie is not None:
+                missing.add(locus_id)
+            continue
+        at = at[aligned.rows]
+        score = prior_score(a[at], weights)
+        fit = fit_locus(aligned, score, locus_id)
+        if not fit.converged and warnings is not None:
+            warnings.append(f"locus {locus_id}: susie_rss did not converge in pass 1")
+        if fit.keep.any():
+            picks[locus_id] = at, np.exp(fit.log_alpha[fit.keep])
+        else:
+            picks[locus_id] = at, np.exp(log_posterior(log_bf[at], score)[0])
+    return picks, missing
+
+
 def pass1(
     bf: pl.DataFrame,
     local: pl.DataFrame,
     theta: Theta,
     seq: SequenceConfig,
     loci: pl.DataFrame,
+    *,
+    susie: LdLoader | None = None,
+    warnings: list[str] | None = None,
 ) -> tuple[pl.DataFrame, pl.DataFrame]:
     """The ``M1_VARIANTS`` and ``M1_LOCI`` tables: first posterior and candidates.
 
@@ -168,6 +225,13 @@ def pass1(
 
     With scope "all" every variant is a candidate; more variants than ``max_lookups`` are
     a ``ValueError`` unless the backend is "none".
+
+    With ``susie``, a locus that it gives an LD matrix for is fitted with SuSiE under the
+    local prior. Its candidates are the union of the credible sets of its effects at the
+    candidate coverage, or, when no effect is found, chosen as on the single-signal path;
+    variants that the LD matrix does not cover are never among them. A locus that it gives
+    None for gets the flag ``ld_missing``. ``alpha_pass1`` is the single-signal posterior on
+    both paths. ``warnings`` collects the fits that did not converge.
     """
     kept = loci.filter(pl.col("status") == "kept")
     slices = locus_slices(bf)
@@ -188,23 +252,35 @@ def pass1(
     for rows in slices.values():
         alpha[rows] = np.exp(log_posterior(log_bf[rows], prior_score(a[rows], weights))[0])
 
-    chosen = np.ones(bf.height, dtype=np.bool_)
+    picks, missing = _picks(slices, log_bf, a, weights, alpha, susie, warnings)
+
+    chosen = np.zeros(bf.height, dtype=np.bool_)
     coverage, lowered = 1.0, False
-    if not take_all:
+    if take_all:
+        for at, _ in picks.values():
+            chosen[at] = True
+    else:
         cap = seq.max_candidates_per_locus
         coverage = coverage_for_budget(
-            [alpha[rows] for rows in slices.values()], seq.candidate_coverage, cap, seq.max_lookups
+            [values for _, values in picks.values()], seq.candidate_coverage, cap, seq.max_lookups
         )
         lowered = coverage < seq.candidate_coverage
-        for rows in slices.values():
-            chosen[rows] = select_candidates(alpha[rows], coverage, cap)
+        for at, values in picks.values():
+            chosen[at] = select_candidates(values, coverage, cap)
 
     r = 0.0 if seq.backend == "none" else theta.lookup_sum()
     order = [slices[locus_id] for locus_id in kept["locus_id"]]
-    bounds = [excluded_mass_bound(mass_outside(alpha[rows], chosen[rows]), r) for rows in order]
+    bounds = [
+        excluded_mass_bound(
+            max(mass_outside(row, chosen[at]) for row in np.atleast_2d(values)), r
+        )
+        for at, values in (picks[locus_id] for locus_id in kept["locus_id"])
+    ]
     flags = [
-        ["coverage_low"] * (bound > COVERAGE_LOW) + ["coverage_lowered"] * lowered
-        for bound in bounds
+        ["coverage_low"] * (bound > COVERAGE_LOW)
+        + ["coverage_lowered"] * lowered
+        + ["ld_missing"] * (locus_id in missing)
+        for locus_id, bound in zip(kept["locus_id"], bounds, strict=True)
     ]
     variant_table = bf.with_columns(
         pl.Series("alpha_pass1", alpha, dtype=pl.Float64),
@@ -225,9 +301,61 @@ def pass1(
     return variant_table, locus_table
 
 
+def window_statistics(m1_rows: pl.DataFrame, m0: pl.DataFrame) -> pl.DataFrame:
+    """What SuSiE needs of the variants of a window table, in its order."""
+    return m1_rows.select("variant_id").join(
+        m0.select("variant_id", "z", "ea_is_alt", "n", "flags"),
+        on="variant_id",
+        how="left",
+        validate="1:1",
+        maintain_order="left",
+    )
+
+
+def ld_loader(ctx: RunContext, window: pl.DataFrame, loci: pl.DataFrame, problems: list[str]) -> LdLoader:
+    """The loader of the LD matrices of a run. ``window`` is ``window_statistics`` of all
+    loci and ``loci`` holds their ``locus_id`` and ``lead_variant``. A locus that its LD
+    file does not cover is logged, added to ``problems`` and given None.
+    """
+    ld_dir = ctx.cfg.finemap.ld_dir
+    assert ld_dir is not None  # checked before the run
+    leads = dict(loci.select("locus_id", "lead_variant").iter_rows())
+
+    def load(locus_id: str, rows: slice) -> AlignedLocus | None:
+        try:
+            return load_aligned(
+                ld_dir, locus_id, window[rows], leads[locus_id], ctx.cfg.input.n_total
+            )
+        except LdCoverageError as error:
+            problem = f"locus {locus_id}: not covered by its LD file, {error}"
+            ctx.log.warning("%s", problem)
+            problems.append(problem)
+            return None
+
+    return load
+
+
+def _check_sample_sizes(window: pl.DataFrame, slices: dict[str, slice], n_total: float | None) -> None:
+    for locus_id, rows in slices.items():
+        if locus_sample_size(window[rows]["n"], n_total) is None:
+            raise UsageError(
+                f'finemap.method "susie_rss" needs a sample size: locus {locus_id} has none, '
+                "give input.n_total (the total of cases and controls) or a column of n"
+            )
+
+
+def made_by_dry_run(ctx: RunContext) -> bool:
+    """Whether the record of pass 1 says that a dry run of the susie_rss path made it."""
+    path = ctx.path(f"stages/{PASS1_STAGE}.json")
+    try:
+        return bool(json.loads(path.read_text(encoding="utf-8"))["counts"].get("dry_run"))
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return False
+
+
 def pass1_inputs(ctx: RunContext) -> dict[str, Path]:
     """The files that pass 1 depends on."""
-    return {
+    files = {
         "m1_bf": ctx.path(BF_OUTPUT),
         "m1_loci_def": ctx.path(LOCI_OUTPUT),
         "m0_variants": ctx.path("m0_variants.parquet"),
@@ -235,6 +363,23 @@ def pass1_inputs(ctx: RunContext) -> dict[str, Path]:
         "m4_variant": ctx.path("m4_variant.parquet"),
         **identity_files(ctx.cfg.reference.bundle),
     }
+    cfg = ctx.cfg.finemap
+    if cfg.method == "susie_rss" and cfg.ld_dir is not None and ctx.path(LOCI_OUTPUT).is_file():
+        loci = pl.read_parquet(ctx.path(LOCI_OUTPUT)).filter(pl.col("status") == "kept")
+        files |= ld_inputs(cfg.ld_dir, loci["locus_id"].to_list())
+    return files
+
+
+def _pass1_hash(cfg: Config, dry_run: bool) -> str:
+    """The config hash of the record of pass 1.
+
+    A dry run of the susie_rss path estimates the candidates without the LD matrices. Its
+    record gets another hash, so that ``--resume`` does not take it for that of a run.
+    """
+    digest = config_hash(cfg, PASS1_SECTIONS)
+    if cfg.finemap.method != "susie_rss" or not dry_run:
+        return digest
+    return hashlib.sha256(f"{digest}:dry_run".encode()).hexdigest()
 
 
 def run_pass1(ctx: RunContext) -> StageRecord:
@@ -244,12 +389,25 @@ def run_pass1(ctx: RunContext) -> StageRecord:
     """
     started = datetime.now(UTC)
     input_hashes = {name: sha256_file(path) for name, path in pass1_inputs(ctx).items()}
+    bf = ctx.read(BF_OUTPUT, BF_COLUMNS)
+    definitions = ctx.read(LOCI_OUTPUT, LOCI_COLUMNS)
+    warnings: list[str] = []
+    susie, counts = None, dict[str, int]()
+    if ctx.cfg.finemap.method == "susie_rss":
+        window = window_statistics(bf, ctx.read("m0_variants.parquet", M0_VARIANTS))
+        _check_sample_sizes(window, locus_slices(bf), ctx.cfg.input.n_total)
+        if ctx.dry_run:
+            counts["dry_run"] = 1
+        else:
+            susie = ld_loader(ctx, window, definitions, warnings)
     variants, loci = pass1(
-        ctx.read(BF_OUTPUT, BF_COLUMNS),
+        bf,
         read_local(ctx),
         Bundle(ctx.cfg.reference.bundle).theta_frozen(),
         ctx.cfg.sequence,
-        ctx.read(LOCI_OUTPUT, LOCI_COLUMNS),
+        definitions,
+        susie=susie,
+        warnings=warnings,
     )
     ctx.write(VARIANTS_OUTPUT, variants, M1_VARIANTS)
     ctx.write(PASS1_LOCI_OUTPUT, loci, M1_LOCI)
@@ -257,9 +415,10 @@ def run_pass1(ctx: RunContext) -> StageRecord:
         PASS1_STAGE,
         ctx.run_dir,
         input_hashes=input_hashes,
-        config_hash=config_hash(ctx.cfg, PASS1_SECTIONS),
+        config_hash=_pass1_hash(ctx.cfg, ctx.dry_run),
         outputs=[VARIANTS_OUTPUT, PASS1_LOCI_OUTPUT],
         rows={VARIANTS_OUTPUT: variants.height, PASS1_LOCI_OUTPUT: loci.height},
-        warnings=[],
+        warnings=warnings,
         started=started,
+        counts=counts,
     )

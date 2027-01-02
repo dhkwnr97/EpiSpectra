@@ -152,7 +152,8 @@ def render_locus_report(locus_id: str, cards: Sequence[Mapping[str, Any]], t: Ru
         level=t.credible_level,
         shared=shared,
         class_note=CLASS_NOTE,
-        flag_text=mechanism.FLAG_TEXT,
+        flag_text=mechanism.ALL_FLAG_TEXT,
+        susie=locus.get("n_effects") is not None,
         **_notices(cards, t),
     )
 
@@ -208,6 +209,8 @@ def _diagnostics(t: RunTables) -> dict[str, Any]:
 
     return {
         "n_loci": loci.height,
+        # The checks of W and of the weights are made on the single-signal loci only.
+        "n_single_signal": loci["theta_stable"].count(),
         "n_candidates": t.posterior.height,
         "n_missing": int(t.m2_variant["backend_missing"].sum()),
         "prior_changed_top": int(loci["prior_changed_top"].sum()),
@@ -231,6 +234,7 @@ def render_summary(
     """
     raised = Counter(name for card in cards for name in card["flags"]["list"])
     stages = manifest["stages"]
+    susie_run = "n_effects" in t.loci.columns
     lookup = t.theta.get("lookup") or {}
     return _render(
         "summary.md.j2",
@@ -242,8 +246,12 @@ def render_summary(
         weights=_theta_rows(t.theta),
         eb_lookup_notice=EB_LOOKUP_NOTICE if lookup.get("used") == "eb" else None,
         diagnostics=_diagnostics(t),
-        flags=[(name, raised[name]) for name in mechanism.FLAGS],
-        flag_text=mechanism.FLAG_TEXT,
+        flags=[
+            (name, raised[name])
+            for name in (*mechanism.FLAGS, *(mechanism.PATH_FLAGS if susie_run else ()))
+        ],
+        flag_text=mechanism.ALL_FLAG_TEXT,
+        susie_run=susie_run,
         groups=t.groups,
         enrichment=t.enrichment.rows(named=True),
         manifest=manifest,

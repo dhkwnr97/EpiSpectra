@@ -86,6 +86,7 @@ class RunContext:
     run_dir: Path
     log: logging.Logger
     secrets: tuple[str, ...] = ()
+    dry_run: bool = False
     written: list[str] = field(default_factory=list[str])
 
     def path(self, name: str) -> Path:
@@ -200,7 +201,7 @@ def run_pipeline(
     recorded in its stage record and in the manifest, and raised again.
     """
     selected = _select_stages(stages, dry_run)
-    bundle_info = _check_inputs(cfg)
+    bundle_info = _check_inputs(cfg, dry_run)
     # Imported here: the stage modules import this one.
     from epispectra.m2 import lookup
 
@@ -212,7 +213,7 @@ def run_pipeline(
     key = os.environ.get(API_KEY_ENV)
     secrets = (key,) if key else ()
     with _run_log(run_dir, secrets) as log:
-        ctx = RunContext(cfg, run_dir, log, secrets)
+        ctx = RunContext(cfg, run_dir, log, secrets, dry_run)
         log.info("run %s %s", run_dir.name, "resumed" if resume else "started")
         try:
             with atomic_path(ctx.path(_RESOLVED_CONFIG)) as temporary:
@@ -297,7 +298,7 @@ def dry_run_report(ctx: RunContext) -> dict[str, Any]:
     n_candidates = int(variants["is_candidate"].sum())
     lookups = 0 if ctx.cfg.sequence.backend == "none" else n_candidates
     measured = _measured_rate(ctx.cfg.runtime.cache_dir)
-    return {
+    report: dict[str, Any] = {
         "n_loci": n_loci,
         "n_window_variants": variants.height,
         "n_candidates": n_candidates,
@@ -305,6 +306,25 @@ def dry_run_report(ctx: RunContext) -> dict[str, Any]:
         "hours_low": lookups / (measured or _FAST_RATE) / 3600,
         "hours_high": lookups / (measured or _SLOW_RATE) / 3600,
     }
+    ld_dir = ctx.cfg.finemap.ld_dir
+    if ctx.cfg.finemap.method == "susie_rss" and ld_dir is not None:
+        report["ld_files"] = _ld_files(ld_dir, ctx.read("m1_loci.parquet", M1_LOCI))
+    return report
+
+
+def _ld_files(ld_dir: Path, loci: pl.DataFrame) -> list[dict[str, Any]]:
+    """Of each locus, its BED interval, where its LD matrix is looked for and whether it is there."""
+    return [
+        {
+            "locus_id": locus_id,
+            "chrom": chrom,
+            "start": start,
+            "end": end,
+            "path": (ld_dir / f"{locus_id}.npz").as_posix(),
+            "exists": (ld_dir / f"{locus_id}.npz").is_file(),
+        }
+        for locus_id, chrom, start, end in loci.select("locus_id", "chrom", "start", "end").iter_rows()
+    ]
 
 
 def _measured_rate(cache_dir: Path) -> float | None:
@@ -340,7 +360,21 @@ def _select_stages(stages: Sequence[str] | None, dry_run: bool) -> list[str]:
     return [name for name in possible if stages is None or name in stages]
 
 
-def _check_inputs(cfg: Config) -> dict[str, object]:
+def _check_susie(cfg: Config, dry_run: bool) -> None:
+    """What the ``susie_rss`` path needs of the config. A dry run needs no LD files yet."""
+    if cfg.prior.mode == "eb":
+        raise UsageError(
+            'prior.mode "eb" cannot be used with finemap.method "susie_rss": eb estimates the '
+            "weights from single-signal marginal likelihoods"
+        )
+    ld_dir = cfg.finemap.ld_dir
+    if ld_dir is None:
+        raise UsageError('finemap.ld_dir: finemap.method "susie_rss" needs it')
+    if not dry_run and not ld_dir.is_dir():
+        raise UsageError(f"finemap.ld_dir: no such directory: {ld_dir}")
+
+
+def _check_inputs(cfg: Config, dry_run: bool) -> dict[str, object]:
     """Check what the run reads before any work; return the manifest entries of the bundle."""
     files = {"input.sumstats": cfg.input.sumstats, "reference.genome": cfg.reference.genome}
     if cfg.input.build == "hg19" and cfg.reference.chain is not None:
@@ -348,6 +382,8 @@ def _check_inputs(cfg: Config) -> dict[str, object]:
     for key, path in files.items():
         if not path.is_file():
             raise UsageError(f"{key}: no such file: {path}")
+    if cfg.finemap.method == "susie_rss":
+        _check_susie(cfg, dry_run)
     # Imported here: the panel estimation, which imports this module, must not load M2.
     from epispectra.m2.transform import load_ag_transform
 

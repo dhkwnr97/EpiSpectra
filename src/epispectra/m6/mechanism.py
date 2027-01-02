@@ -59,6 +59,13 @@ FLAG_TEXT: dict[str, str] = {
     "theta_sensitive": "The top variant changes when the prior weights are halved or doubled.",
 }
 
+# Flags that only an optional path raises, after those of the table above.
+PATH_FLAGS: tuple[str, ...] = ("ld_missing",)  # of finemap.method "susie_rss"
+PATH_FLAG_TEXT: dict[str, str] = {
+    "ld_missing": "No LD matrix covered this locus, so a single signal was assumed.",
+}
+ALL_FLAG_TEXT: dict[str, str] = FLAG_TEXT | PATH_FLAG_TEXT
+
 # The biosample of a TF hit whose track names none.
 _UNKNOWN_BIOSAMPLE = "unknown"
 
@@ -203,9 +210,9 @@ def card_flags(
     groups_resolved: bool,
     thr: Thresholds,
 ) -> list[str]:
-    """The flags of a card, in the order of ``FLAGS``.
+    """The flags of a card, in the order of ``FLAGS`` and then ``PATH_FLAGS``.
 
-    Of ``variant_flags`` and ``locus_flags`` only the names in ``FLAGS`` are taken.
+    Of ``variant_flags`` and ``locus_flags`` only the names in those two are taken.
     ``ag_ref_discordant`` is None for a variant that was not compared.
     """
     raised = {*variant_flags, *locus_flags}
@@ -217,4 +224,4 @@ def card_flags(
         "link_fallback": link_fallback,
     }
     raised.update(name for name, holds in found.items() if holds)
-    return [name for name in FLAGS if name in raised]
+    return [name for name in (*FLAGS, *PATH_FLAGS) if name in raised]

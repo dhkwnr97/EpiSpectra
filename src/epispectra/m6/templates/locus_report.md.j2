@@ -6,6 +6,13 @@
 - Candidates: {{ locus.n_candidates | whole }}
 - Posterior share of the candidates after the first pass: {{ locus.coverage | three }}
 - Upper bound on the posterior mass outside the candidates: {{ locus.excluded_mass_bound | pip }}
+{% if susie %}
+- Effects with a signal (SuSiE): {{ locus.n_effects | whole }}
+- Variants of the window without LD or without an effect direction: {{ locus.n_no_ld | whole }} and {{ locus.n_no_direction | whole }}
+- Mismatch of the LD matrix and z (estimate_s_rss): {{ locus.ld_z_lambda | three }}
+
+This locus was fitted with SuSiE for several signals. A PIP combines the effects, the credible set with the prior is the union of the sets of the effects, and the bound above is the largest share of an effect's posterior outside the candidates. The uniform-prior values assume a single signal.
+{% endif %}
 
 ## Credible sets
 
@@ -19,13 +26,20 @@
 
 ## Candidates
 
-| Rank | Variant | PIP | Uniform PIP | Log BF |{% for name in annotations %} {{ name }} |{% endfor %} Mechanism class | First gene |
-| --- | --- | --- | --- | --- |{% for name in annotations %} --- |{% endfor %} --- | --- |
+| Rank | Variant | PIP | Uniform PIP | Log BF |{% for name in annotations %} {{ name }} |{% endfor %} Mechanism class | First gene |{% if susie %} Effect |{% endif %}
+
+| --- | --- | --- | --- | --- |{% for name in annotations %} --- |{% endfor %} --- | --- |{% if susie %} --- |{% endif %}
+
 {% for row in candidates %}
-| {{ row.rank }} | {{ row.variant_id }} | {{ row.pip | pip }} | {{ row.alpha_uniform | pip }} | {{ row.log_bf | two }} |{% for name in annotations %} {{ row['contrib_' ~ name] | two }} |{% endfor %} {{ row.mechanism_class if row.mechanism_class is given else '' }} | {{ row.gene | cell }} |
+| {{ row.rank }} | {{ row.variant_id }} | {{ row.pip | pip }} | {{ row.alpha_uniform | pip }} | {{ row.log_bf | two }} |{% for name in annotations %} {{ row['contrib_' ~ name] | two }} |{% endfor %} {{ row.mechanism_class if row.mechanism_class is given else '' }} | {{ row.gene | cell }} |{% if susie %} {{ row.effect if row.effect is given else '-' }} |{% endif %}
+
 {% endfor %}
 
+{% if susie %}
+The log Bayes factor and the prior terms are in nats and are those of the effect of the row. Their sum and the normalizer of that effect give the natural log of the variant's alpha in it.
+{% else %}
 The log Bayes factor and the prior terms are in nats. Their sum and the locus normalizer, {{ (-log_z_locus) | two }} nats, give the natural log of the PIP.
+{% endif %}
 
 Mechanism class: {{ class_note }} It is blank for a candidate without a card. First gene: the first of the variant's candidate target genes.
 

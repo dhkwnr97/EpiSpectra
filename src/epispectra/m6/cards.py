@@ -302,7 +302,12 @@ def _stat(
     }
 
 
-def _ledger(own: Mapping[str, Any], posterior: pl.DataFrame) -> dict[str, Any]:
+def _ledger(own: Mapping[str, Any], posterior: pl.DataFrame, susie: bool) -> dict[str, Any]:
+    """The terms of a variant's log posterior and the comparison with its neighbour.
+
+    For a locus fitted with SuSiE (``susie``) the terms are those of the variant's main
+    effect, and the neighbour is one of the same effect.
+    """
     terms: list[tuple[str, float | None, float]] = [
         ("log_bf", None, own["log_bf"]),
         *((name, own[name], own[f"contrib_{name}"]) for name in ANNOTATIONS),
@@ -310,8 +315,16 @@ def _ledger(own: Mapping[str, Any], posterior: pl.DataFrame) -> dict[str, Any]:
         ("total", None, own["log_alpha"]),
     ]
     # The next variant by rank; for a variant that is not the first, the one above it.
-    other_rank = 2 if own["rank"] == 1 else own["rank"] - 1
-    others = posterior.filter(pl.col("locus_id") == own["locus_id"], pl.col("rank") == other_rank)
+    of_locus = posterior.filter(pl.col("locus_id") == own["locus_id"])
+    if susie:  # by alpha within the effect: the terms of two effects do not compare
+        peers = of_locus.filter(pl.col("effect").eq_missing(pl.lit(own["effect"], pl.UInt32))).sort(
+            ["alpha", "variant_id"], descending=[True, False]
+        )
+        place = peers["variant_id"].to_list().index(own["variant_id"])
+        others = peers.slice(1 if place == 0 else place - 1, 1)
+    else:
+        other_rank = 2 if own["rank"] == 1 else own["rank"] - 1
+        others = of_locus.filter(pl.col("rank") == other_rank)
     compared = None
     if others.height:
         other = others.row(0, named=True)
@@ -325,7 +338,7 @@ def _ledger(own: Mapping[str, Any], posterior: pl.DataFrame) -> dict[str, Any]:
             # Null beyond the range of a float.
             "posterior_ratio": math.exp(difference) if abs(difference) < 700 else None,
         }
-    return {
+    return ({"effect": own["effect"]} if susie else {}) | {
         "source": ["m5_posterior.parquet"],
         "terms": [
             {"name": name, "value": value, "nat": nat, "log10": nat / math.log(10)}
@@ -479,7 +492,7 @@ def build_card(variant_id: str, t: RunTables) -> dict[str, Any]:
         "thresholds": {"strong": thr.strong, "impact": thr.impact, "active": thr.active},
         "other_sources": _OTHER_SOURCES,
         "stat": stat,
-        "ledger": _ledger(own, t.posterior),
+        "ledger": _ledger(own, t.posterior, locus.get("n_effects") is not None),
         "molecular": {
             "source": ["m2_variant.parquet", "m2_tracks.parquet"],
             **_top_tracks(tracks, flip),
@@ -522,7 +535,7 @@ def build_card(variant_id: str, t: RunTables) -> dict[str, Any]:
                 "m5_posterior.parquet",
             ],
             "list": flags,
-            "text": {name: mechanism.FLAG_TEXT[name] for name in flags},
+            "text": {name: mechanism.ALL_FLAG_TEXT[name] for name in flags},
         },
     }
     card = _finite(card)
