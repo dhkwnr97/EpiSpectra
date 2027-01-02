@@ -152,7 +152,8 @@ def test_the_notice_is_there_when_lookup_weights_are_estimated(fake_cfg_60_loci,
 
 def _assert_no_second_step(rd, source):
     t = _json(rd / "m5_theta.json")
-    assert t["used"] == "eb" and t["lookup"] is None and t["eb_include_lookup"] is False
+    assert t["used"] == "eb" and t["lookup"] is None
+    assert t["eb_include_lookup"] is True  # as configured
     assert t["source"] == {"local": "eb", "lookup": source}
     (warning,) = _warnings(rd)
     assert "eb_include_lookup has no effect" in warning

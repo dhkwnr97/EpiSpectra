@@ -33,6 +33,7 @@ from epispectra.core.diagnostics import (
     top_stable_under_theta,
     top_stable_under_w,
 )
+from epispectra.core.eb import start_offsets
 from epispectra.core.posterior import Ledger, credible_set, make_ledger
 from epispectra.core.theta import ANNOTATIONS, BOUNDS, LOCAL, LOOKUP, Theta, uniform_theta
 from epispectra.m1.finemap import (
@@ -385,7 +386,7 @@ def integrate(
     candidates = _candidate_table(m1_variants, m0, annot)
 
     is_candidate = m1_variants["is_candidate"].to_numpy()
-    before = np.concatenate([[0], np.cumsum(is_candidate, dtype=np.int64)])
+    before = start_offsets(is_candidate)
     alpha_uniform = m1_variants["alpha_uniform"].to_numpy()
     if mode == "uniform":
         alpha_local = alpha_uniform
@@ -520,7 +521,7 @@ def run(ctx: RunContext) -> StageRecord:
     )
     theta_json = result.theta_json | {"bundle_version": bundle.version, "backend": backend}
     if outcome is not None:
-        theta_json |= outcome_json(outcome, m1_loci.height, prior, seed)
+        theta_json |= outcome_json(outcome, m1_loci.height, cfg.prior, seed)
     ctx.write(POSTERIOR_OUTPUT, result.posterior, M5_POSTERIOR)
     ctx.write(LOCI_OUTPUT, result.loci, M5_LOCI)
     ctx.write_json(THETA_OUTPUT, theta_json)

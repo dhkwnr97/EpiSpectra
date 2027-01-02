@@ -47,6 +47,14 @@ class LocusBatch:
         return len(self.offsets) - 1
 
 
+def start_offsets(sizes: NDArray[np.int64] | NDArray[np.bool_]) -> NDArray[np.int64]:
+    """Where each part of the given size starts, and the total at the end.
+
+    For a mask this is the number of chosen rows before each row.
+    """
+    return np.concatenate([np.zeros(1, dtype=np.int64), np.cumsum(sizes, dtype=np.int64)])
+
+
 def concat_batches(batches: Sequence[LocusBatch]) -> tuple[LocusBatch, NDArray[np.int64]]:
     """Join batches with identical names; also return the batch index of every locus."""
     names = batches[0].names
@@ -56,7 +64,7 @@ def concat_batches(batches: Sequence[LocusBatch]) -> tuple[LocusBatch, NDArray[n
     joined = LocusBatch(
         log_bf=np.concatenate([batch.log_bf for batch in batches]),
         a=np.concatenate([batch.a for batch in batches]),
-        offsets=np.concatenate([np.zeros(1, dtype=np.int64), np.cumsum(sizes, dtype=np.int64)]),
+        offsets=start_offsets(sizes),
         names=names,
     )
     groups = np.repeat(np.arange(len(batches), dtype=np.int64), [b.n_loci for b in batches])

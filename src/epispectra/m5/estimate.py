@@ -29,6 +29,7 @@ from epispectra.core.eb import (
     fit_theta,
     log_marginals,
     resample_counts,
+    start_offsets,
 )
 from epispectra.core.posterior import log_posterior, prior_score
 from epispectra.core.theta import ANNOTATIONS, LOCAL, LOOKUP, Theta
@@ -49,13 +50,17 @@ _HELD_OUT = " and ".join(HOLDOUT_CHROMS)
 _REASONS = {
     "too_few_loci": f"fewer than {MIN_EB_LOCI} loci outside {_HELD_OUT}",
     "holdout_worse_than_uniform": "the estimate is worse than a uniform prior on the loci of "
-    f"{_HELD_OUT} (one-sided paired t-test, p < {HOLDOUT_ALPHA})",
+    f"{_HELD_OUT} (one-sided paired t-test, p < {HOLDOUT_ALPHA}), and than the frozen weights",
     "coverage_bound": f"excluded_mass_bound is above {COVERAGE_LOW} in more than "
     f"{_MAX_BOUND_OVER:.0%} of the loci",
 }
 # What the fits and the held-out scores are computed on, for m5_theta.json.
 _WINDOW_BASIS = "all window variants, local annotations only"
 _CANDIDATE_BASIS = "candidates only, all annotations"
+_HOLDOUT_USE = (
+    "the held-out loci are used to choose between the estimate and the frozen weights, "
+    "so that the score of the chosen weights is not an independent validation"
+)
 
 _Floats = NDArray[np.float64]
 _Used = Literal["eb", "fixed"]
@@ -77,7 +82,7 @@ class HoldoutTest:
     p: float | None  # lower tail
 
     @property
-    def worse(self) -> bool:
+    def significant(self) -> bool:
         if self.p is None:
             return self.mean_diff < -_TOLERANCE
         return self.p < HOLDOUT_ALPHA
@@ -147,7 +152,7 @@ def _take_loci(batch: LocusBatch, keep: NDArray[np.bool_]) -> LocusBatch:
     return LocusBatch(
         log_bf=batch.log_bf[rows],
         a=batch.a[rows],
-        offsets=np.concatenate([[0], np.cumsum(sizes[keep], dtype=np.int64)]),
+        offsets=start_offsets(sizes[keep]),
         names=batch.names,
     )
 
@@ -173,8 +178,7 @@ def _check_inputs(
         raise ValueError(f"{len(locus_chroms)} chromosomes for {window_local.n_loci} loci")
     if pass1_candidate.shape != window_local.log_bf.shape:
         raise ValueError("pass1_candidate must have one value per variant of window_local")
-    before = np.concatenate([[0], np.cumsum(pass1_candidate, dtype=np.int64)])
-    if not np.array_equal(before[window_local.offsets], cand.offsets):
+    if not np.array_equal(start_offsets(pass1_candidate)[window_local.offsets], cand.offsets):
         raise ValueError("cand does not hold the candidates of window_local, locus by locus")
 
 
@@ -221,6 +225,13 @@ def _paired_test(d: _Floats) -> HoldoutTest | None:
     return HoldoutTest(n, mean, se, t, n - 1, float(stdtr(n - 1, t)))
 
 
+def _replaced(holdout: dict[str, float] | None, test: HoldoutTest | None) -> bool:
+    """Whether the frozen weights take the place of an estimate after the held-out check."""
+    if holdout is None or test is None:
+        return False
+    return test.significant and holdout["fixed"] > holdout["eb"]
+
+
 def _estimate_lookup(
     cand: LocusBatch,
     held_out: NDArray[np.bool_],
@@ -236,7 +247,7 @@ def _estimate_lookup(
         "eb": fit.theta,
     }
     holdout, test = _compare(_take_loci(cand, held_out), "none", compared)
-    if test is not None and test.worse:
+    if _replaced(holdout, test):
         return LookupOutcome("fixed", "holdout_worse_than_none", fit, holdout, test)
     return LookupOutcome("eb", None, fit, holdout, test)
 
@@ -289,16 +300,17 @@ def estimate_eb(
 
     With ``cfg.eb_include_lookup`` and an estimate that passes the held-out check, a second
     step estimates the lookup weights on ``cand`` with the local weights held. These are
-    approximate. They are dropped for the frozen ones, and the local estimate is kept,
-    when they are worse than lookup weights of 0 on the held-out loci.
+    approximate. Their own held-out check is against lookup weights of 0, and the local
+    estimate is kept whatever its result is.
 
-    "Worse" is the result of a ``HoldoutTest`` at the level ``HOLDOUT_ALPHA``, so that an
-    estimate that is as good as weights of 0 within noise is kept. With fewer than two
-    held-out loci there is no test and the estimate is kept.
+    The held-out check replaces an estimate by the frozen weights if it is significantly
+    worse than weights of 0 (``HoldoutTest``) and the frozen weights have a higher mean
+    score than the estimate. With fewer than two held-out loci there is no test and the
+    estimate is kept. The held-out loci thus choose between the estimate and the frozen
+    weights, and their scores are not an independent validation of the choice.
 
     ``theta_frozen`` is given back when there are fewer than ``MIN_EB_LOCI`` loci to
-    estimate from, when the local estimate is worse than the uniform prior on the held-out
-    loci, or when ``excluded_mass_bound``, computed anew with the weights of both steps, is
+    estimate from, when the held-out check replaces the local estimate, or when ``excluded_mass_bound``, computed anew with the weights of both steps, is
     above ``COVERAGE_LOW`` in more than 10% of all loci. The first that holds is the reason.
 
     The intervals of the weights that are used as estimated are quantiles over repetitions
@@ -319,7 +331,7 @@ def estimate_eb(
         "eb": fit.theta,
     }
     holdout, test = _compare(_take_loci(window_local, held_out), "uniform", compared)
-    worse = test is not None and test.worse
+    worse = _replaced(holdout, test)
 
     values = {**theta_frozen.values, **fit.theta}
     source = {**theta_frozen.source, "local": "eb"}
@@ -360,11 +372,10 @@ def estimate_from_tables(
     """``estimate_eb`` on the tables of a run; ``annot`` is in the order of the candidates."""
     window = window_batch(m1_variants, local)
     is_candidate = m1_variants["is_candidate"].to_numpy()
-    before = np.concatenate([[0], np.cumsum(is_candidate, dtype=np.int64)])
     cand = LocusBatch(
         log_bf=window.log_bf[is_candidate],
         a=annot.select(ANNOTATIONS).to_numpy(),
-        offsets=before[window.offsets],
+        offsets=start_offsets(is_candidate)[window.offsets],
         names=ANNOTATIONS,
     )
     chrom_of = dict(m1_loci.select("locus_id", "chrom").iter_rows())
@@ -381,7 +392,15 @@ def _fit_json(fit: FitResult, names: Sequence[str]) -> dict[str, Any]:
 
 
 def _test_json(test: HoldoutTest | None) -> dict[str, Any] | None:
-    return None if test is None else {**dataclasses.asdict(test), "alpha": HOLDOUT_ALPHA}
+    return (
+        None
+        if test is None
+        else {
+            **dataclasses.asdict(test),
+            "alpha": HOLDOUT_ALPHA,
+            "significant": test.significant,
+        }
+    )
 
 
 def outcome_json(outcome: EbOutcome, n_loci: int, cfg: PriorConfig, seed: int) -> dict[str, Any]:
@@ -397,6 +416,7 @@ def outcome_json(outcome: EbOutcome, n_loci: int, cfg: PriorConfig, seed: int) -
         "holdout": outcome.holdout,
         "holdout_test": _test_json(outcome.holdout_test),
         "holdout_basis": _WINDOW_BASIS,
+        "holdout_use": _HOLDOUT_USE,
         "n_loci_est": outcome.n_loci_est,
         "n_loci_holdout": n_loci - outcome.n_loci_est,
         "frac_bound_over": outcome.frac_bound_over,
@@ -411,6 +431,7 @@ def outcome_json(outcome: EbOutcome, n_loci: int, cfg: PriorConfig, seed: int) -
             "holdout": lookup.holdout,
             "holdout_test": _test_json(lookup.holdout_test),
             "holdout_basis": _CANDIDATE_BASIS,
+            "holdout_use": _HOLDOUT_USE,
             "approximate": True,
         },
         "eb_include_lookup": cfg.eb_include_lookup,
@@ -418,6 +439,14 @@ def outcome_json(outcome: EbOutcome, n_loci: int, cfg: PriorConfig, seed: int) -
         "n_boot": _N_BOOT if outcome.used == "eb" else 0,
         "seed": seed,
     }
+
+
+def _kept_warning(what: str, baseline: str, test: HoldoutTest) -> str:
+    p = "the same difference at every locus" if test.p is None else f"p = {test.p:.2g}"
+    return (
+        f'prior.mode "eb": the {what} is kept although it scored below {baseline} on the loci '
+        f"of {_HELD_OUT} ({p}), because it is not below the frozen weights there"
+    )
 
 
 def outcome_warnings(outcome: EbOutcome) -> list[str]:
@@ -436,6 +465,8 @@ def outcome_warnings(outcome: EbOutcome) -> list[str]:
             'prior.mode "eb": the estimate was not tested on held-out loci: fewer than two '
             f"held-out loci ({' or '.join(HOLDOUT_CHROMS)}) were available"
         )
+    elif outcome.used == "eb" and outcome.holdout_test.significant:
+        warnings.append(_kept_warning("estimate", "the uniform prior", outcome.holdout_test))
     if not fit.converged or (lookup is not None and not lookup.fit.converged):
         warnings.append('prior.mode "eb": the optimizer did not report convergence')
     if lookup is not None:
@@ -443,7 +474,11 @@ def outcome_warnings(outcome: EbOutcome) -> list[str]:
             warnings.append(
                 'prior.mode "eb": the frozen lookup weights are used (holdout_worse_than_none): '
                 f"the estimated ones are worse than weights of 0 on the loci of {_HELD_OUT} "
-                f"(one-sided paired t-test, p < {HOLDOUT_ALPHA})"
+                f"(one-sided paired t-test, p < {HOLDOUT_ALPHA}), and than the frozen ones"
+            )
+        elif (test := lookup.holdout_test) and lookup.used == "eb" and test.significant:
+            warnings.append(
+                _kept_warning("estimate of the lookup weights", "lookup weights of 0", test)
             )
         warnings.append(EB_LOOKUP_NOTICE)
     return warnings

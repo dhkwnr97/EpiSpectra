@@ -13,6 +13,7 @@ from epispectra.core.eb import (
     log_marginals,
     loglik_and_grad,
     mean_log_marginal,
+    start_offsets,
 )
 from epispectra.core.theta import BOUNDS, LOCAL, LOOKUP, PRESPECIFIED
 from tests.fixtures.simulate import simulate_batch
@@ -77,3 +78,10 @@ def test_log_marginals_per_locus():
     # Weights that cannot tell the variants of a locus apart change nothing, to the last bit.
     uniform = log_marginals(np.zeros(2), b)
     assert found[0] == uniform[0] == b.log_bf[0] and found[3] == uniform[3]
+
+
+def test_start_offsets():
+    assert start_offsets(np.array([2, 1, 3])).tolist() == [0, 2, 3, 6]
+    counts = start_offsets(np.array([True, False, True]))
+    assert counts.tolist() == [0, 1, 1, 2] and counts.dtype == np.int64
+    assert start_offsets(np.zeros(0, dtype=np.int64)).tolist() == [0]

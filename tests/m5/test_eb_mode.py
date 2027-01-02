@@ -251,17 +251,23 @@ def test_lookup_scores_do_not_enter_the_default_estimate(eb_inputs):
 
 
 @pytest.mark.parametrize(
-    ("n_held", "used", "reason"),
-    [((6, 2), "eb", None), ((2, 6), "fixed", "holdout_worse_than_none")],
+    ("n_est", "n_held", "significant", "used"),
+    [
+        ((24, 6), (6, 2), False, "eb"),
+        # Worse than no lookup weight, but the larger frozen one is worse still.
+        ((24, 6), (2, 6), True, "eb"),
+        ((45, 5), (2, 6), True, "fixed"),
+    ],
 )
-def test_the_second_step_by_hand(n_held, used, reason):
-    args = two_variant_loci((24, 6), n_held)
+def test_the_second_step_by_hand(n_est, n_held, significant, used):
+    args = two_variant_loci(n_est, n_held)
     out = estimate_eb(**args, cfg=EB_LOOKUP, seed=1)
-    # The causal variant has the score in 24 of 30 loci. With weight t its prior is
+    # The causal variant has the score in k of n loci. With weight t its prior is
     # s = 1 / (1 + exp(-t)) there and 1 - s elsewhere, so that the penalized likelihood
-    # 24 log s + 6 log(1 - s) - t^2 / 2 is largest where 24 - 30 s = t.
-    t = float(brentq(lambda x: 24 - 30 / (1 + math.exp(-x)) - x, 0, 3))  # pyright: ignore[reportArgumentType]
-    assert 1.0 < t < BOUNDS["ag_impact"][1]
+    # k log s + (n - k) log(1 - s) - t^2 / 2 is largest where k - n s = t.
+    k, n = n_est[0], sum(n_est)
+    t = float(brentq(lambda x: k - n / (1 + math.exp(-x)) - x, 0, 3))  # pyright: ignore[reportArgumentType]
+    assert (t > PRESPECIFIED["ag_impact"]) == (n_est == (45, 5)) and 1.0 < t < BOUNDS["ag_impact"][1]
     assert out.lookup.fit.theta["ag_impact"] == pytest.approx(t, abs=1e-4)
     assert out.lookup.fit.theta["ag_x_ctx"] == pytest.approx(0, abs=1e-4)
     s, (first, second) = 1 / (1 + math.exp(-t)), n_held
@@ -276,6 +282,8 @@ def test_the_second_step_by_hand(n_held, used, reason):
     # No local annotation tells the variants apart. The local estimate stays either way.
     assert out.used == "eb" and out.holdout == pytest.approx(dict.fromkeys(("uniform", "fixed", "eb"), 60 - math.log(2)))
     assert [out.theta.values[k] for k in LOCAL] == pytest.approx([0, 0, 0], abs=1e-4)
+    assert out.lookup.holdout_test.significant == significant
+    reason = None if used == "eb" else "holdout_worse_than_none"
     assert (out.lookup.used, out.lookup.reason) == (used, reason)
     expected = out.lookup.fit.theta if used == "eb" else PRESPECIFIED
     assert {k: out.theta.values[k] for k in LOOKUP} == {k: expected[k] for k in LOOKUP}
@@ -284,6 +292,7 @@ def test_the_second_step_by_hand(n_held, used, reason):
     warnings = outcome_warnings(out)
     assert EB_LOOKUP_NOTICE in warnings
     assert any("holdout_worse_than_none" in w for w in warnings) == (used == "fixed")
+    assert any("not below the frozen" in w for w in warnings) == (significant and used == "eb")
 
 
 def test_the_second_step_leaves_the_local_weights_alone(eb_inputs):
@@ -319,9 +328,9 @@ def test_the_coverage_bound_rejects_both_steps(eb_inputs_tight_candidates):
 
 
 @pytest.mark.parametrize(
-    ("n_held", "used"), [((3, 0), "eb"), ((2, 1), "eb"), ((1, 2), "eb"), ((0, 3), "fixed")]
+    ("n_held", "significant"), [((3, 0), False), ((2, 1), False), ((1, 2), False), ((0, 3), True)]
 )
-def test_three_held_out_loci_by_hand(n_held, used):
+def test_three_held_out_loci_by_hand(n_held, significant):
     out = estimate_eb(**two_variant_loci((24, 6), n_held), cfg=EB_LOOKUP, seed=1)
     weight = out.lookup.fit.theta["ag_impact"]
     s = 1 / (1 + math.exp(-weight))
@@ -338,16 +347,56 @@ def test_three_held_out_loci_by_hand(n_held, used):
         assert (test.se, test.t, test.p) == pytest.approx((se, t, p), rel=1e-9)
     # With one locus for it and two against it the mean is negative, but within noise.
     assert (mean < 0) == (n_held[1] >= 2)
-    assert out.lookup.used == used
+    assert test.significant == significant
 
 
-def _with_differences(monkeypatch, d, step):
-    """Let the held-out scores of the estimate differ by ``d`` from the baseline in ``step``."""
+def _with_differences(monkeypatch, d, step, fixed=0.0):
+    """Let the held-out scores differ from the baseline in ``step``.
+
+    Those of the estimate by ``d``, and those of the frozen weights by ``fixed``.
+    """
     d = np.array(d)
     flat = [np.full(d.size, 26.0)] * 3  # uniform or none, fixed, eb
-    worse = [flat[0], flat[1], flat[0] + d]
-    values = iter([*worse, *flat] if step == 1 else [*flat, *worse])
+    other = [flat[0], flat[0] + fixed, flat[0] + d]
+    values = iter([*other, *flat] if step == 1 else [*flat, *other])
     monkeypatch.setattr(m5, "log_marginals", lambda *_: next(values))
+
+
+@pytest.mark.parametrize("step", [1, 2])
+@pytest.mark.parametrize(
+    ("d", "fixed", "significant", "replaced"),
+    [
+        ([-1.0, -2.0, -3.0], -1.5, True, True),
+        ([-1.0, -2.0, -3.0], -2.5, True, False),
+        ([-1.0, -2.0, -3.0], -2.0, True, False),  # as good as the estimate
+        ([0.0, -2.0, -4.0], -1.5, False, False),
+        ([0.0, -2.0, -4.0], -2.5, False, False),
+        # the same difference at every locus
+        ([-2.0, -2.0, -2.0], -1.5, True, True),
+        ([-2.0, -2.0, -2.0], -2.5, True, False),
+    ],
+)
+def test_frozen_weights_replace_an_estimate_only_if_they_score_higher(
+    eb_inputs, monkeypatch, step, d, fixed, significant, replaced
+):
+    _with_differences(monkeypatch, d, step, fixed)
+    out = estimate_eb(**eb_inputs, cfg=EB_LOOKUP, seed=1)
+    result = out if step == 1 else out.lookup
+    assert result.holdout_test.significant == significant
+    reason = "holdout_worse_than_uniform" if step == 1 else "holdout_worse_than_none"
+    assert (result.used, result.reason) == (("fixed", reason) if replaced else ("eb", None))
+    names = LOCAL if step == 1 else LOOKUP
+    weights = PRESPECIFIED if replaced else result.fit.theta
+    assert all(out.theta.values[name] == weights[name] for name in names)
+    record = outcome_json(out, 60, EB_LOOKUP, 1)
+    assert (record if step == 1 else record["lookup"])["holdout_test"]["significant"] == significant
+
+    kept = [w for w in outcome_warnings(out) if "not below the frozen" in w]
+    assert len(kept) == (significant and not replaced)
+    if kept:
+        assert ("uniform prior" if step == 1 else "lookup weights of 0") in kept[0]
+        p = result.holdout_test.p
+        assert ("same difference" if p is None else f"p = {p:.2g}") in kept[0]
 
 
 @pytest.mark.parametrize("step", [1, 2])
@@ -412,7 +461,7 @@ def test_fewer_than_two_held_out_loci_are_a_warning(n_held):
 def test_the_record_has_the_test_and_only_finite_numbers():
     out = estimate_eb(**two_variant_loci((24, 6), (3, 5)), cfg=EB_LOOKUP, seed=1)
     t = outcome_json(out, 38, EB_LOOKUP, 1)
-    keys = ["n_loci", "mean_diff", "se", "t", "df", "p", "alpha"]
+    keys = ["n_loci", "mean_diff", "se", "t", "df", "p", "alpha", "significant"]
     for block in (t["holdout_test"], t["lookup"]["holdout_test"]):
         assert list(block) == keys and (block["n_loci"], block["df"], block["alpha"]) == (8, 7, 0.05)
     # No local annotation tells the variants apart, so that the first step has se = 0.
@@ -427,6 +476,7 @@ def test_the_record_says_what_the_numbers_are_computed_on(eb_inputs):
     assert set(t["fit"]["theta"]) == set(LOCAL) and set(t["lookup"]["fit"]["theta"]) == set(LOOKUP)
     for block, basis in ((t, "window"), (t["lookup"], "candidates only")):
         assert basis in block["fit_basis"] and basis in block["holdout_basis"]
+        assert "choose between the estimate and the frozen weights" in block["holdout_use"]
     assert t["lookup"]["approximate"] is True and t["lookup"]["holdout"] == out.lookup.holdout
     assert (t["lookup"]["used"], t["lookup"]["reason"]) == ("eb", None)
     assert (t["n_loci_est"], t["n_loci_holdout"], t["n_boot"], t["seed"]) == (45, 15, 200, 3)
@@ -481,7 +531,7 @@ def test_the_bound_uses_the_estimate_and_not_the_frozen_weights(eb_inputs, monke
     first = PRESPECIFIED | out.fit.theta
     assert [theta.values for theta in seen] == [first] and first != PRESPECIFIED
     # With a second step, its weights count if they are used.
-    for args in (eb_inputs, two_variant_loci((24, 6), (2, 6))):
+    for args in (eb_inputs, two_variant_loci((45, 5), (2, 6))):
         seen.clear()
         out = estimate_eb(**args, cfg=EB_LOOKUP, seed=1)
         lookup = out.lookup.fit.theta if out.lookup.used == "eb" else PRESPECIFIED | out.fit.theta
