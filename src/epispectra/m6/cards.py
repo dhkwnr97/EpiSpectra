@@ -420,7 +420,12 @@ def build_card(variant_id: str, t: RunTables) -> dict[str, Any]:
     own = _row(t.posterior, variant_id, "m5_posterior.parquet")
     m0 = _row(t.m0, variant_id, "m0_variants.parquet")
     score = _row(t.m2_variant, variant_id, "m2_variant.parquet")
-    context = _row(t.context, variant_id, "m3_context.parquet")
+    has_context = not t.context.filter(mine).is_empty()
+    context: dict[str, Any] = (
+        _row(t.context, variant_id, "m3_context.parquet")
+        if has_context
+        else dict.fromkeys(t.context.columns)
+    )
     linked = _row(t.m4_variant, variant_id, "m4_variant.parquet")
     locus = t.loci.row(by_predicate=pl.col("locus_id") == own["locus_id"], named=True)
     tracks, motifs = t.tracks.filter(mine), t.motifs.filter(mine)
@@ -495,6 +500,8 @@ def build_card(variant_id: str, t: RunTables) -> dict[str, Any]:
         },
         "context": {
             "source": ["m3_context.parquet"],
+            # Null if the table has no row for the variant.
+            "in_ccre": context["ccre_id"] is not None if has_context else None,
             "ccre_id": context["ccre_id"],
             "ccre_class": context["ccre_class"],
             **{f"q_{mark}": context[f"q_{mark}"] for mark in _MARKS},

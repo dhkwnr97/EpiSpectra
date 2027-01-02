@@ -121,3 +121,12 @@ def test_context_mismatch_reads_every_rule_of_selected_by():
     assert card_flags([], [], "unexplained", tracks_frame(rows), *args) == ["context_mismatch"]
     rows.append(("expression", "b_cell", 0.9, True, "context,top20"))
     assert card_flags([], [], "unexplained", tracks_frame(rows), *args) == []
+
+
+def test_flag_sentences_claim_no_more_than_their_rules() -> None:
+    assert FLAG_TEXT["predicted_not_observed"] == (
+        "An effect is predicted, but the site is not active in the observed data."
+    )
+    assert FLAG_TEXT["direction_ambiguous"] == (
+        "The allele direction is uncertain or could not be determined."
+    )

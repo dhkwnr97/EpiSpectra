@@ -94,7 +94,7 @@ No single group was selected from the enrichment, so all biosamples were used.
 | {{ row.group | cell }} | {{ row.enrichment | two }} | {{ (row.ci_low | two) ~ ' to ' ~ (row.ci_high | two) if row.ci_low is given and row.ci_high is given else 'No data.' }} | {{ row.select_low | two }} | {{ row.n_loci }} |
 {% endfor %}
 
-Enrichment is the posterior under the uniform prior that lies in active elements of a group, divided by the fraction of variants in them. Each interval is for its group alone; the simultaneous lower bound holds for all groups at once.
+Enrichment is the posterior under the uniform prior that lies in active elements of a group, divided by the fraction of variants in them. Each interval is a 95% percentile bootstrap interval for its group alone. The simultaneous lower bound is a one-sided 97.5% bound that holds for all groups at once (bootstrap-t on the log scale); because the two use different bootstrap methods, it can lie above the lower end of a group's own interval.
 {% else %}
 Enrichment: No data.
 {% endif %}

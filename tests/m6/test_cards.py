@@ -279,3 +279,23 @@ def test_every_card_of_a_backend_run_carries_the_notice(
     card = build_card(top_variant(tables_no_backend), tables_no_backend)
     assert card["molecular"]["backend"] == "none" and card["notice"] is card["modification_note"] is None
     assert AG_MODIFICATION_NOTE not in render_card_md(card)
+
+
+def test_modification_note_speaks_of_every_document() -> None:
+    assert AG_MODIFICATION_NOTE == (
+        "Values in this document that come from AlphaGenome (scores, quantiles, their summaries, and the prior "
+        "terms and posterior probabilities computed from them) were derived from AlphaGenome output by EpiSpectra "
+        "and are not the original output."
+    )
+
+
+def test_in_ccre_is_false_outside_an_element_and_null_without_a_row(tables: RunTables) -> None:
+    variant_id = top_variant(tables)
+    set_row(tables, "context", _own(variant_id), ccre_id="E1")
+    assert build_card(variant_id, tables)["context"]["in_ccre"] is True
+    set_row(tables, "context", _own(variant_id), ccre_id=None)
+    assert build_card(variant_id, tables)["context"]["in_ccre"] is False
+    change(tables, context=tables.context.filter(~_own(variant_id)))
+    context = build_card(variant_id, tables)["context"]
+    assert context["in_ccre"] is context["ccre_id"] is context["ctx_active"] is None
+    assert context["groups"] == ["b_cell"]

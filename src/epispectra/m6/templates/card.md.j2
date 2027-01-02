@@ -2,6 +2,7 @@
 {% set molecular = card.molecular %}
 {% set sequence = card.sequence %}
 {% set context = card.context %}
+{% set outside = context.in_ccre is given and not context.in_ccre %}
 {% set raising = stat.trait_increasing_allele %}
 {% set alleles = card.variant_id.split(':')[2:] %}
 {% set rules = {
@@ -64,9 +65,12 @@ The two alleles are complementary and the allele frequency does not settle the s
 {% endfor %}
 
 The terms add up to the total. They split the posterior of the model into parts; they are not measured causal contributions.
-{% if 'backend_missing' in card.flags.list %}
+{% if molecular.backend is not given or molecular.backend == 'none' %}
 
-This variant has no AlphaGenome score. Its ag_impact value is the median of the scored candidates of the locus, or 0 if there is none.
+This run used no sequence backend, so the two AlphaGenome terms, ag_impact and ag_x_ctx, are not used: their values and contributions are 0.
+{% elif 'backend_missing' in card.flags.list %}
+
+This variant has no AlphaGenome score of its own. The annotation values of ag_impact and ag_x_ctx in the ledger are the medians of each over the scored candidates of the locus, or 0 if the locus has none, so the ag_x_ctx row is not this variant's impact score times its activity.
 {% endif %}
 
 {% if card.ledger.next_variant is given %}
@@ -187,7 +191,11 @@ Concordance of the predicted reference accessibility with the observed signal (A
 
 - Spearman correlation over the regulatory elements around the variant: {{ concordance.spearman | two }}
 - Elements compared: {{ concordance.n_ccre | whole }}
+{% if outside %}
+- The variant has no element of its own to compare.
+{% else %}
 - Rank difference of the variant's element: {{ concordance.rank_diff | whole }}
+{% endif %}
 - Discordant: {{ concordance.discordant | yes_no }}
 {% if tier2.status == 'ok' and tier2.reason is given %}
 - Reason for the missing values: {{ tier2.reason }}
@@ -196,12 +204,18 @@ Concordance of the predicted reference accessibility with the observed signal (A
 
 ## 5. Observed context
 
+{% if outside %}
+The variant does not lie in a regulatory element (cCRE) of the reference bundle.
+
+{% else %}
 - Regulatory element (cCRE): {{ context.ccre_id | cell }}
 - Element class: {{ context.ccre_class | cell }}
+{% endif %}
 - Cell-type groups of the run: {{ context.groups | cell }}{{ '' if context.groups_resolved else ' (no specific group)' }}
 - Activity (ctx_active): {{ context.ctx_active | three }}
 - Chromatin compartment: {{ context.compartment | cell }}
 
+{% if not outside %}
 | Mark | Quantile of the observed signal |
 | --- | --- |
 | Accessibility | {{ context.q_access | three }} |
@@ -213,6 +227,7 @@ Concordance of the predicted reference accessibility with the observed signal (A
 
 Biosamples with the strongest signal at the element, over the whole reference bundle and not only the groups of the run: {{ context.top_biosamples | cell }}
 
+{% endif %}
 ## 6. Target genes
 
 {% if card.genes.list %}

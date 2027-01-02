@@ -46,11 +46,11 @@ FLAGS: tuple[str, ...] = (
 FLAG_TEXT: dict[str, str] = {
     "prior_dominated": "Without the prior this variant would not be a leading candidate.",
     "close_competitor": "Another variant of the same locus has a similar posterior.",
-    "predicted_not_observed": "The predicted effect is large, but the site is not active in the observed data.",
+    "predicted_not_observed": "An effect is predicted, but the site is not active in the observed data.",
     "context_mismatch": "The cell types with the largest predicted effect are outside the trait's cell-type group.",
     "direction_conflict": "Related outputs disagree in direction.",
     "ag_ref_discordant": "The prediction for the reference allele disagrees with the observed signal.",
-    "direction_ambiguous": "The allele direction could not be determined.",
+    "direction_ambiguous": "The allele direction is uncertain or could not be determined.",
     "backend_missing": "No AlphaGenome score is available.",
     "coverage_low": "The bound on the posterior mass left outside the candidate set is large.",
     "single_signal_assumed": "A second signal at the locus was not tested.",

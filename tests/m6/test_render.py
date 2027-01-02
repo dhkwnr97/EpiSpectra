@@ -63,6 +63,7 @@ def _manifest(**stages: list[str]) -> dict[str, Any]:
 
 def test_every_statistic_of_a_card_must_be_there(tables: RunTables) -> None:
     card = _card(tables)
+    card["context"]["in_ccre"] = True  # outside an element its fields are not shown
     for part in ("stat", "context"):
         for name in set(card[part]) - {"source"}:
             less = card | {part: {k: v for k, v in card[part].items() if k != name}}
@@ -96,8 +97,7 @@ def test_missing_values_are_no_data(tables_no_backend: RunTables) -> None:
     t = tables_no_backend
     variant_id = top_variant(t)
     change(t, links=t.links.clear())
-    nothing = dict.fromkeys(("ccre_id", "ccre_class", "ctx_active", "q_access", "compartment", "top_biosamples"))
-    set_row(t, "context", pl.col("variant_id") == variant_id, **nothing)
+    change(t, context=t.context.filter(pl.col("variant_id") != variant_id))
     md = render_card_md(build_card(variant_id, t))
     sections = {part.splitlines()[0]: part for part in md.split("\n## ")[1:]}
     assert sections["3. Molecular effect"].splitlines()[2] == "No data."
@@ -260,3 +260,52 @@ def test_reports_of_a_backend_run_without_any_score_carry_the_notice(tables: Run
         render_locus_report(tables.loci["locus_id"][0], [], tables),
     ):
         assert text.endswith(f"\n\n{AG_MODIFICATION_NOTE}\n\n{AG_OUTPUT_NOTICE}\n")
+
+
+def test_variant_outside_an_element_says_so(tables: RunTables) -> None:
+    card = _card(tables)
+    sentence = "The variant does not lie in a regulatory element (cCRE) of the reference bundle."
+    fields = ("Regulatory element (cCRE):", "Element class:", "| Mark |", "Biosamples with the strongest signal", "Rank difference of the")
+    empty = dict.fromkeys(name for name in card["context"] if name.startswith(("q_", "ccre_")) or name == "top_biosamples")
+    for in_ccre in (True, False, None):
+        md = render_card_md(card | {"context": card["context"] | empty | {"in_ccre": in_ccre}})
+        assert (sentence in md) == (in_ccre is False)
+        assert [name in md for name in fields] == [in_ccre is not False] * len(fields)
+        section = md.split("## 5. Observed context")[1].split("## 6")[0]
+        assert ("- Regulatory element (cCRE): No data." in section) == (in_ccre is not False)
+        assert "- Activity (ctx_active):" in section and "- Chromatin compartment:" in section
+
+
+def test_ledger_says_what_stands_in_for_a_missing_score(
+    tables: RunTables, tables_no_backend: RunTables
+) -> None:
+    variant_id = top_variant(tables)
+    medians = (
+        "This variant has no AlphaGenome score of its own. The annotation values of ag_impact and ag_x_ctx in the "
+        "ledger are the medians of each over the scored candidates of the locus, or 0 if the locus has none, so "
+        "the ag_x_ctx row is not this variant's impact score times its activity."
+    )
+    unused = (
+        "This run used no sequence backend, so the two AlphaGenome terms, ag_impact and ag_x_ctx, are not used: "
+        "their values and contributions are 0."
+    )
+    md = render_card_md(build_card(variant_id, tables))
+    assert medians not in md and unused not in md
+    set_row(tables, "posterior", pl.col("variant_id") == variant_id, flags=["backend_missing"])
+    md = render_card_md(build_card(variant_id, tables))
+    assert medians in md and unused not in md
+    card = _card(tables_no_backend)
+    md = render_card_md(card)
+    assert unused in md and medians not in md
+    terms = {term["name"]: term for term in card["ledger"]["terms"]}
+    assert all(terms[name]["value"] == terms[name]["nat"] == 0 for name in ("ag_impact", "ag_x_ctx"))
+
+
+def test_summary_states_the_levels_of_the_enrichment_bounds(tables: RunTables) -> None:
+    assert (
+        "Enrichment is the posterior under the uniform prior that lies in active elements of a group, divided by the "
+        "fraction of variants in them. Each interval is a 95% percentile bootstrap interval for its group alone. The "
+        "simultaneous lower bound is a one-sided 97.5% bound that holds for all groups at once (bootstrap-t on the log "
+        "scale); because the two use different bootstrap methods, it can lie above the lower end of a group's own "
+        "interval.\n"
+    ) in render_summary(tables, [], _manifest())

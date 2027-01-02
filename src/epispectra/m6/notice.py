@@ -16,9 +16,9 @@ AG_OUTPUT_NOTICE = (
     "http://deepmind.google.com/science/alphagenome/output-terms"
 )
 AG_MODIFICATION_NOTE = (
-    "Values marked as AlphaGenome values were derived from AlphaGenome output by EpiSpectra "
-    "(track selection, quantile scores, summaries and orientation to the trait-increasing "
-    "allele) and are not the original output."
+    "Values in this document that come from AlphaGenome (scores, quantiles, their summaries, "
+    "and the prior terms and posterior probabilities computed from them) were derived from "
+    "AlphaGenome output by EpiSpectra and are not the original output."
 )
 
 
