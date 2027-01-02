@@ -1,0 +1,9 @@
+cff-version: 1.2.0
+message: "If you use EpiSpectra, please cite it with the metadata of this file."
+title: "EpiSpectra"
+type: software
+version: "2.0.0"
+license: Apache-2.0
+repository-code: "https://github.com/epispectra/epispectra"
+authors:
+  - name: "EpiSpectra contributors"

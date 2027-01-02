@@ -1,0 +1,35 @@
+{
+  "metadata": {
+    "upload_type": "dataset",
+    "title": "EpiSpectra annotation bundle",
+    "version": "2.0.0",
+    "creators": [
+      {
+        "name": "EpiSpectra contributors"
+      }
+    ],
+    "description": "<p>The annotation bundle of EpiSpectra 2, a tool for functionally informed fine-mapping of GWAS loci. It holds tables on the human genome build hg38: candidate cis-regulatory elements and their accessibility, histone and CTCF signals in groups of biosamples, enhancer-gene links, genes, transcription factor motifs and fixed prior weights. The tables of biosamples and groups are drafted from ENCODE biosample metadata.</p>\n<p>No AlphaGenome output is part of this bundle.</p>\n<p>Licences and citations of the sources are in LICENSES.md; cite them when you publish results made with this bundle.</p>\n<p>The sources have different licences. As each source words it:</p>\n<ul>\n<li>Candidate cis-regulatory elements (ENCODE cCRE registry V4): no licence statement on the download pages (SCREEN: \"publicly available for download\")</li>\n<li>Signal matrices and enhancer-gene links (ENCODE, ENCODE-rE2G): ENCODE data use policy: \"freely download, analyze and publish results based on any ENCODE data without restrictions\" (redistribution of files not named)</li>\n<li>Genes (GENCODE): GENCODE: \"open access\". EMBL-EBI terms: \"EMBL-EBI itself places no additional restrictions on the use or redistribution of the data available via its Data Resources and Tools other than those provided by the original data owners, unless otherwise specified in these Terms of Use.\"</li>\n<li>Motifs (JASPAR): CC BY 4.0</li>\n</ul>",
+    "related_identifiers": [
+      {
+        "identifier": "10.1038/s41586-025-09909-9",
+        "relation": "cites"
+      },
+      {
+        "identifier": "10.1038/s41586-026-10781-4",
+        "relation": "cites"
+      },
+      {
+        "identifier": "10.1093/nar/gkaf1209",
+        "relation": "cites"
+      },
+      {
+        "identifier": "pmid:22955616",
+        "relation": "cites"
+      },
+      {
+        "identifier": "pmid:41168159",
+        "relation": "cites"
+      }
+    ]
+  }
+}
