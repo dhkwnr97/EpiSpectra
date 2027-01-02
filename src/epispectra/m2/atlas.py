@@ -379,6 +379,8 @@ class Probe(NamedTuple):
     variants_per_second: float
     ok: int
     not_in_backend: int
+    with_avi: int  # of ``ok``, those that carried the AVI score
+    with_quantile: int  # of ``ok``, those with a quantile of some track
 
 
 def probe_lookups(backend: SequenceBackend, variant_ids: Sequence[str]) -> Probe:
@@ -397,7 +399,17 @@ def probe_lookups(backend: SequenceBackend, variant_ids: Sequence[str]) -> Probe
         raise AtlasError(f"{status['error']} of {len(results)} lookups failed: {first}")
     if not status["ok"]:
         raise AtlasError(f"none of {len(results)} lookups found its variant")
-    return Probe(len(results) / seconds, status["ok"], status["not_in_backend"])
+    found = [result for result in results if result.status == "ok"]
+    return Probe(
+        len(results) / seconds,
+        status["ok"],
+        status["not_in_backend"],
+        with_avi=sum(r.avi is not None and math.isfinite(r.avi) for r in found),
+        with_quantile=sum(
+            any(b.quantile is not None and np.isfinite(b.quantile).any() for b in r.blocks)
+            for r in found
+        ),
+    )
 
 
 def measure_throughput(backend: SequenceBackend, variant_ids: Sequence[str]) -> float:

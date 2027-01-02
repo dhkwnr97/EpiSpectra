@@ -38,7 +38,13 @@ from epispectra.m2.cache import LookupCache
 from epispectra.m2.live import LiveBackend, LiveFill
 from epispectra.m2.transform import AgTransform, load_ag_transform
 from epispectra.pipeline import RunContext, UsageError
-from epispectra.provenance import API_KEY_ENV, StageRecord, make_stage_record, sha256_file
+from epispectra.provenance import (
+    API_KEY_ENV,
+    StageRecord,
+    make_stage_record,
+    sha256_file,
+    shown_path,
+)
 from epispectra.schemas import M1_VARIANTS, M2_TRACKS, M2_VARIANT
 
 STAGE = "m2_lookup"
@@ -84,6 +90,9 @@ _VARIANT_SCHEMA: dict[str, type[pl.DataType]] = {
 }
 
 _Floats = NDArray[np.float32]
+# The stage stops when more than this share of the lookups fails, and warns when more than
+# this share is found without the score that is needed.
+MAX_FAIL_FRAC = 0.05
 _Status = Literal["ok", "not_in_backend", "error"]
 
 
@@ -103,7 +112,9 @@ class LookupResult:
 
     variant: pl.DataFrame
     tracks: pl.DataFrame
-    stats: dict[str, int]  # candidates, cache_hits, lookups, not_in_backend, live_filled, failed
+    stats: dict[
+        str, int
+    ]  # candidates, cache_hits, lookups, not_in_backend, live_filled, failed, no_score
 
 
 class LookupProgress(NamedTuple):
@@ -422,7 +433,7 @@ def run_lookup(
     retries: int = 5,
     backoff: Callable[[int], float] = lambda k: min(60.0, 2.0**k),
     sleep: Callable[[float], None] = time.sleep,
-    max_fail_frac: float = 0.05,
+    max_fail_frac: float = MAX_FAIL_FRAC,
     *,
     store_context: bool = True,
     on_batch: Callable[[LookupProgress], None] | None = None,
@@ -532,6 +543,11 @@ def run_lookup(
         "not_in_backend": len(absent),
         "live_filled": live_filled,
         "failed": len(failed),
+        # Found, but without the score that ``transform`` takes the impact from.
+        "no_score": sum(
+            status == "ok" and bool(np.isnan(score))
+            for status, score in zip(kept.status, kept.score, strict=True)
+        ),
     }
     return LookupResult(_variant_table(ids, kept, transform), _tracks_table(ids, kept), stats)
 
@@ -690,7 +706,16 @@ def _without_backend(
         for name, dtype in _VARIANT_SCHEMA.items()
     )
     stats = dict.fromkeys(
-        ("candidates", "cache_hits", "lookups", "not_in_backend", "live_filled", "failed"), 0
+        (
+            "candidates",
+            "cache_hits",
+            "lookups",
+            "not_in_backend",
+            "live_filled",
+            "failed",
+            "no_score",
+        ),
+        0,
     ) | {"candidates": ids.len()}
     block: dict[str, Any] = {
         "name": "none",
@@ -770,8 +795,8 @@ def _look_up(
         make_live(cfg) if cfg.sequence.backend == "atlas" and cfg.sequence.live_fill_max else None
     )
     fill = None if live is None else LiveFill(live, tracks, path)
-    # For the log only: the files of the run get shared, and a path can hold a name.
-    ctx.log.info("%s: cache file %s", STAGE, path.absolute())
+    # The log gets shared with the run, and an absolute path can hold a name.
+    ctx.log.info("%s: cache file %s", STAGE, shown_path(path, cfg.runtime.out_dir))
 
     def log_progress(at: LookupProgress) -> None:
         ctx.log.info(
@@ -800,6 +825,13 @@ def _look_up(
             fill.close()
     ctx.log.info("%s: %s", STAGE, ", ".join(f"{k} {v}" for k, v in result.stats.items()))
     warnings += _live_fill_warnings(cfg, ctx.log.warning, live, fill, result.stats)
+    without, asked = result.stats["no_score"], result.stats["candidates"]
+    if without > asked * MAX_FAIL_FRAC:
+        warnings.append(
+            f"{without} of {asked} candidates were found without the score that "
+            f'prior.ag_source "{transform.source}" takes the impact from: they count as missing'
+        )
+        ctx.log.warning("%s: %s", STAGE, warnings[-1])
     if result.stats["failed"]:
         warnings.append(
             f"{result.stats['failed']} of {result.stats['candidates']} lookups failed: these "

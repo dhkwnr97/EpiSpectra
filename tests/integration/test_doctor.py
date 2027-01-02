@@ -6,8 +6,9 @@
 import json
 import logging
 import sqlite3
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import closing
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -20,7 +21,8 @@ from epispectra.config import Config
 from epispectra.m0.refseq import RefGenome
 from epispectra.m2 import lookup
 from epispectra.m2.atlas import AtlasBackend
-from epispectra.m2.backend import SCORER_OUTPUT_TYPE
+from epispectra.m2.backend import SCORER_OUTPUT_TYPE, VariantScores
+from epispectra.m2.fake import FakeBackend
 from epispectra.m2.lookup import LookupFailed, make_backend
 from epispectra.pipeline import RunContext, UsageError, dry_run_report, run_pipeline
 from tests.fixtures.runs import latest_run_dir, with_patch, write_yaml
@@ -121,6 +123,23 @@ def test_doctor_passes_the_avi_source(
     for options in ([], ["--no-network"]):
         res = _doctor(cli, cfg, tmp_path, *options)
         assert res.exit_code == 0 and "context_max" not in res.stdout, res.output
+
+
+def test_doctor_says_how_many_trial_lookups_carried_the_score(
+    cli: Cli, offline_cfg: Config, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class HalfWithoutAvi(FakeBackend):
+        def score_variants(self, variant_ids: Sequence[str]) -> Iterator[VariantScores]:
+            for i, scores in enumerate(super().score_variants(variant_ids)):
+                yield replace(scores, avi=float("nan") if i % 4 else None) if i % 2 else scores
+
+    monkeypatch.setenv("ALPHAGENOME_API_KEY", KEY)
+    monkeypatch.setattr(AtlasBackend, "from_env", lambda max_workers: HalfWithoutAvi())  # pyright: ignore[reportUnknownLambdaType]
+    res = _doctor(cli, _default_atlas_cfg(offline_cfg), tmp_path)
+    assert res.exit_code == 0, res.output  # a statement, not a check that fails
+    assert "Score of prior.ag_source avi: AVI score carried by 10 of the 20 found" in res.stdout
+    res = _doctor(cli, _atlas_cfg(offline_cfg), tmp_path)
+    assert "context_max: track quantile carried by 20 of the 20 found" in res.stdout
 
 
 def test_doctor_says_when_the_service_has_no_avi_score(

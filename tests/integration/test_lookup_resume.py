@@ -6,7 +6,9 @@
 
 import json
 import logging
+import os
 from collections.abc import Iterator, Sequence
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -413,9 +415,9 @@ def _cache_line(run_dir: Path) -> str:
     return lines[0].split("cache file ")[1]
 
 
-def _as_logged(path: Path) -> str:
+def _as_logged(path: str) -> str:
     """``path`` as the log writes it, without the home path and the user name."""
-    record = logging.makeLogRecord({"msg": str(path)})
+    record = logging.makeLogRecord({"msg": path})
     return RedactingFormatter("%(message)s").format(record)
 
 
@@ -436,11 +438,54 @@ def test_the_log_says_where_the_cache_is_and_no_shared_file_does(
     cfg = with_patch(fake_cfg, runtime={"cache_dir": Path("cache")})
     rd = run_pipeline(cfg)
     path = work / "cache" / "lookups.sqlite"
-    assert path.is_file() and _cache_line(rd) == _as_logged(path.absolute())
-    if at_home:
-        assert _cache_line(rd).startswith("[REDACTED]")
+    # As the manifest writes its paths: relative to out_dir, without the user name.
+    shown = Path(os.path.relpath(path.resolve(), cfg.runtime.out_dir.resolve())).as_posix()
+    assert path.is_file() and shown.endswith("work/cache/lookups.sqlite")
+    assert _cache_line(rd) == _as_logged(shown)
+    assert str(path) not in _cache_line(rd) and path.as_posix() not in _cache_line(rd)
     for name in ("stages/m2_lookup.json", "m2_backend.json", "manifest.json"):
         assert "lookups.sqlite" not in (rd / name).read_text(encoding="utf-8"), name
+
+
+def test_the_log_names_a_cache_inside_the_out_dir_from_there(
+    fake_cfg: Config, with_fake: FakeBackend
+) -> None:
+    out_dir = fake_cfg.runtime.out_dir
+    cfg = with_patch(fake_cfg, runtime={"cache_dir": out_dir / "kept" / "cache"})
+    assert _cache_line(run_pipeline(cfg)) == "kept/cache/lookups.sqlite"
+
+
+class _WithoutSomeAvi(FakeBackend):
+    """Finds every variant, but gives every ``step``-th one no AVI score."""
+
+    def __init__(self, step: int) -> None:
+        super().__init__()
+        self.step, self.bare = step, 0
+
+    def score_variants(self, variant_ids: Sequence[str]) -> Iterator[VariantScores]:
+        for i, scores in enumerate(super().score_variants(variant_ids)):
+            bare = i % self.step == 0
+            self.bare += bare
+            yield replace(scores, avi=None) if bare else scores
+
+
+@pytest.mark.parametrize(("step", "warned"), [(1, True), (10, True), (40, False)])
+def test_found_variants_without_a_score_are_recorded_and_warned_of(
+    fake_cfg: Config, monkeypatch: pytest.MonkeyPatch, step: int, warned: bool
+) -> None:
+    backend = _WithoutSomeAvi(step)
+    monkeypatch.setattr(lookup, "make_backend", lambda cfg: backend)  # pyright: ignore[reportUnknownLambdaType]
+    monkeypatch.setattr(lookup, "make_live", lambda cfg: None)  # pyright: ignore[reportUnknownLambdaType]
+    rd = run_pipeline(fake_cfg, ["m0", "m1_bf", "m3", "m4", "m1_pass1", "m2_lookup"])
+    record = _json(rd / "stages" / "m2_lookup.json")
+    counts = record["counts"]
+    assert record["status"] == "ok" and counts["no_score"] == backend.bare > 0
+    assert (backend.bare > 0.05 * counts["candidates"]) == warned  # the case is what it says
+    found = [text for text in record["warnings"] if "without the score" in text]
+    assert len(found) == warned
+    if found:
+        assert found[0].startswith(f"{backend.bare} of {counts['candidates']} candidates")
+        assert found[0] in (rd / "logs" / "run.log").read_text(encoding="utf-8")
 
 
 def _transform_scale(cfg: Config, scale: str) -> None:

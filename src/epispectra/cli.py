@@ -329,6 +329,16 @@ def _trial_lookups(report: _Report, cfg: Config | None) -> None:
         name,
         f"{probe.ok} of {len(variants)} found, {rate:.2f} variants/s with {workers} workers",
     )
+    source = "avi" if cfg is None else cfg.prior.ag_source
+    what, carried = (
+        ("AVI score", probe.with_avi)
+        if source == "avi"
+        else ("track quantile", probe.with_quantile)
+    )
+    report.line(
+        f"Score of prior.ag_source {source}",
+        f"{what} carried by {carried} of the {probe.ok} found variants",
+    )
     times = "; ".join(f"{n:,} lookups: {n / rate / 3600:.1f} h" for n in _ESTIMATED_LOOKUPS)
     report.line(
         "Estimated time",

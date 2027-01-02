@@ -5,6 +5,7 @@
 """Tests of the cached lookup: retries, missing variants, scores and stored tracks."""
 
 from collections.abc import Callable, Iterator, Sequence
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -300,6 +301,7 @@ def test_tables_have_one_row_per_variant_in_candidate_order(cands, tmp_path):
         "not_in_backend": 0,
         "live_filled": 0,
         "failed": 0,
+        "no_score": 0,
     }
     assert r.tracks.columns == [*M2_TRACKS, "scorer", "target"]
     assert (
@@ -849,3 +851,29 @@ def test_the_scale_is_not_checked_for_another_source_or_scale(cands, ctx_all, tm
     fb.plant("chr1:1003:A:G", avi=37.5)
     run_lookup(cands, fb, new_cache(tmp_path / "a", fb), T_CTX, ctx_all)
     run_lookup(cands, fb, new_cache(tmp_path / "b", fb), T_PHRED, ctx_all)
+
+
+class _WithoutSomeAvi(FakeBackend):
+    """Finds every variant, but gives no AVI score for those in ``bare``."""
+
+    def __init__(self, bare: set[str], missing: set[str]) -> None:
+        super().__init__(missing=missing)
+        self.bare = bare
+
+    def score_variants(self, variant_ids: Sequence[str]) -> Iterator[VariantScores]:
+        for scores in super().score_variants(variant_ids):
+            yield replace(scores, avi=None) if scores.variant_id in self.bare else scores
+
+
+def test_found_variants_without_the_score_of_the_prior_are_counted(cands, ctx_all, tmp_path):
+    ids = cands["variant_id"].to_list()
+    # Two more are absent from the backend, which is another count.
+    fb = _WithoutSomeAvi(set(ids[:3]), missing=set(ids[3:5]))
+    cache = new_cache(tmp_path, fb)
+    for _ in range(2):  # from the backend, then from the cache
+        stats = run_lookup(cands, fb, cache, T_AVI, ctx_all).stats
+        assert (stats["no_score"], stats["not_in_backend"], stats["failed"]) == (3, 2, 0)
+    # The tracks of the group give the score of the other source.
+    assert run_lookup(cands, fb, cache, T_CTX, ctx_all).stats["no_score"] == 0
+    nothing = np.zeros_like(ctx_all)
+    assert run_lookup(cands, fb, cache, T_CTX, nothing).stats["no_score"] == 18
