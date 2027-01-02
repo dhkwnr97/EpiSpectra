@@ -133,7 +133,7 @@ def test_stage_tables_match_the_records_of_the_stages(offline_cfg: Config) -> No
         }
 
 
-@pytest.mark.parametrize("module", ["m0.harmonize", "m1.finemap", "m5.integrate", "pipeline", "cli"])
+@pytest.mark.parametrize("module", ["m0.harmonize", "m1.finemap", "m5.estimate", "m5.integrate", "pipeline", "cli"])
 def test_modules_import_in_any_order(module: str) -> None:
     code = f"import epispectra.{module}; from epispectra.pipeline import STAGE_FUNCS; print(len(STAGE_FUNCS))"
     out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True)

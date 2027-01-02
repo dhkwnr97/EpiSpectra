@@ -136,12 +136,12 @@ def eb_case(
     Neighbouring variants have correlated z-scores, so that a locus has several
     candidates and only the annotations can tell them apart. Every variant has each
     annotation with probability 0.2, but the causal variant of a locus has all of them,
-    or none if the chromosome is in ``misleading``. The candidates are those of pass 1
-    with the pre-specified weights, at the default coverage of 0.999, or of 0.9 for the
-    loci ``tight``, as a cap on their number would leave them.
+    or none if the chromosome is in ``misleading`` or the locus in ``tight``. The
+    candidates are those of pass 1 with the pre-specified weights, at the default coverage
+    of 0.999, or of 0.9 for the loci ``tight``, as a cap on their number would leave them.
     """
     rng = np.random.default_rng(seed)
-    rho, v, w = 0.95, 4e-4, 0.04
+    rho, v, w = 0.99, 4e-4, 0.04
     place = np.arange(n_variants)
     log_bf: list[NDArray[np.float64]] = []
     annotations: list[NDArray[np.float64]] = []
@@ -150,7 +150,7 @@ def eb_case(
     for locus, chrom in enumerate(chroms):
         a = (rng.random((n_variants, len(ANNOTATIONS))) < 0.2).astype(np.float64)
         causal = int(rng.integers(n_variants))
-        a[causal] = 0.0 if chrom in misleading else 1.0
+        a[causal] = 0.0 if chrom in misleading or locus in tight else 1.0
         a[:, 4] = a[:, 3] * a[:, 0]  # ag_x_ctx
         noise = rng.standard_normal(n_variants)
         for j in range(1, n_variants):
@@ -194,9 +194,83 @@ def eb_inputs_adversarial_holdout() -> dict[str, Any]:
 
 @pytest.fixture
 def eb_inputs_tight_candidates() -> dict[str, Any]:
-    """The loci of ``eb_inputs``, 15 of them with candidates that cover only 0.9.
+    """60 loci, in 15 of which the causal variant has no annotation and coverage is 0.9.
 
-    The bound of these starts from up to 0.1 of mass left out, times e^R = 8 in odds. They
-    are a quarter of all loci and none is held out, so that the other check still passes.
+    The estimated weights are stronger than those that chose the candidates and move mass
+    to annotated variants outside them, and the bound multiplies its odds by e^R = 8. The
+    15 loci are a quarter of all and none is held out, so that the other check still passes.
     """
     return eb_case(CHROMS_60, tight=range(0, 45, 3))
+
+
+def simulated_loci(
+    truth: Sequence[float], n_est: int, n_held: int, seed: int, n_variants: int = 200
+) -> dict[str, Any]:
+    """The arguments of ``estimate_eb``, without ``cfg`` and ``seed``, drawn from the model.
+
+    ``truth`` holds the ``LOCAL`` weights with which the causal variant of a locus is drawn;
+    the lookup score plays no part. The data follow the model of the Bayes factors: effects
+    from their normal prior, and z-scores with the LD of an AR(1) process. Only loci with
+    a genome-wide significant variant are kept. The candidates are those of pass 1 with
+    the pre-specified weights, whatever the truth is.
+    """
+    rng = np.random.default_rng(seed)
+    rho, v, w, n_loci = 0.95, 4e-4, 0.04, n_est + n_held
+    a = (rng.random((n_loci, n_variants, len(ANNOTATIONS))) < 0.2).astype(np.float64)
+    a[:, :, 4] = a[:, :, 3] * a[:, :, 0]  # ag_x_ctx
+    # The largest of score + Gumbel noise is a draw from the softmax of the scores.
+    causal = np.argmax(a[:, :, :3] @ np.array(truth) + rng.gumbel(size=a.shape[:2]), axis=1)
+    decay = rho ** np.abs(np.arange(n_variants) - causal[:, None])
+    z = np.zeros((n_loci, n_variants))
+    todo = np.arange(n_loci)
+    while todo.size:
+        noise = rng.standard_normal((todo.size, n_variants))
+        for j in range(1, n_variants):
+            noise[:, j] = rho * noise[:, j - 1] + math.sqrt(1 - rho**2) * noise[:, j]
+        effect = math.sqrt(w / v) * rng.standard_normal((todo.size, 1))
+        z[todo] = effect * decay[todo] + noise
+        todo = todo[np.abs(z[todo]).max(axis=1) < 5.45]
+    bf = log_abf(z.ravel(), np.full(z.size, v), w).reshape(z.shape)
+    frozen = prespecified_theta()
+    score = a[:, :, :3] @ frozen.vector(LOCAL)
+    mask = np.array(
+        [
+            select_candidates(np.exp(log_posterior(bf[i], score[i])[0]), 0.999)
+            for i in range(n_loci)
+        ]
+    )
+    return {
+        "cand": LocusBatch(
+            bf[mask], a[mask], np.concatenate([[0], np.cumsum(mask.sum(axis=1))]), ANNOTATIONS
+        ),
+        "window_local": LocusBatch(
+            bf.ravel(),
+            a[:, :, :3].reshape(-1, 3),
+            np.arange(n_loci + 1, dtype=np.int64) * n_variants,
+            LOCAL,
+        ),
+        "locus_chroms": ["chr1"] * n_est + ["chr8"] * n_held,
+        "pass1_candidate": mask.ravel(),
+        "theta_frozen": frozen,
+    }
+
+
+def two_variant_loci(n_est: tuple[int, int], n_held: tuple[int, int]) -> dict[str, Any]:
+    """Loci that can be computed by hand, as arguments of ``estimate_eb``.
+
+    Each locus has two candidates and nothing else. The first has ``ag_impact`` 1, every
+    other annotation is 0. The Bayes factors leave no doubt which one is causal. The pairs
+    are the numbers of loci where it is the first and where it is the second one.
+    """
+    first = np.repeat([True, False, True, False], [*n_est, *n_held])
+    log_bf = np.where(np.column_stack([first, ~first]), 60.0, 0.0).ravel()
+    a = np.zeros((log_bf.size, len(ANNOTATIONS)))
+    a[::2, ANNOTATIONS.index("ag_impact")] = 1.0
+    offsets = np.arange(first.size + 1, dtype=np.int64) * 2
+    return {
+        "cand": LocusBatch(log_bf, a, offsets, ANNOTATIONS),
+        "window_local": LocusBatch(log_bf, a[:, :3], offsets, LOCAL),
+        "locus_chroms": ["chr1"] * sum(n_est) + ["chr22"] * sum(n_held),
+        "pass1_candidate": np.ones(log_bf.size, dtype=np.bool_),
+        "theta_frozen": prespecified_theta(),
+    }

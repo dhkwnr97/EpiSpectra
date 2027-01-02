@@ -1,0 +1,392 @@
+"""The empirical Bayes estimate of the prior weights from the loci of a run, mode "eb".
+
+The local weights are estimated on every variant of the locus windows with the local
+annotations only, as in the panel fit. On the candidates alone the estimate would be
+biased towards depletion: the candidates are chosen by the frozen prior, so that
+annotated variants are over-represented among them.
+
+Lookup scores exist for the candidates only. Estimating the lookup weights, which is
+optional, is therefore a second step with that bias, and its result is approximate.
+"""
+
+import dataclasses
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from itertools import pairwise
+from typing import Any, Literal
+
+import numpy as np
+import polars as pl
+from numpy.typing import NDArray
+
+from epispectra.config import PriorConfig
+from epispectra.core.candidates import excluded_mass_bound
+from epispectra.core.eb import (
+    FitResult,
+    LocusBatch,
+    fit_theta,
+    mean_log_marginal,
+    resample_counts,
+)
+from epispectra.core.posterior import log_posterior, prior_score
+from epispectra.core.theta import ANNOTATIONS, LOCAL, LOOKUP, Theta
+from epispectra.m1.finemap import COVERAGE_LOW, locus_slices, mass_outside, with_local
+from epispectra.panel.traits import HOLDOUT_CHROMS
+
+MIN_EB_LOCI = 30
+_MAX_BOUND_OVER = 0.10  # share of loci whose excluded_mass_bound is above COVERAGE_LOW
+_TOLERANCE = 1e-9  # of a held-out score, for rounding
+_N_BOOT = 200
+_QUANTILES = (0.025, 0.975)
+EB_LOOKUP_NOTICE = (
+    "Parameters were estimated from AlphaGenome output. Checking the AlphaGenome terms of use "
+    "is the user's responsibility."
+)
+_HELD_OUT = " and ".join(HOLDOUT_CHROMS)
+_REASONS = {
+    "too_few_loci": f"fewer than {MIN_EB_LOCI} loci outside {_HELD_OUT}",
+    "holdout_worse_than_uniform": "the estimate is worse than a uniform prior on the loci of "
+    f"{_HELD_OUT}",
+    "coverage_bound": f"excluded_mass_bound is above {COVERAGE_LOW} in more than "
+    f"{_MAX_BOUND_OVER:.0%} of the loci",
+}
+# What the fits and the held-out scores are computed on, for m5_theta.json.
+_WINDOW_BASIS = "all window variants, local annotations only"
+_CANDIDATE_BASIS = "candidates only, all annotations"
+
+_Floats = NDArray[np.float64]
+_Used = Literal["eb", "fixed"]
+
+
+@dataclass(frozen=True)
+class LookupOutcome:
+    """The second step: the lookup weights, estimated on the candidates; approximate."""
+
+    used: _Used
+    # Why the frozen lookup weights are used: holdout_worse_than_none, or coverage_bound
+    # when the whole estimate is rejected for it. None if they are not.
+    reason: str | None
+    fit: FitResult  # all annotations, with the local weights held at the first step
+    # Mean log marginal likelihood per held-out locus on the candidates, with the estimated
+    # local weights and the lookup weights none (0), fixed (frozen) and eb.
+    holdout: dict[str, float] | None
+
+
+@dataclass(frozen=True)
+class EbOutcome:
+    """What ``estimate_eb`` found and which weights to use."""
+
+    theta: Theta  # for the final posterior
+    used: _Used  # for the local weights; those of the lookups have ``lookup.used``
+    # Why the frozen weights are used: too_few_loci, holdout_worse_than_uniform or
+    # coverage_bound; None if they are not.
+    reason: str | None
+    fit: FitResult | None  # the estimate of the local weights, also one that is not used
+    # Mean log marginal likelihood per held-out locus, on the window with the local
+    # annotations: uniform, fixed, eb. None without an estimate or a held-out locus.
+    holdout: dict[str, float] | None
+    n_loci_est: int
+    # Share of all loci whose bound under the estimate is above COVERAGE_LOW.
+    frac_bound_over: float | None
+    lookup: LookupOutcome | None = None  # None if the lookup weights were not estimated
+
+
+def window_batch(m1_variants: pl.DataFrame, local: pl.DataFrame) -> LocusBatch:
+    """Every variant with its local annotations, in the order of ``m1_variants``."""
+    ends = [rows.stop for rows in locus_slices(m1_variants).values()]
+    return LocusBatch(
+        log_bf=m1_variants["log_bf"].to_numpy(),
+        a=with_local(m1_variants.select("variant_id"), local).select(LOCAL).to_numpy(),
+        offsets=np.array([0, *ends], dtype=np.int64),
+        names=LOCAL,
+    )
+
+
+def local_posterior(window: LocusBatch, theta: Theta) -> _Floats:
+    """The posterior of every variant under the ``LOCAL`` weights, as pass 1 computes it."""
+    weights = theta.vector(LOCAL)
+    alpha = np.zeros(window.log_bf.size)
+    for start, stop in pairwise(window.offsets.tolist()):
+        score = prior_score(window.a[start:stop], weights)
+        alpha[start:stop] = np.exp(log_posterior(window.log_bf[start:stop], score)[0])
+    return alpha
+
+
+def _take_loci(batch: LocusBatch, keep: NDArray[np.bool_]) -> LocusBatch:
+    """The loci of ``batch`` for which ``keep`` is true."""
+    sizes = np.diff(batch.offsets)
+    rows = np.repeat(keep, sizes)
+    return LocusBatch(
+        log_bf=batch.log_bf[rows],
+        a=batch.a[rows],
+        offsets=np.concatenate([[0], np.cumsum(sizes[keep], dtype=np.int64)]),
+        names=batch.names,
+    )
+
+
+def _bounds(window_local: LocusBatch, is_candidate: NDArray[np.bool_], theta: Theta) -> list[float]:
+    """``excluded_mass_bound`` of each locus under ``theta``."""
+    alpha, r = local_posterior(window_local, theta), theta.lookup_sum()
+    return [
+        excluded_mass_bound(mass_outside(alpha[start:stop], is_candidate[start:stop]), r)
+        for start, stop in pairwise(window_local.offsets.tolist())
+    ]
+
+
+def _check_inputs(
+    cand: LocusBatch,
+    window_local: LocusBatch,
+    locus_chroms: Sequence[str],
+    pass1_candidate: NDArray[np.bool_],
+) -> None:
+    if cand.names != ANNOTATIONS or window_local.names != LOCAL:
+        raise ValueError(f"cand must have the annotations {ANNOTATIONS} and window_local {LOCAL}")
+    if len(locus_chroms) != window_local.n_loci:
+        raise ValueError(f"{len(locus_chroms)} chromosomes for {window_local.n_loci} loci")
+    if pass1_candidate.shape != window_local.log_bf.shape:
+        raise ValueError("pass1_candidate must have one value per variant of window_local")
+    before = np.concatenate([[0], np.cumsum(pass1_candidate, dtype=np.int64)])
+    if not np.array_equal(before[window_local.offsets], cand.offsets):
+        raise ValueError("cand does not hold the candidates of window_local, locus by locus")
+
+
+def _fit(
+    batch: LocusBatch,
+    free: Sequence[str],
+    fixed: Mapping[str, float],
+    theta_frozen: Theta,
+    ridge_lambda: float,
+    weights: _Floats | None = None,
+) -> FitResult:
+    """``fit_theta`` from 0 and from the frozen values of the free weights."""
+    starts = (dict.fromkeys(free, 0.0), {name: theta_frozen.values[name] for name in free})
+    return fit_theta(batch, free, fixed, starts, ridge_lambda, weights)
+
+
+def _scores(batch: LocusBatch, compared: Mapping[str, Mapping[str, float]]) -> dict[str, float]:
+    """The mean log marginal likelihood per locus under each set of weights."""
+    return {
+        name: mean_log_marginal(np.array([values[a] for a in batch.names]), batch)
+        for name, values in compared.items()
+    }
+
+
+def _estimate_lookup(
+    cand: LocusBatch,
+    held_out: NDArray[np.bool_],
+    local: Mapping[str, float],
+    theta_frozen: Theta,
+    ridge_lambda: float,
+) -> LookupOutcome:
+    """The second step, with the local weights held at ``local``, and its held-out check."""
+    fit = _fit(_take_loci(cand, ~held_out), LOOKUP, local, theta_frozen, ridge_lambda)
+    holdout = None
+    if held_out.any():
+        compared = {
+            "none": {**local, **dict.fromkeys(LOOKUP, 0.0)},
+            "fixed": {**theta_frozen.values, **local},
+            "eb": fit.theta,
+        }
+        holdout = _scores(_take_loci(cand, held_out), compared)
+        if holdout["none"] - holdout["eb"] > _TOLERANCE:
+            return LookupOutcome("fixed", "holdout_worse_than_none", fit, holdout)
+    return LookupOutcome("eb", None, fit, holdout)
+
+
+def _intervals(
+    window: LocusBatch,
+    cand: LocusBatch | None,
+    theta_frozen: Theta,
+    ridge_lambda: float,
+    seed: int,
+) -> dict[str, tuple[float, float]]:
+    """Bootstrap intervals of the local weights and, with ``cand``, of the lookup weights.
+
+    Every replicate draws loci once and repeats the whole estimate on them, so that the
+    intervals of the lookup weights include the spread of the local ones.
+    """
+    names = LOCAL if cand is None else ANNOTATIONS
+    rng = np.random.default_rng(seed)
+    refits = np.empty((_N_BOOT, len(names)), dtype=np.float64)
+    for b in range(_N_BOOT):
+        counts = resample_counts(rng, window.n_loci, None)
+        fit = _fit(window, LOCAL, {}, theta_frozen, ridge_lambda, counts)
+        if cand is not None:
+            fit = _fit(cand, LOOKUP, fit.theta, theta_frozen, ridge_lambda, counts)
+        refits[b] = [fit.theta[name] for name in names]
+    low, high = np.quantile(refits, _QUANTILES, axis=0)
+    return {name: (float(low[i]), float(high[i])) for i, name in enumerate(names)}
+
+
+def estimate_eb(
+    cand: LocusBatch,
+    window_local: LocusBatch,
+    locus_chroms: Sequence[str],
+    pass1_candidate: NDArray[np.bool_],
+    theta_frozen: Theta,
+    cfg: PriorConfig,
+    seed: int,
+) -> EbOutcome:
+    """Estimate the local weights from the loci of the run, and check the estimate.
+
+    ``cand`` holds the candidates with all ``ANNOTATIONS``, ``window_local`` every variant
+    with the ``LOCAL`` ones, both in the same order of loci. ``pass1_candidate`` marks the
+    candidates among the rows of ``window_local``. Loci on ``HOLDOUT_CHROMS`` are never
+    estimated from.
+
+    The local weights maximize the penalized marginal likelihood of ``window_local``. No
+    lookup annotation takes part, so that they are marginal weights: ``ctx_active``
+    includes the average effect of its interaction with the lookup score. The lookup
+    weights are those of ``theta_frozen``.
+
+    With ``cfg.eb_include_lookup`` and an estimate that passes the held-out check, a second
+    step estimates the lookup weights on ``cand`` with the local weights held. These are
+    approximate. They are dropped for the frozen ones, and the local estimate is kept,
+    when they are worse than lookup weights of 0 on the held-out loci.
+
+    ``theta_frozen`` is given back when there are fewer than ``MIN_EB_LOCI`` loci to
+    estimate from, when the local estimate is worse than the uniform prior on the held-out
+    loci, or when ``excluded_mass_bound``, computed anew with the weights of both steps, is
+    above ``COVERAGE_LOW`` in more than 10% of all loci. The first that holds is the reason.
+
+    The intervals of the weights that are used as estimated are quantiles over repetitions
+    of the estimate on resampled loci.
+    """
+    _check_inputs(cand, window_local, locus_chroms, pass1_candidate)
+    held_out = np.array([chrom in HOLDOUT_CHROMS for chrom in locus_chroms], dtype=np.bool_)
+    n_est = int((~held_out).sum())
+    if n_est < MIN_EB_LOCI:
+        return EbOutcome(theta_frozen, "fixed", "too_few_loci", None, None, n_est, None)
+
+    ridge = cfg.ridge_lambda
+    window = _take_loci(window_local, ~held_out)
+    fit = _fit(window, LOCAL, {}, theta_frozen, ridge)
+    holdout = None
+    if held_out.any():
+        compared = {
+            "uniform": dict.fromkeys(LOCAL, 0.0),
+            "fixed": theta_frozen.values,
+            "eb": fit.theta,
+        }
+        holdout = _scores(_take_loci(window_local, held_out), compared)
+    worse = holdout is not None and holdout["uniform"] - holdout["eb"] > _TOLERANCE
+
+    values = {**theta_frozen.values, **fit.theta}
+    source = {**theta_frozen.source, "local": "eb"}
+    lookup = None
+    if cfg.eb_include_lookup and not worse:
+        lookup = _estimate_lookup(cand, held_out, fit.theta, theta_frozen, ridge)
+        if lookup.used == "eb":
+            values, source["lookup"] = lookup.fit.theta, "eb"
+    estimate = Theta(values=values, source=source, version="eb")
+    bounds = _bounds(window_local, pass1_candidate, estimate)
+    over = sum(bound > COVERAGE_LOW for bound in bounds) / len(bounds)
+
+    if worse:
+        reason = "holdout_worse_than_uniform"
+        return EbOutcome(theta_frozen, "fixed", reason, fit, holdout, n_est, over)
+    if over > _MAX_BOUND_OVER:
+        reason = "coverage_bound"
+        if lookup is not None and lookup.used == "eb":
+            lookup = dataclasses.replace(lookup, used="fixed", reason=reason)
+        return EbOutcome(theta_frozen, "fixed", reason, fit, holdout, n_est, over, lookup)
+
+    both = lookup is not None and lookup.used == "eb"
+    est_cand = _take_loci(cand, ~held_out) if both else None
+    intervals = _intervals(window, est_cand, theta_frozen, ridge, seed)
+    estimate = dataclasses.replace(estimate, intervals=intervals)
+    return EbOutcome(estimate, "eb", None, fit, holdout, n_est, over, lookup)
+
+
+def estimate_from_tables(
+    m1_variants: pl.DataFrame,
+    m1_loci: pl.DataFrame,
+    annot: pl.DataFrame,
+    local: pl.DataFrame,
+    theta_frozen: Theta,
+    cfg: PriorConfig,
+    seed: int,
+) -> EbOutcome:
+    """``estimate_eb`` on the tables of a run; ``annot`` is in the order of the candidates."""
+    window = window_batch(m1_variants, local)
+    is_candidate = m1_variants["is_candidate"].to_numpy()
+    before = np.concatenate([[0], np.cumsum(is_candidate, dtype=np.int64)])
+    cand = LocusBatch(
+        log_bf=window.log_bf[is_candidate],
+        a=annot.select(ANNOTATIONS).to_numpy(),
+        offsets=before[window.offsets],
+        names=ANNOTATIONS,
+    )
+    chrom_of = dict(m1_loci.select("locus_id", "chrom").iter_rows())
+    chroms = [chrom_of[locus_id] for locus_id in locus_slices(m1_variants)]
+    return estimate_eb(cand, window, chroms, is_candidate, theta_frozen, cfg, seed)
+
+
+def _fit_json(fit: FitResult, names: Sequence[str]) -> dict[str, Any]:
+    return {
+        "theta": {name: fit.theta[name] for name in names},
+        "objective": fit.objective,
+        "converged": fit.converged,
+    }
+
+
+def outcome_json(outcome: EbOutcome, n_loci: int, cfg: PriorConfig, seed: int) -> dict[str, Any]:
+    """What ``m5_theta.json`` records in mode "eb" beside the entries of every mode."""
+    fit, lookup = outcome.fit, outcome.lookup
+    return {
+        "used": outcome.used,
+        "reason": outcome.reason,
+        # The estimate itself, also when the frozen weights are used.
+        "fit": None if fit is None else _fit_json(fit, LOCAL),
+        "fit_basis": _WINDOW_BASIS,
+        "multiple_optima": None if fit is None else fit.multiple_optima,
+        "holdout": outcome.holdout,
+        "holdout_basis": _WINDOW_BASIS,
+        "n_loci_est": outcome.n_loci_est,
+        "n_loci_holdout": n_loci - outcome.n_loci_est,
+        "frac_bound_over": outcome.frac_bound_over,
+        "lookup": None
+        if lookup is None
+        else {
+            "used": lookup.used,
+            "reason": lookup.reason,
+            "fit": _fit_json(lookup.fit, LOOKUP),
+            "fit_basis": _CANDIDATE_BASIS,
+            "multiple_optima": lookup.fit.multiple_optima,
+            "holdout": lookup.holdout,
+            "holdout_basis": _CANDIDATE_BASIS,
+            "approximate": True,
+        },
+        "eb_include_lookup": cfg.eb_include_lookup,
+        "ridge_lambda": cfg.ridge_lambda,
+        "n_boot": _N_BOOT if outcome.used == "eb" else 0,
+        "seed": seed,
+    }
+
+
+def outcome_warnings(outcome: EbOutcome) -> list[str]:
+    """What a user of mode "eb" must know; for the log and the stage record."""
+    warnings: list[str] = []
+    fit, lookup = outcome.fit, outcome.lookup
+    if outcome.reason is not None:
+        warnings.append(
+            f'prior.mode "eb": the frozen weights are used ({outcome.reason}): '
+            f"{_REASONS[outcome.reason]}"
+        )
+    if fit is None:
+        return warnings
+    if outcome.holdout is None:
+        warnings.append(
+            'prior.mode "eb": the estimate was not compared on held-out loci: no locus on '
+            + " or ".join(HOLDOUT_CHROMS)
+        )
+    if not fit.converged or (lookup is not None and not lookup.fit.converged):
+        warnings.append('prior.mode "eb": the optimizer did not report convergence')
+    if lookup is not None:
+        if lookup.reason == "holdout_worse_than_none":
+            warnings.append(
+                'prior.mode "eb": the frozen lookup weights are used (holdout_worse_than_none): '
+                f"the estimated ones are worse than weights of 0 on the loci of {_HELD_OUT}"
+            )
+        warnings.append(EB_LOOKUP_NOTICE)
+    return warnings

@@ -18,7 +18,7 @@ from scipy.stats import norm
 import epispectra.m5.integrate as m5
 from epispectra.config import SequenceConfig, config_hash, load_config
 from epispectra.core.posterior import Ledger, credible_set, make_ledger
-from epispectra.core.theta import ANNOTATIONS, LOOKUP, prespecified_theta
+from epispectra.core.theta import ANNOTATIONS, BOUNDS, LOOKUP, prespecified_theta
 from epispectra.m1.finemap import run_bf, run_pass1
 from epispectra.m3.context import run as run_m3
 from epispectra.m4.links import run as run_m4
@@ -303,6 +303,13 @@ def test_run_writes_the_outputs_and_the_record(tmp_path, mini, synth_m0, mode):
         "theta": values | dict.fromkeys(LOOKUP, 0.0),
         "source": {"local": label, "lookup": "uniform"},
         "version": label,
+        "intervals": None,
+        "constraints": {name: list(BOUNDS[name]) for name in ANNOTATIONS},
+        "sensitivity": {
+            "n_loci": 5,
+            "theta": {"factors": [0.5, 2.0], "n_top_changed": (~loci["theta_stable"]).sum()},
+            "w": {"factors": [0.25, 4.0], "n_top_changed": (~loci["w_stable"]).sum()},
+        },
         "bundle_version": "2.0.0-mini",
         "w": 0.0225,
         "backend": "none",

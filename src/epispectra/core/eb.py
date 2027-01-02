@@ -165,7 +165,7 @@ def fit_theta(
     )
 
 
-def _resample_counts(
+def resample_counts(
     rng: np.random.Generator,
     n_loci: int,
     members: Sequence[NDArray[np.intp]] | None,
@@ -209,7 +209,7 @@ def bootstrap_theta(
     rng = np.random.default_rng(seed)
     result = np.empty((n_boot, len(free)), dtype=np.float64)
     for b in range(n_boot):
-        counts = _resample_counts(rng, batch.n_loci, members)
+        counts = resample_counts(rng, batch.n_loci, members)
         fit = fit_theta(batch, free, fixed, starts, ridge_lambda, weights=counts)
         result[b] = [fit.theta[name] for name in free]
     return result

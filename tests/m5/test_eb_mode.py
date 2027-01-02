@@ -10,15 +10,17 @@ import math
 
 import numpy as np
 import pytest
+from scipy.optimize import brentq
 
-import epispectra.m5.integrate as m5
+import epispectra.m5.estimate as m5
 from epispectra.config import PriorConfig
-from epispectra.core.eb import LocusBatch
+from epispectra.core.eb import LocusBatch, fit_theta
 from epispectra.core.theta import ANNOTATIONS, BOUNDS, LOCAL, LOOKUP, PRESPECIFIED
-from epispectra.m5.integrate import estimate_eb
-from tests.m5.conftest import CHROMS_60, eb_case
+from epispectra.m5.estimate import EB_LOOKUP_NOTICE, estimate_eb, outcome_json, outcome_warnings
+from tests.m5.conftest import CHROMS_60, eb_case, simulated_loci, two_variant_loci
 
 EB = PriorConfig(mode="eb")
+EB_LOOKUP = PriorConfig(mode="eb", eb_include_lookup=True)
 
 
 def test_eb_keeps_lookup_weights(eb_inputs):                          # spec test 13
@@ -78,69 +80,249 @@ def _bound(log_bf, a, inside, local, r):
     return left * math.exp(r) / (left * math.exp(r) + 1 - left)
 
 
+def _joined(loci, names):
+    return LocusBatch(
+        np.concatenate([b for b, _ in loci]),
+        np.concatenate([a for _, a in loci]),
+        np.cumsum([0, *(b.size for b, _ in loci)]),
+        names,
+    )
+
+
+def _assert_best(objective, found, value, names):
+    """No allowed point near ``found`` or anywhere in the box is better than ``value``."""
+    low, high = np.array([BOUNDS[name] for name in names]).T
+    rng = np.random.default_rng(0)
+    near = np.clip(found + rng.normal(0, 0.05, (300, len(names))), low, high)
+    for point in [*near, *rng.uniform(low, high, (2000, len(names)))]:
+        assert objective(point) <= value + 1e-10
+
+
 @pytest.mark.parametrize("include_lookup", [False, True])
 def test_every_number_agrees_with_a_second_route(monkeypatch, include_lookup):
     # Three loci to estimate from and two held out, of twelve variants each.
     monkeypatch.setattr(m5, "MIN_EB_LOCI", 3)
     chroms = ["chr8", "chr1", "chr2", "chr22", "chrX"]
-    args = eb_case(chroms, n_variants=12)
+    # In one of them the candidates leave mass out. It must not end the estimate.
+    monkeypatch.setattr(m5, "_MAX_BOUND_OVER", 1.0)
+    args = eb_case(chroms, n_variants=12, tight=[2])
     frozen = args["theta_frozen"].vector()
     cfg = PriorConfig(mode="eb", ridge_lambda=0.5, eb_include_lookup=include_lookup)
     out = estimate_eb(**args, cfg=cfg, seed=1)
-    theta = np.array([out.fit.theta[name] for name in ANNOTATIONS])
-    n_free = 5 if include_lookup else 3
-    est = [locus for locus, c in zip(_loci(args["cand"]), chroms, strict=True) if c not in ("chr8", "chr22")]
+    window, cand = _loci(args["window_local"]), _loci(args["cand"])
+    est, unseen = (1, 2, 4), (0, 3)
+    # Every locus has a choice between candidates.
+    assert out.n_loci_est == 3 and np.diff(args["cand"].offsets).min() >= 2
 
-    def objective(free):
-        full = np.concatenate([free, frozen[n_free:]])
-        return sum(_log_marginal(b, a, full) for b, a in est) - 0.5 / 2 * float(free @ free)
+    def local_objective(free):
+        return sum(_log_marginal(*window[i], free) for i in est) - 0.25 * float(free @ free)
 
-    # Every locus has a choice between candidates, and the estimate is not trivial.
-    assert np.diff(args["cand"].offsets).min() >= 2 and np.abs(theta[:3]).min() > 0.01
-    assert out.n_loci_est == 3 and np.array_equal(theta[n_free:], frozen[n_free:])
-    assert out.fit.objective == pytest.approx(objective(theta[:n_free]), rel=1e-12)
-    # No allowed point near the estimate or anywhere in the box is better.
-    low, high = np.array([BOUNDS[name] for name in ANNOTATIONS[:n_free]]).T
-    rng = np.random.default_rng(0)
-    near = np.clip(theta[:n_free] + rng.normal(0, 0.05, (300, n_free)), low, high)
-    for point in [*near, *rng.uniform(low, high, (2000, n_free))]:
-        assert objective(point) <= out.fit.objective + 1e-10
-
-    unseen = [_loci(args["cand"])[i] for i in (0, 3)]
-    for name, weights in (("uniform", np.zeros(5)), ("fixed", frozen), ("eb", theta)):
-        mean = np.mean([_log_marginal(b, a, weights) for b, a in unseen])
+    assert set(out.fit.theta) == set(LOCAL)
+    theta = np.array([out.fit.theta[name] for name in LOCAL])
+    assert np.abs(theta).min() > 0.01
+    assert out.fit.objective == pytest.approx(local_objective(theta), rel=1e-12)
+    _assert_best(local_objective, theta, out.fit.objective, LOCAL)
+    for name, weights in (("uniform", np.zeros(3)), ("fixed", frozen[:3]), ("eb", theta)):
+        mean = np.mean([_log_marginal(*window[i], weights) for i in unseen])
         assert out.holdout[name] == pytest.approx(mean, rel=1e-12)
+
+    used = frozen[3:]
+    if include_lookup:
+        lookup = out.lookup
+
+        def lookup_objective(free):
+            full = np.concatenate([theta, free])
+            return sum(_log_marginal(*cand[i], full) for i in est) - 0.25 * float(free @ free)
+
+        found = np.array([lookup.fit.theta[name] for name in LOOKUP])
+        assert found[0] > 0.01 and {k: lookup.fit.theta[k] for k in LOCAL} == out.fit.theta
+        assert lookup.fit.objective == pytest.approx(lookup_objective(found), rel=1e-12)
+        _assert_best(lookup_objective, found, lookup.fit.objective, LOOKUP)
+        for name, weights in (("none", np.zeros(2)), ("fixed", frozen[3:]), ("eb", found)):
+            full = np.concatenate([theta, weights])
+            mean = np.mean([_log_marginal(*cand[i], full) for i in unseen])
+            assert lookup.holdout[name] == pytest.approx(mean, rel=1e-12)
+        assert lookup.used == "eb"
+        used = found
+    else:
+        assert out.lookup is None
 
     inside = args["pass1_candidate"].reshape(5, 12)
     bounds = [
-        _bound(b, a, here, theta[:3], theta[3:].sum())
-        for (b, a), here in zip(_loci(args["window_local"]), inside, strict=True)
+        _bound(b, a, here, theta, used.sum()) for (b, a), here in zip(window, inside, strict=True)
     ]
-    assert m5._bounds(args["window_local"], args["pass1_candidate"], dataclasses.replace(args["theta_frozen"], values=out.fit.theta)) == pytest.approx(bounds, rel=1e-9)  # pyright: ignore[reportPrivateUsage]
-    assert max(bounds) > 0.01 and out.frac_bound_over == np.mean(np.array(bounds) > 0.05)
+    values = dict(zip(ANNOTATIONS, [*theta, *used], strict=True))
+    weights = dataclasses.replace(args["theta_frozen"], values=values)
+    assert m5._bounds(args["window_local"], args["pass1_candidate"], weights) == pytest.approx(bounds, rel=1e-9)  # pyright: ignore[reportPrivateUsage]
+    assert out.frac_bound_over == np.mean(np.array(bounds) > 0.05) > 0
 
 
-def test_intervals_are_quantiles_of_200_refits_of_the_estimation_loci(eb_inputs):
-    out = estimate_eb(**eb_inputs, cfg=PriorConfig(mode="eb", ridge_lambda=4.0), seed=7)
-    est = [x for x, c in zip(_loci(eb_inputs["cand"]), CHROMS_60, strict=True) if c not in ("chr8", "chr22")]
-    fixed = {k: PRESPECIFIED[k] for k in LOOKUP}
-    starts = [dict.fromkeys(LOCAL, 0.0), {k: PRESPECIFIED[k] for k in LOCAL}]
+@pytest.mark.parametrize("include_lookup", [False, True])
+def test_intervals_are_quantiles_of_200_refits_of_the_estimation_loci(eb_inputs, include_lookup):
+    cfg = PriorConfig(mode="eb", ridge_lambda=4.0, eb_include_lookup=include_lookup)
+    out = estimate_eb(**eb_inputs, cfg=cfg, seed=7)
+    keep = [i for i, c in enumerate(CHROMS_60) if c not in ("chr8", "chr22")]
+    window, cand = (_loci(eb_inputs[name]) for name in ("window_local", "cand"))
+
+    def starts(names):
+        return [dict.fromkeys(names, 0.0), {k: PRESPECIFIED[k] for k in names}]
+
     rng = np.random.default_rng(7)
     refits = []
     for _ in range(200):
-        drawn = [est[i] for i in rng.integers(0, len(est), len(est))]
-        batch = LocusBatch(
-            np.concatenate([b for b, _ in drawn]),
-            np.concatenate([a for _, a in drawn]),
-            np.cumsum([0, *(b.size for b, _ in drawn)]),
-            ANNOTATIONS,
-        )
-        fit = m5.fit_theta(batch, LOCAL, fixed, starts, 4.0)
-        refits.append([fit.theta[k] for k in LOCAL])
-    low, high = np.quantile(refits, [0.025, 0.975], axis=0)
-    for i, name in enumerate(LOCAL):
-        assert out.theta.intervals[name] == pytest.approx((low[i], high[i]), abs=1e-4)
-        assert out.theta.intervals[name][0] <= out.theta.values[name] <= out.theta.intervals[name][1]
+        drawn = [keep[i] for i in rng.integers(0, len(keep), len(keep))]
+        fit = fit_theta(_joined([window[i] for i in drawn], LOCAL), LOCAL, {}, starts(LOCAL), 4.0)
+        if include_lookup:
+            # The second step takes the local weights of the same replicate.
+            batch = _joined([cand[i] for i in drawn], ANNOTATIONS)
+            fit = fit_theta(batch, LOOKUP, fit.theta, starts(LOOKUP), 4.0)
+        refits.append(fit.theta)
+    names = ANNOTATIONS if include_lookup else LOCAL
+    assert set(out.theta.intervals) == set(names)
+    for name in names:
+        low, high = np.quantile([refit[name] for refit in refits], [0.025, 0.975])
+        assert out.theta.intervals[name] == pytest.approx((low, high), abs=1e-4)
+        assert low - 1e-4 <= out.theta.values[name] <= high + 1e-4
+
+
+# --- known weights -----------------------------------------------------------------
+
+# Four times the largest standard deviation of a weight, 0.092, over 200 seeds of
+# ``simulated_loci`` with 1,000 loci; the largest error over these seeds was 0.30.
+_TOLERANCE = 0.37
+
+
+@pytest.mark.parametrize("truth", [(1.10, 0.41, 2.30), (0.0, 0.0, 0.0)])
+def test_the_estimate_recovers_known_weights(monkeypatch, truth):
+    monkeypatch.setattr(m5, "_N_BOOT", 1)
+    args = simulated_loci(truth, n_est=1000, n_held=250, seed=0)
+    assert args["theta_frozen"].values == PRESPECIFIED
+    fit = estimate_eb(**args, cfg=EB, seed=1).fit
+    assert [fit.theta[name] for name in LOCAL] == pytest.approx(truth, abs=_TOLERANCE)
+
+    # On the candidates, which the frozen weights chose, the same estimate is too low.
+    cand = _joined(_loci(args["cand"])[:1000], ANNOTATIONS)
+    starts = [dict.fromkeys(LOCAL, 0.0), {k: PRESPECIFIED[k] for k in LOCAL}]
+    biased = fit_theta(cand, LOCAL, dict.fromkeys(LOOKUP, 0.0), starts, EB.ridge_lambda).theta
+    assert biased["coding_splice"] < truth[2] - _TOLERANCE
+
+
+def test_the_held_out_scores_are_those_of_the_window(monkeypatch):
+    # The held-out loci have the same enrichment, so that the estimate is better than a
+    # uniform prior. On their candidates the order is the other way round (100 of 100 seeds).
+    monkeypatch.setattr(m5, "_N_BOOT", 1)
+    args = simulated_loci((0.5, 0.2, 0.8), n_est=500, n_held=250, seed=0)
+    out = estimate_eb(**args, cfg=EB, seed=1)
+    assert out.used == "eb" and out.holdout["eb"] > out.holdout["uniform"]
+    theta = np.array([*(out.fit.theta[name] for name in LOCAL), 0.0, 0.0])
+    held_out = _loci(args["cand"])[500:]
+    on_candidates = [np.mean([_log_marginal(b, a, t) for b, a in held_out]) for t in (theta, np.zeros(5))]
+    assert on_candidates[0] < on_candidates[1]
+
+
+def test_lookup_scores_do_not_enter_the_default_estimate(eb_inputs):
+    cand = eb_inputs["cand"]
+    other = cand.a.copy()
+    other[:, 3:] = np.random.default_rng(5).random((len(other), 2))
+    changed = {**eb_inputs, "cand": dataclasses.replace(cand, a=other)}
+    assert estimate_eb(**changed, cfg=EB, seed=1) == estimate_eb(**eb_inputs, cfg=EB, seed=1)
+
+
+# --- the second step, for the lookup weights ---------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("n_held", "used", "reason"),
+    [((6, 2), "eb", None), ((2, 6), "fixed", "holdout_worse_than_none")],
+)
+def test_the_second_step_by_hand(n_held, used, reason):
+    args = two_variant_loci((24, 6), n_held)
+    out = estimate_eb(**args, cfg=EB_LOOKUP, seed=1)
+    # The causal variant has the score in 24 of 30 loci. With weight t its prior is
+    # s = 1 / (1 + exp(-t)) there and 1 - s elsewhere, so that the penalized likelihood
+    # 24 log s + 6 log(1 - s) - t^2 / 2 is largest where 24 - 30 s = t.
+    t = float(brentq(lambda x: 24 - 30 / (1 + math.exp(-x)) - x, 0, 3))  # pyright: ignore[reportArgumentType]
+    assert 1.0 < t < BOUNDS["ag_impact"][1]
+    assert out.lookup.fit.theta["ag_impact"] == pytest.approx(t, abs=1e-4)
+    assert out.lookup.fit.theta["ag_x_ctx"] == pytest.approx(0, abs=1e-4)
+    s, (first, second) = 1 / (1 + math.exp(-t)), n_held
+    assert out.lookup.holdout == pytest.approx(
+        {
+            "none": 60 - math.log(2),
+            "fixed": 60 + (first * math.log(4 / 5) + second * math.log(1 / 5)) / 8,
+            "eb": 60 + (first * math.log(s) + second * math.log(1 - s)) / 8,
+        },
+        abs=1e-4,
+    )
+    # No local annotation tells the variants apart. The local estimate stays either way.
+    assert out.used == "eb" and out.holdout == pytest.approx(dict.fromkeys(("uniform", "fixed", "eb"), 60 - math.log(2)))
+    assert [out.theta.values[k] for k in LOCAL] == pytest.approx([0, 0, 0], abs=1e-4)
+    assert (out.lookup.used, out.lookup.reason) == (used, reason)
+    expected = out.lookup.fit.theta if used == "eb" else PRESPECIFIED
+    assert {k: out.theta.values[k] for k in LOOKUP} == {k: expected[k] for k in LOOKUP}
+    assert out.theta.source == {"local": "eb", "lookup": "eb" if used == "eb" else "prespecified"}
+    assert set(out.theta.intervals) == set(ANNOTATIONS if used == "eb" else LOCAL)
+    warnings = outcome_warnings(out)
+    assert EB_LOOKUP_NOTICE in warnings
+    assert any("holdout_worse_than_none" in w for w in warnings) == (used == "fixed")
+
+
+def test_the_second_step_leaves_the_local_weights_alone(eb_inputs):
+    one, two = (estimate_eb(**eb_inputs, cfg=cfg, seed=1) for cfg in (EB, EB_LOOKUP))
+    assert one.lookup is None and two.lookup.used == "eb"
+    assert (one.fit, one.holdout) == (two.fit, two.holdout)
+    for name in LOCAL:
+        assert one.theta.values[name] == two.theta.values[name] == two.lookup.fit.theta[name]
+        assert one.theta.intervals[name] == two.theta.intervals[name]
+
+
+def test_no_second_step_after_a_rejected_first_one(
+    eb_inputs_adversarial_holdout, eb_inputs_29_loci, monkeypatch
+):
+    monkeypatch.delattr(m5, "_estimate_lookup")
+    for args in (eb_inputs_adversarial_holdout, eb_inputs_29_loci):
+        out = estimate_eb(**args, cfg=EB_LOOKUP, seed=1)
+        assert (out.used, out.lookup) == ("fixed", None)
+        assert EB_LOOKUP_NOTICE not in outcome_warnings(out)
+        assert outcome_json(out, len(args["locus_chroms"]), EB_LOOKUP, 1)["lookup"] is None
+
+
+def test_the_coverage_bound_rejects_both_steps(eb_inputs_tight_candidates):
+    out = estimate_eb(**eb_inputs_tight_candidates, cfg=EB_LOOKUP, seed=1)
+    assert (out.used, out.reason) == ("fixed", "coverage_bound")
+    assert out.theta is eb_inputs_tight_candidates["theta_frozen"]
+    assert (out.lookup.used, out.lookup.reason) == ("fixed", "coverage_bound")
+    warnings = outcome_warnings(out)
+    assert len(warnings) == 2 and "coverage_bound" in warnings[0] and warnings[1] == EB_LOOKUP_NOTICE
+
+
+@pytest.mark.parametrize(("lower_by", "used"), [(0.0, "eb"), (4e-15, "eb"), (1e-6, "fixed")])
+def test_only_rounding_is_forgiven_in_the_second_step(eb_inputs, monkeypatch, lower_by, used):
+    # uniform, fixed, eb of the first step; none, fixed, eb of the second one
+    values = iter([26.0, 26.0, 26.0, 26.0, 27.0, 26.0 - lower_by])
+    monkeypatch.setattr(m5, "mean_log_marginal", lambda *_: next(values))
+    out = estimate_eb(**eb_inputs, cfg=EB_LOOKUP, seed=1)
+    assert (out.used, out.lookup.used) == ("eb", used)
+
+
+def test_the_record_says_what_the_numbers_are_computed_on(eb_inputs):
+    out = estimate_eb(**eb_inputs, cfg=EB_LOOKUP, seed=3)
+    t = outcome_json(out, 60, EB_LOOKUP, 3)
+    assert set(t["fit"]["theta"]) == set(LOCAL) and set(t["lookup"]["fit"]["theta"]) == set(LOOKUP)
+    for block, basis in ((t, "window"), (t["lookup"], "candidates only")):
+        assert basis in block["fit_basis"] and basis in block["holdout_basis"]
+    assert t["lookup"]["approximate"] is True and t["lookup"]["holdout"] == out.lookup.holdout
+    assert (t["lookup"]["used"], t["lookup"]["reason"]) == ("eb", None)
+    assert (t["n_loci_est"], t["n_loci_holdout"], t["n_boot"], t["seed"]) == (45, 15, 200, 3)
+
+
+def test_a_fit_without_convergence_is_a_warning(eb_inputs):
+    out = estimate_eb(**eb_inputs, cfg=EB_LOOKUP, seed=1)
+    assert outcome_warnings(out) == [EB_LOOKUP_NOTICE]
+    bad = dataclasses.replace(out.fit, converged=False)
+    lookup = dataclasses.replace(out.lookup, fit=dataclasses.replace(out.lookup.fit, converged=False))
+    for changed in (dataclasses.replace(out, fit=bad), dataclasses.replace(out, lookup=lookup)):
+        assert any("did not report convergence" in w for w in outcome_warnings(changed))
 
 
 # --- the rules -------------------------------------------------------------------
@@ -188,29 +370,36 @@ def test_the_bound_uses_the_estimate_and_not_the_frozen_weights(eb_inputs, monke
     real = m5._bounds  # pyright: ignore[reportPrivateUsage]
     monkeypatch.setattr(m5, "_bounds", lambda w, c, theta: seen.append(theta) or real(w, c, theta))
     out = estimate_eb(**eb_inputs, cfg=EB, seed=1)
-    assert [theta.values for theta in seen] == [out.fit.theta] and out.fit.theta != PRESPECIFIED
+    first = PRESPECIFIED | out.fit.theta
+    assert [theta.values for theta in seen] == [first] and first != PRESPECIFIED
+    # With a second step, its weights count if they are used.
+    for args in (eb_inputs, two_variant_loci((24, 6), (2, 6))):
+        seen.clear()
+        out = estimate_eb(**args, cfg=EB_LOOKUP, seed=1)
+        lookup = out.lookup.fit.theta if out.lookup.used == "eb" else PRESPECIFIED | out.fit.theta
+        assert [theta.values for theta in seen] == [lookup] == [out.theta.values]
 
 
 def test_every_fit_starts_at_zero_and_at_the_frozen_weights(eb_inputs, monkeypatch):
     seen = []
 
-    def spy(name):
-        real = getattr(m5, name)
+    def spy(batch, free, fixed, starts, *args, **kwargs):
+        seen.append((batch.names, tuple(free), set(fixed), tuple(starts)))
+        return fit_theta(batch, free, fixed, starts, *args, **kwargs)
 
-        def call(batch, free, fixed, starts, *args, **kwargs):
-            seen.append((tuple(free), fixed, tuple(starts)))
-            return real(batch, free, fixed, starts, *args, **kwargs)
+    monkeypatch.setattr(m5, "fit_theta", spy)
+    monkeypatch.setattr(m5, "_N_BOOT", 2)
 
-        monkeypatch.setattr(m5, name, call)
-
-    spy("fit_theta")
-    spy("bootstrap_theta")
-    for include, free in ((False, LOCAL), (True, ANNOTATIONS)):
-        seen.clear()
-        estimate_eb(**eb_inputs, cfg=PriorConfig(mode="eb", eb_include_lookup=include), seed=1)
-        fixed = {k: PRESPECIFIED[k] for k in ANNOTATIONS if k not in free}
+    def call(names, free, fixed):
         starts = (dict.fromkeys(free, 0.0), {k: PRESPECIFIED[k] for k in free})
-        assert seen == [(free, fixed, starts)] * 2
+        return names, free, set(fixed), starts
+
+    local, lookup = call(LOCAL, LOCAL, ()), call(ANNOTATIONS, LOOKUP, LOCAL)
+    estimate_eb(**eb_inputs, cfg=EB, seed=1)
+    assert seen == [local] * 3  # the estimate and two refits
+    seen.clear()
+    estimate_eb(**eb_inputs, cfg=EB_LOOKUP, seed=1)
+    assert seen == [local, lookup] * 3
 
 
 def test_the_ridge_penalty_comes_from_the_config(eb_inputs):

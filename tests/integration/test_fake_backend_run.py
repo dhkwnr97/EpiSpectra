@@ -11,8 +11,9 @@ import numpy as np
 import polars as pl
 import pytest
 
-from epispectra.core.theta import ANNOTATIONS, BOUNDS, LOCAL
-from epispectra.m5.integrate import EB_LOOKUP_NOTICE
+from epispectra.core.theta import ANNOTATIONS, BOUNDS, LOCAL, LOOKUP, PRESPECIFIED
+from epispectra.m2.fake import FakeBackend
+from epispectra.m5.estimate import EB_LOOKUP_NOTICE
 from epispectra.pipeline import run_pipeline
 from tests.fixtures.runs import latest_run_dir, with_patch
 
@@ -65,7 +66,8 @@ def test_eb_run_uses_and_records_the_estimate(fake_cfg_60_loci, with_fake):
     posterior, loci = _tables(rd)
     t = _json(rd / "m5_theta.json")
     assert (t["used"], t["reason"], t["n_loci_est"], t["n_loci_holdout"]) == ("eb", None, 36, 24)
-    assert t["theta"] == t["fit"]["theta"] and t["fit"]["converged"] is True
+    assert t["theta"] == PRESPECIFIED | t["fit"]["theta"] and t["fit"]["converged"] is True
+    assert t["lookup"] is None and "window" in t["holdout_basis"]
     assert set(t["intervals"]) == set(LOCAL) and set(t["holdout"]) == {"uniform", "fixed", "eb"}
     assert t["constraints"] == {name: list(BOUNDS[name]) for name in ANNOTATIONS}
     assert t["multiple_optima"] is False and t["bundle_version"] == "2.0.0-mini"
@@ -85,13 +87,14 @@ def test_eb_run_uses_and_records_the_estimate(fake_cfg_60_loci, with_fake):
 @pytest.mark.parametrize("used", ["eb", "fixed"])
 def test_eb_run_recomputes_the_bound_of_each_locus(fake_cfg_60_loci, with_fake, monkeypatch, used):
     # The limit is moved, so that the same loci give both outcomes.
-    monkeypatch.setattr("epispectra.m5.integrate._MAX_BOUND_OVER", 1.0 if used == "eb" else 0.1)
+    monkeypatch.setattr("epispectra.m5.estimate._MAX_BOUND_OVER", 1.0 if used == "eb" else 0.1)
     # A cap below the four variants of a signal leaves some of the mass out.
     cfg = with_patch(_eb(fake_cfg_60_loci), sequence={"max_candidates_per_locus": 3})
     rd = run_pipeline(cfg)
     _, loci = _tables(rd)
     t = _json(rd / "m5_theta.json")
-    assert t["used"] == used and (t["theta"] == t["fit"]["theta"]) == (used == "eb")
+    estimate = PRESPECIFIED | t["fit"]["theta"]
+    assert t["used"] == used and (t["theta"] == estimate) == (used == "eb")
     window = (
         pl.read_parquet(rd / "m1_variants.parquet")
         .join(pl.read_parquet(rd / "m3_context.parquet").select("variant_id", "ctx_active"), on="variant_id")
@@ -110,7 +113,7 @@ def test_eb_run_recomputes_the_bound_of_each_locus(fake_cfg_60_loci, with_fake, 
         return [found[locus_id] for locus_id in loci["locus_id"]]
 
     assert loci["excluded_mass_bound"].to_list() == pytest.approx(bounds(t["theta"]), rel=1e-6, abs=1e-12)
-    assert t["frac_bound_over"] == np.mean(np.array(bounds(t["fit"]["theta"])) > 0.05) > 0.1
+    assert t["frac_bound_over"] == np.mean(np.array(bounds(estimate)) > 0.05) > 0.1
     before = pl.read_parquet(rd / "m1_loci.parquet")["excluded_mass_bound"]
     assert (used == "fixed") == loci["excluded_mass_bound"].equals(before)
     low = pl.Series(["coverage_low" in flags for flags in loci["flags"]])
@@ -118,11 +121,11 @@ def test_eb_run_recomputes_the_bound_of_each_locus(fake_cfg_60_loci, with_fake, 
 
 
 def test_a_rejected_estimate_leaves_the_fixed_run(fake_cfg_60_loci, with_fake, monkeypatch):
-    monkeypatch.setattr("epispectra.m5.integrate._MAX_BOUND_OVER", -1.0)
+    monkeypatch.setattr("epispectra.m5.estimate._MAX_BOUND_OVER", -1.0)
     rd, fixed = run_pipeline(_eb(fake_cfg_60_loci)), run_pipeline(fake_cfg_60_loci)
     t = _json(rd / "m5_theta.json")
     assert (t["used"], t["reason"]) == ("fixed", "coverage_bound") and t["fit"] is not None
-    assert t["theta"] == _json(fixed / "m5_theta.json")["theta"] != t["fit"]["theta"]
+    assert t["theta"] == _json(fixed / "m5_theta.json")["theta"] != PRESPECIFIED | t["fit"]["theta"]
     for a, b in zip(_tables(rd), _tables(fixed), strict=True):
         assert a.equals(b)
     assert len(_warnings(rd)) == 1 and "coverage_bound" in _warnings(rd)[0]
@@ -130,21 +133,52 @@ def test_a_rejected_estimate_leaves_the_fixed_run(fake_cfg_60_loci, with_fake, m
 
 
 def test_the_notice_is_there_when_lookup_weights_are_estimated(fake_cfg_60_loci, with_fake):
+    records = []
     for include in (True, False):
         rd = run_pipeline(_eb(fake_cfg_60_loci, eb_include_lookup=include))
         texts = [(rd / name).read_text(encoding="utf-8") for name in ("logs/run.log", "manifest.json")]
         assert [EB_LOOKUP_NOTICE in text for text in texts] == [include, include]
-        assert _json(rd / "m5_theta.json")["source"]["lookup"] == ("eb" if include else "prespecified")
+        t = _json(rd / "m5_theta.json")
+        records.append(t)
+        assert (t["lookup"] is not None) == include
+        # The notice is about the estimate, and is there also when the check rejects it.
+        used = include and t["lookup"]["used"] == "eb"
+        assert t["source"]["lookup"] == ("eb" if used else "prespecified")
+        weights = t["lookup"]["fit"]["theta"] if used else PRESPECIFIED
+        assert {k: t["theta"][k] for k in LOOKUP} == {k: weights[k] for k in LOOKUP}
+    assert records[0]["fit"] == records[1]["fit"] and records[0]["holdout"] == records[1]["holdout"]
 
 
-def test_eb_run_without_a_backend(fake_cfg_60_loci):
-    rd = run_pipeline(with_patch(_eb(fake_cfg_60_loci, eb_include_lookup=True), sequence={"backend": "none"}))
+def _assert_no_second_step(rd, source):
     t = _json(rd / "m5_theta.json")
-    assert t["used"] == "eb" and (t["theta"]["ag_impact"], t["theta"]["ag_x_ctx"]) == (0.0, 0.0)
-    assert t["source"] == {"local": "eb", "lookup": "uniform"} and t["eb_include_lookup"] is False
+    assert t["used"] == "eb" and t["lookup"] is None and t["eb_include_lookup"] is False
+    assert t["source"] == {"local": "eb", "lookup": source}
     (warning,) = _warnings(rd)
     assert "eb_include_lookup has no effect" in warning
     assert EB_LOOKUP_NOTICE not in (rd / "manifest.json").read_text(encoding="utf-8")
+    return t
+
+
+def test_eb_run_without_a_backend(fake_cfg_60_loci, with_fake):
+    cfg = _eb(fake_cfg_60_loci, eb_include_lookup=True)
+    t = _assert_no_second_step(run_pipeline(with_patch(cfg, sequence={"backend": "none"})), "uniform")
+    assert (t["theta"]["ag_impact"], t["theta"]["ag_x_ctx"]) == (0.0, 0.0)
+    # The local estimate is the one of a run with a backend.
+    other = _json(run_pipeline(_eb(fake_cfg_60_loci)) / "m5_theta.json")
+    assert all(t[key] == other[key] for key in ("fit", "holdout", "intervals", "n_loci_est"))
+
+
+def test_eb_run_without_a_single_lookup_score(fake_cfg_60_loci, monkeypatch):
+    class Everything:
+        def __contains__(self, _):
+            return True
+
+    backend = FakeBackend()
+    backend._missing = Everything()  # pyright: ignore[reportPrivateUsage, reportAttributeAccessIssue]
+    monkeypatch.setattr("epispectra.m2.lookup.make_backend", lambda cfg: backend)  # pyright: ignore[reportUnknownLambdaType]
+    rd = run_pipeline(_eb(fake_cfg_60_loci, eb_include_lookup=True))
+    _assert_no_second_step(rd, "prespecified")
+    assert _tables(rd)[0]["ag_impact"].max() == 0
 
 
 def test_eb_run_without_a_held_out_locus(fake_cfg_60_loci, with_fake):
