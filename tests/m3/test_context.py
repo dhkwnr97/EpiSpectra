@@ -21,6 +21,7 @@ from epispectra.m3.context import (
     annotate_context,
     choose_groups,
     group_enrichment,
+    group_mark_means,
     inputs,
     run,
 )
@@ -89,6 +90,19 @@ def test_ctx_active_by_group(mini):
     assert ctx_at(mini, "active_enhancer", ["all"])["ctx_active"] == 1.0
     r = ctx_at(mini, "no_ccre", ["b_cell"])
     assert r["ctx_active"] == 0.0 and r["ccre_id"] is None and r["q_access"] is None
+
+
+def test_group_mark_means_are_the_values_of_the_context_table(mini):
+    bundle = Bundle(mini.root)
+    for groups in (["b_cell"], ["b_cell", "t_cell"], ["all"]):
+        row = ctx_at(mini, "active_promoter", groups)
+        idx = bundle.ccre().filter(pl.col("ccre_id") == row["ccre_id"])["ccre_idx"]
+        means = group_mark_means(bundle, idx, groups, ("access", "h3k27ac"))
+        assert means.columns == ["q_access", "q_h3k27ac"] and means.height == 1
+        assert means["q_access"][0] == pytest.approx(row["q_access"])
+        assert means["q_h3k27ac"][0] == pytest.approx(row["q_h3k27ac"])
+    with pytest.raises(BundleError):
+        group_mark_means(bundle, idx, ["no_such_group"])
 
 
 def test_union_is_biosample_weighted_mean(mini):

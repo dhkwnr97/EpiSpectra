@@ -39,7 +39,9 @@ from epispectra.schemas import (
 )
 from tests.fixtures.runs import latest_run_dir, raising_stage, with_patch, write_yaml
 
-OFFLINE_STAGES = ("m0", "m1_bf", "m3", "m4", "m1_pass1", "m2_lookup", "m5", "m2_motifs")
+OFFLINE_STAGES = (
+    "m0", "m1_bf", "m3", "m4", "m1_pass1", "m2_lookup", "m5", "m2_motifs", "m2_live"
+)
 
 
 def test_offline_run_end_to_end(offline_cfg):
@@ -217,7 +219,7 @@ def test_resume_after_a_failure_runs_only_what_is_missing(
             run_pipeline(offline_cfg)
     calls = _count_runs(monkeypatch)
     rd = run_pipeline(offline_cfg, resume=True)
-    assert calls == ["m4", "m1_pass1", "m2_lookup", "m5", "m2_motifs"]
+    assert calls == ["m4", "m1_pass1", "m2_lookup", "m5", "m2_motifs", "m2_live"]
     manifest = json.loads((rd / "manifest.json").read_text(encoding="utf-8"))
     assert {record["status"] for record in manifest["stages"].values()} == {"ok"}
     calls.clear()
@@ -383,7 +385,7 @@ def test_log_is_closed_after_a_run(
 def test_resume_appends_to_the_log(offline_cfg: Config) -> None:
     rd = run_pipeline(offline_cfg)
     first = (rd / "logs" / "run.log").read_text(encoding="utf-8")
-    for name in ("m2_live", "m6"):
+    for name in ("m6",):  # the stages that are not registered: one line each
         assert sum(f"{name}: " in line for line in first.splitlines()) == 1
     run_pipeline(offline_cfg, resume=True)
     both = (rd / "logs" / "run.log").read_text(encoding="utf-8")

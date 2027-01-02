@@ -145,6 +145,18 @@ def _mark_values(
     return pl.DataFrame(columns)
 
 
+def group_mark_means(
+    bundle: Bundle, ccre_idx: pl.Series, groups: Sequence[str], marks: Sequence[str] = _MARKS
+) -> pl.DataFrame:
+    """``q_<mark>`` at each cCRE of ``ccre_idx``, as ``annotate_context`` computes it.
+
+    For readers of the observed signal other than the M3 table; ``groups`` are resolved
+    as there. The frame has one row per entry of ``ccre_idx``, null where no group has
+    a value.
+    """
+    return _mark_values(bundle, ccre_idx, _without_redundant(bundle.resolve_groups(groups)), marks)
+
+
 def _ctx_active() -> pl.Expr:
     return pl.max_horizontal(f"q_{mark}" for mark in _ACTIVE_MARKS).fill_null(0.0)
 

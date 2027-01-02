@@ -537,7 +537,8 @@ def test_a_run_with_the_live_backend_as_main_backend(fake_cfg, key_and_service):
     assert table["backend"].unique().to_list() == ["live"] and table["backend_missing"].not_().all()
     block = json.loads((rd / "manifest.json").read_text())["backend"]
     assert block["name"] == "live" and block["stats"]["lookups"] == table.height
-    assert block["stats"]["live_filled"] == 0 and calls == [KEY]
+    # One client for the lookups and one for the tier 2 analysis, which asks ``make_live``.
+    assert block["stats"]["live_filled"] == 0 and calls == [KEY, KEY]
     assert len(service.calls("ScoreVariant")) == table.height
     rd2 = run_pipeline(cfg)  # the cache is keyed by the live backend
     assert len(service.calls("ScoreVariant")) == table.height and _variant_table(rd2).equals(table)

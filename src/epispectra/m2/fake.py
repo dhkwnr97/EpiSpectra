@@ -5,13 +5,17 @@ from collections.abc import Collection, Iterator, Mapping, Sequence
 
 import numpy as np
 import polars as pl
+from numpy.typing import NDArray
 
+from epispectra.m2.atlas import parse_variant_id
 from epispectra.m2.backend import (
     SCORER_OUTPUT_TYPE,
+    BackendAuthError,
     ScorerBlock,
     TrackTable,
     VariantScores,
 )
+from epispectra.m2.live import LiveError, RefPrediction
 
 # The ontology terms of the groups of the synthetic bundle; another group gets a made-up one.
 _ONTOLOGY = {"b_cell": "CL:0000236", "t_cell": "CL:0000084", "hepatocyte": "CL:0000182"}
@@ -117,6 +121,110 @@ class FakeBackend:
         return VariantScores(
             variant_id, "ok", tuple(blocks), avi=self._planted_avi.get(variant_id, avi)
         )
+
+
+FIRST = "__first__"  # in ``fail_ism`` and ``fail_ref``: the first request fails
+
+
+class FakeLiveBackend(FakeBackend):
+    """A ``LiveBackend`` with made-up values, as ``FakeBackend`` is an Atlas.
+
+    It scores like ``FakeBackend`` (a function of the seed and the variant ID), has no
+    AVI, and adds ``ism`` and ``predict_reference``, whose values are functions of the
+    seed and of what is asked. Nothing is sent anywhere.
+
+    Failure switches: ``fail_ism`` holds variant IDs whose mutagenesis raises
+    ``LiveError``, and ``FIRST`` for the first mutagenesis request made; ``fail_ref``
+    holds ``"chrom:center"`` of reference predictions that raise, and ``FIRST``;
+    ``refuse_key`` makes every request raise ``BackendAuthError``.
+
+    ``resolution`` is the bp per bin of a reference prediction. ``ism_calls`` and
+    ``ref_calls`` list the requests made, refused and failed ones included.
+    """
+
+    name = "live"
+
+    def __init__(
+        self,
+        seed: int = 0,
+        *,
+        fail_ism: Collection[str] = (),
+        fail_ref: Collection[str] = (),
+        refuse_key: bool = False,
+        resolution: int = 128,
+        **kwargs: object,
+    ) -> None:
+        kwargs.setdefault("has_avi", False)
+        super().__init__(seed=seed, **kwargs)  # pyright: ignore[reportArgumentType]
+        if resolution < 1:
+            raise ValueError("resolution must be at least 1")
+        self.model_version = f"fake-live-1-seed{seed}"
+        self.fail_ism = frozenset(fail_ism)
+        self.fail_ref = frozenset(fail_ref)
+        self.refuse_key = refuse_key
+        self.resolution = resolution
+        self.ism_calls: list[str] = []
+        self.ref_calls: list[tuple[str, int]] = []
+
+    def score_variants(self, variant_ids: Sequence[str]) -> Iterator[VariantScores]:
+        if self.refuse_key:
+            raise BackendAuthError("the key was refused")
+        return super().score_variants(variant_ids)
+
+    def ism(
+        self, variant_id: str, scorer: str, track_index: int, flank: int = 10
+    ) -> NDArray[np.float32]:
+        """Made-up ``(2 * flank + 1, 4)`` values; the reference base of the variant has 0."""
+        first = not self.ism_calls
+        self.ism_calls.append(variant_id)
+        if self.refuse_key:
+            raise BackendAuthError("the key was refused")
+        if variant_id in self.fail_ism or (first and FIRST in self.fail_ism):
+            raise LiveError("the mutagenesis request failed")
+        _, pos, ref, _ = parse_variant_id(variant_id)
+        sizes = self._table.frame.filter(pl.col("scorer") == scorer).height
+        if not 0 <= track_index < sizes:
+            raise ValueError(f"scorer {scorer!r} has {sizes} tracks, not a track {track_index}")
+        if flank < 0 or pos - 1 - flank < 0:
+            raise ValueError(f"{variant_id}: the window does not fit the chromosome")
+        rng = _rng(self.seed, "ism", variant_id, scorer, str(track_index))
+        values = rng.normal(0.0, 0.5, (2 * flank + 1, 4)).astype(np.float32)
+        base = "ACGT".find(ref[0])
+        if base >= 0:
+            values[flank, base] = 0.0
+        return values
+
+    def predict_reference(
+        self,
+        chrom: str,
+        center: int,
+        ontology_curies: Sequence[str],
+        width: int = 1_048_576,
+    ) -> RefPrediction:
+        """Made-up accessibility of the ``width`` bp around ``center``, of the tracks asked."""
+        first = not self.ref_calls
+        self.ref_calls.append((chrom, center))
+        if self.refuse_key:
+            raise BackendAuthError("the key was refused")
+        if f"{chrom}:{center}" in self.fail_ref or (first and FIRST in self.fail_ref):
+            raise LiveError("the prediction request failed")
+        if width < self.resolution or width % self.resolution:
+            raise ValueError(f"width {width} is not a multiple of the resolution")
+        frame = self._table.frame.filter(
+            (pl.col("output_type") == "accessibility")
+            & pl.col("ontology_curie").is_in(list(ontology_curies))
+        )
+        tracks = frame.select("track_id", "assay", "ontology_curie")
+        rng = _rng(self.seed, "ref", chrom, str(center))
+        values = rng.random((width // self.resolution, frame.height), dtype=np.float32)
+        # The interval is centred as ``Interval.resize`` does it.
+        start = center - 1 - width // 2
+        return RefPrediction(chrom, start, start + width, self.resolution, tracks, values)
+
+
+def _rng(seed: int, *parts: str) -> np.random.Generator:
+    digest = hashlib.sha256("\0".join((str(seed), *parts)).encode()).digest()
+    return np.random.Generator(np.random.PCG64(int.from_bytes(digest, "big")))
 
 
 def _error(variant_id: str, message: str) -> VariantScores:

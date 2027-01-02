@@ -18,7 +18,7 @@ from epispectra.config import (
 )
 from epispectra.m0.refseq import RefGenome
 from epispectra.m2 import lookup
-from epispectra.m2.fake import FakeBackend
+from epispectra.m2.fake import FakeBackend, FakeLiveBackend
 from tests.fixtures.genome import make_genome
 from tests.fixtures.mini_bundle import MiniBundle
 from tests.fixtures.runs import with_patch, write_yaml
@@ -113,9 +113,13 @@ def fake_cfg_60_loci(
 
 @pytest.fixture
 def with_fake(monkeypatch: pytest.MonkeyPatch) -> FakeBackend:
-    """``lookup.make_backend`` gives one ``FakeBackend``, which this returns."""
+    """``lookup.make_backend`` gives one ``FakeBackend``, which this returns.
+
+    ``lookup.make_live`` gives a ``FakeLiveBackend``, so that no test depends on a key.
+    """
     backend = FakeBackend()
     monkeypatch.setattr(lookup, "make_backend", lambda cfg: backend)  # pyright: ignore[reportUnknownLambdaType]
+    monkeypatch.setattr(lookup, "make_live", lambda cfg: FakeLiveBackend())  # pyright: ignore[reportUnknownLambdaType]
     return backend
 
 
