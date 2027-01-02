@@ -175,6 +175,20 @@ def _by_rank(alpha: _Floats, id_rank: NDArray[np.int64]) -> NDArray[np.int64]:
     return np.lexsort((id_rank, -alpha))
 
 
+def uniform_credible_set(
+    alpha_uniform: _Floats, id_rank: NDArray[np.int64], level: float
+) -> tuple[NDArray[np.int64], NDArray[np.bool_]]:
+    """The rank order and the credible set of the uniform posterior of a whole window.
+
+    ``id_rank`` is the order of the variant IDs, which settles equal values. The mask is
+    in the order of ``alpha_uniform``.
+    """
+    order = _by_rank(alpha_uniform, id_rank)
+    mask = np.zeros(alpha_uniform.shape, dtype=np.bool_)
+    mask[order] = credible_set(alpha_uniform[order], level)
+    return order, mask
+
+
 def _integrate_locus(
     window: _Window, candidates: _Candidates, theta: Theta, w: float, level: float
 ) -> _LocusResult:
@@ -184,9 +198,7 @@ def _integrate_locus(
     order = _by_rank(alpha, window.id_rank[chosen])
     ranked = alpha[order]
 
-    uniform_order = _by_rank(window.alpha_uniform, window.id_rank)
-    in_cs_uniform = np.zeros(window.alpha_uniform.shape, dtype=np.bool_)
-    in_cs_uniform[uniform_order] = credible_set(window.alpha_uniform[uniform_order], level)
+    uniform_order, in_cs_uniform = uniform_credible_set(window.alpha_uniform, window.id_rank, level)
 
     # In rank order, so that the top variant of equal ones is the same everywhere.
     log_bf, a = candidates.log_bf[order], candidates.a[order]

@@ -1,0 +1,37 @@
+# Expected values of the V5 positive controls, fixed before the runs (acceptance A9).
+# The alleles were read from the Ensembl records on 2027-01-01
+# (design/v2/panel/validation_datasets.md, section 5); the reference base was not checked
+# against the FASTA. The classes are the controller's proposal (each published mechanism is a
+# change of TF binding in an enhancer), for the owner to confirm before the runs.
+loci:
+  - name: SORT1
+    variant_id: "chr1:109274968:G:T"
+    classes: [enhancer_activity, tf_binding, effect_in_active_element]
+    groups: [hepatocyte]
+    genes: [SORT1]
+    doi: 10.1038/nature09266
+    note: null
+  - name: FTO
+    variant_id: "chr16:53767042:T:C"
+    classes: [enhancer_activity, tf_binding, effect_in_active_element]
+    groups: [adipocyte]
+    genes: [IRX3, IRX5]
+    doi: 10.1056/NEJMoa1502214
+    note: null
+  - name: BCL11A
+    variant_id: "chr2:60490908:T:G"
+    classes: [enhancer_activity, tf_binding, effect_in_active_element]
+    groups: [erythroid]
+    genes: [BCL11A]
+    doi: 10.1126/science.1242088
+    note: null
+  - name: TNFAIP3
+    variant_id: "chr6:137908903:T:A"
+    # alternates: add the ID of the deletion here before the run (see the note).
+    classes: [enhancer_activity, tf_binding, effect_in_active_element]
+    groups: [b_cell, monocyte]
+    genes: [TNFAIP3]
+    doi: 10.1038/ng.766
+    note: >-
+      The deletion rs148314165 next to it belongs to the same TT>A variant; the owner adds its
+      ID under alternates once it has been looked up in the GWAS file, before the run.

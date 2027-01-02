@@ -1,14 +1,15 @@
 """The hold-out guard and the validation report."""
 
 import logging
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 
 import polars as pl
 
-from epispectra.m6.notice import AG_MODIFICATION_NOTE, AG_OUTPUT_NOTICE
+from epispectra.config import load_config
+from epispectra.m6.notice import AG_MODIFICATION_NOTE, AG_OUTPUT_NOTICE, has_backend
 from epispectra.panel.traits import HOLDOUT_CHROMS
 from epispectra.schemas import atomic_path
 
@@ -74,12 +75,22 @@ class InputLoader:
         """
         return self._holdout or _bare(chrom) in _OPEN
 
-    def table(self, path: Path) -> pl.DataFrame:
+    def rows(self, table: pl.DataFrame, name: str) -> pl.DataFrame:
+        """``table``, read by the caller, without the rows that may not be read.
+
+        The chromosome is taken from ``variant_id``. The caller uses it for an input whose
+        columns ``table`` cannot take as they are, and calls this before anything else.
+        """
+        if self._holdout:
+            return table
+        return _open_rows(table, pl.col("variant_id").str.extract(r"^([^:]+):"), name)
+
+    def table(self, path: Path, columns: Sequence[str] | None = None) -> pl.DataFrame:
         """A parquet, TSV or CSV table without the rows that may not be read.
 
         The chromosome is taken from the column ``chrom``, else from ``variant_id``
         (``chrom:pos:ref:alt``), else from ``locus_id`` (``chrom_pos``). A table with none
-        of them is refused. While the hold-out is closed a row passes only as ``allows``
+        of them is refused. With ``columns`` only those are read. While the hold-out is closed a row passes only as ``allows``
         says; a numeric column of whole numbers is read as integers. The rows dropped for
         a name that is not a chromosome of the list are counted in a warning.
         """
@@ -89,18 +100,20 @@ class InputLoader:
         else:
             separator = "," if ".csv" in path.suffixes else "\t"
             lazy = pl.read_csv(path, separator=separator, schema_overrides=text_columns).lazy()
+        if columns is not None:
+            lazy = lazy.select(columns)
         schema = lazy.collect_schema()
-        columns = schema.names()
-        if "chrom" in columns:
+        present = schema.names()
+        if "chrom" in present:
             chrom = pl.col("chrom")
             if schema["chrom"].is_float():
                 whole = (chrom.is_finite() & (chrom == chrom.floor())).all()  # nulls aside
                 if lazy.select(whole).collect().item():
                     chrom = chrom.cast(pl.Int64, strict=False)
             chrom = chrom.cast(pl.String)
-        elif "variant_id" in columns:
+        elif "variant_id" in present:
             chrom = pl.col("variant_id").str.extract(r"^([^:]+):")
-        elif "locus_id" in columns:
+        elif "locus_id" in present:
             chrom = pl.col("locus_id").str.extract(r"^([^_]+)_")
         else:
             raise ValueError(
@@ -142,6 +155,13 @@ def _open_rows(table: pl.DataFrame, chrom: pl.Expr, name: str) -> pl.DataFrame:
             examples,
         )
     return table.filter(pl.Series(keep, dtype=pl.Boolean))
+
+
+def uses_backend(run_dirs: Iterable[Path]) -> bool:
+    """Whether a sequence backend scored any of the runs, by their resolved configs."""
+    return any(
+        has_backend(load_config(run / "config.resolved.yaml").sequence.backend) for run in run_dirs
+    )
 
 
 @dataclass

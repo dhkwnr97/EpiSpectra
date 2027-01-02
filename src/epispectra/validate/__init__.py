@@ -16,21 +16,25 @@ from typing import Literal
 import polars as pl
 import yaml
 from polars.exceptions import PolarsError
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from epispectra.bundle import Bundle, BundleError, verify_bundle
-from epispectra.config import load_config
+from epispectra.config import Config, load_config
 from epispectra.core.theta import Theta, load_theta_frozen, prespecified_theta
 from epispectra.m2 import lookup
 from epispectra.m2.lookup import run_transform
 from epispectra.m2.transform import load_ag_transform
 from epispectra.pipeline import UsageError
-from epispectra.validate.mloglik import run_v6
+from epispectra.validate.controls import load_expected, run_v5
+from epispectra.validate.mloglik import read_run_record, run_v6
+from epispectra.validate.mpra import check_mpra_columns, run_v4
+from epispectra.validate.replication import POOLED, run_v3
 from epispectra.validate.report import (
     HEADER_SECTION,
     HOLDOUT_LOG,
     InputLoader,
     ItemResult,
+    is_holdout,
     write_validation_report,
 )
 from epispectra.validate.sim import run_v2
@@ -60,6 +64,55 @@ class V2Spec(_Section):
     windows: Path  # directory of the window .npz files
 
 
+class PairSpec(_Section):
+    name: str
+    run_a: Path  # a finished run of one cohort
+    run_b: Path  # a finished run of the other cohort
+
+
+class V3Spec(_Section):
+    pairs: list[PairSpec] = Field(min_length=1)
+
+    @field_validator("pairs")
+    @classmethod
+    def _check_names(cls, value: list[PairSpec]) -> list[PairSpec]:
+        names = [pair.name for pair in value]
+        if len(set(names)) != len(names) or POOLED in names:
+            raise ValueError(f'the names of the pairs must differ and none may be "{POOLED}"')
+        return value
+
+
+class MpraColumns(_Section):
+    """The names in the MPRA file, where they differ from these."""
+
+    variant_id: str | None = None
+    chrom: str | None = None
+    pos: str | None = None
+    ref: str | None = None
+    alt: str | None = None
+    emvar: str | None = None
+    cell_type: str | None = None
+
+
+class V4Spec(_Section):
+    mpra: Path  # TSV (plain or gzip) or parquet, prepared by the owner
+    columns: MpraColumns = MpraColumns()
+    cell_types: list[str] | None = Field(default=None, min_length=1)
+    runs: list[Path] = Field(min_length=1)
+
+    @field_validator("runs")
+    @classmethod
+    def _check_runs(cls, value: list[Path]) -> list[Path]:
+        if len(set(value)) != len(value):
+            raise ValueError("a run is listed twice")
+        return value
+
+
+class V5Spec(_Section):
+    expected: Path  # design/v2/validation/v5_expected.yaml
+    runs: dict[str, Path]  # name of a control: the directory of its run
+
+
 class V6Spec(_Section):
     run_dir: Path  # a finished run
 
@@ -70,6 +123,9 @@ class ValidationSpec(_Section):
     pre_registration: PreRegistrationSpec
     v1: V1Spec | None = None
     v2: V2Spec | None = None
+    v3: V3Spec | None = None
+    v4: V4Spec | None = None
+    v5: V5Spec | None = None
     v6: V6Spec | None = None
 
 
@@ -155,7 +211,9 @@ _RUN_FILES = (
 )
 
 
-def _compare_run_bundle(spec: ValidationSpec, run_dir: Path) -> dict[str, str]:
+def _compare_run_bundle(
+    spec: ValidationSpec, run_dir: Path, item: str = "v6"
+) -> dict[str, str]:
     """``_bundle_notes`` for the bundle that the config of the run names, if it is there."""
     bundle = load_config(run_dir / "config.resolved.yaml").reference.bundle
     if not bundle.is_dir():
@@ -163,7 +221,116 @@ def _compare_run_bundle(spec: ValidationSpec, run_dir: Path) -> dict[str, str]:
             "bundle of the run": "the bundle of the run could not be compared with the "
             "pre-registered files"
         }
-    return _bundle_notes("v6", bundle, spec.pre_registration)
+    return _bundle_notes(item, bundle, spec.pre_registration)
+
+
+def _require_run(item: str, run_dir: Path, names: tuple[str, ...]) -> Config:
+    """The resolved config of a run that has the files ``names``."""
+    if not run_dir.is_dir():
+        raise UsageError(f"{item}: no such run directory: {run_dir}")
+    missing = [n for n in ("config.resolved.yaml", *names) if not (run_dir / n).is_file()]
+    if missing:
+        raise UsageError(f"{item}: {run_dir} lacks {', '.join(missing)}")
+    try:
+        return load_config(run_dir / "config.resolved.yaml")
+    except (OSError, ValueError, yaml.YAMLError) as error:
+        raise UsageError(f"{item}: {run_dir}: cannot read config.resolved.yaml: {error}") from None
+
+
+_WINDOW_FILES = ("m1_variants.parquet", "m1_loci.parquet", "m5_posterior.parquet")
+
+
+def _check_v3(spec: ValidationSpec, holdout: bool) -> None:
+    if spec.v3 is None:
+        raise UsageError("v3: the spec file has no section v3")
+    for pair in spec.v3.pairs:
+        settings: list[tuple[str, str, object]] = []
+        for run_dir in (pair.run_a, pair.run_b):
+            cfg = _require_run(
+                "v3", run_dir, ("m0_variants.parquet", *_WINDOW_FILES, "m5_theta.json")
+            )
+            if cfg.finemap.credible_level != 0.95:
+                raise UsageError(f"v3: {run_dir}: finemap.credible_level must be 0.95")
+            try:
+                weights = read_run_record(run_dir)["theta"]
+            except (OSError, ValueError, KeyError) as error:
+                raise UsageError(f"v3: {run_dir}: cannot read m5_theta.json: {error}") from None
+            settings.append((cfg.finemap.method, cfg.prior.mode, weights))
+            _compare_run_bundle(spec, run_dir, "v3")
+        names = ("finemap.method", "prior.mode", "the prior weights")
+        differ = [n for n, a, b in zip(names, *settings, strict=True) if a != b]
+        if differ:
+            raise UsageError(f"v3: the runs of pair {pair.name} differ in {', '.join(differ)}")
+
+
+def _run_v3(spec: ValidationSpec, loader: InputLoader, theta: Theta) -> ItemResult:
+    assert spec.v3 is not None  # _check_v3
+    notes: dict[str, str] = {}
+    for pair in spec.v3.pairs:
+        for side, run_dir in (("run_a", pair.run_a), ("run_b", pair.run_b)):
+            cfg = load_config(run_dir / "config.resolved.yaml")
+            key = f"{pair.name} {side}"
+            notes[f"{key}: prior.mode"] = cfg.prior.mode
+            notes[f"{key}: backend"] = cfg.sequence.backend
+            found = _compare_run_bundle(spec, run_dir, "v3")
+            notes[f"{key}: bundle"] = (
+                "; ".join(f"{k}: {v}" for k, v in found.items())
+                or "its frozen files are the pre-registered ones"
+            )
+    pairs = [(p.name, p.run_a, p.run_b) for p in spec.v3.pairs]
+    return run_v3(pairs, loader, notes)
+
+
+def _check_v4(spec: ValidationSpec, holdout: bool) -> None:
+    if spec.v4 is None:
+        raise UsageError("v4: the spec file has no section v4")
+    if not spec.v4.mpra.is_file():
+        raise UsageError(f"v4: no such MPRA file: {spec.v4.mpra}")
+    try:
+        check_mpra_columns(spec.v4.mpra, spec.v4.columns.model_dump(exclude_none=True))
+    except (OSError, ValueError, PolarsError) as error:
+        raise UsageError(f"v4: {spec.v4.mpra}: {error}") from None
+    for run_dir in spec.v4.runs:
+        _require_run("v4", run_dir, _WINDOW_FILES)
+
+
+def _run_v4(spec: ValidationSpec, loader: InputLoader, theta: Theta) -> ItemResult:
+    assert spec.v4 is not None  # _check_v4
+    columns = spec.v4.columns.model_dump(exclude_none=True)
+    try:  # the values of the file are read here only, after a use of the hold-out is recorded
+        return run_v4(spec.v4.mpra, columns, spec.v4.cell_types, spec.v4.runs, loader)
+    except (ValueError, PolarsError) as error:
+        raise UsageError(f"v4: {error}") from None
+
+
+def _check_v5(spec: ValidationSpec, holdout: bool) -> None:
+    if spec.v5 is None:
+        raise UsageError("v5: the spec file has no section v5")
+    try:
+        expected = load_expected(spec.v5.expected)
+    except (OSError, ValueError, yaml.YAMLError) as error:
+        raise UsageError(f"v5: {spec.v5.expected}: {error}") from None
+    for entry in expected:
+        for variant_id in (entry.variant_id, *entry.alternates):
+            if is_holdout(variant_id.split(":")[0]):
+                raise UsageError(
+                    f"v5: {entry.name}: {variant_id} is on chr8 or chr22, which are held out"
+                )
+    names = {entry.name for entry in expected}
+    if names != set(spec.v5.runs):
+        raise UsageError(
+            f"v5: runs must name one run for each of {', '.join(sorted(names))}, "
+            f"not {', '.join(sorted(spec.v5.runs))}"
+        )
+    for run_dir in spec.v5.runs.values():  # stages/m6.json: the cards were written
+        _require_run(
+            "v5", run_dir, ("m0_variants.parquet", "m5_posterior.parquet", "stages/m6.json")
+        )
+
+
+def _run_v5(spec: ValidationSpec, loader: InputLoader, theta: Theta) -> ItemResult:
+    assert spec.v5 is not None  # _check_v5
+    return run_v5(load_expected(spec.v5.expected), spec.v5.runs, loader)
 
 
 def _check_v6(spec: ValidationSpec, holdout: bool) -> None:
@@ -206,6 +373,9 @@ def _run_v2(spec: ValidationSpec, loader: InputLoader, theta: Theta) -> ItemResu
 ITEMS: dict[str, Item] = {
     "v1": Item(_check_v1, _run_v1),
     "v2": Item(_check_v2, _run_v2),
+    "v3": Item(_check_v3, _run_v3),
+    "v4": Item(_check_v4, _run_v4),
+    "v5": Item(_check_v5, _run_v5),
     "v6": Item(_check_v6, _run_v6),
 }
 

@@ -1,6 +1,6 @@
 """Metrics of the validation items and their uncertainty."""
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from itertools import pairwise
 from typing import cast
 
@@ -87,6 +87,38 @@ def cluster_bootstrap(
     return BootstrapInterval(point, low, high, n_boot, n_boot - kept.size)
 
 
+def pip_bin_index(values: NDArray[np.float64]) -> tuple[NDArray[np.int64], tuple[str, ...]]:
+    """The bin of ``PIP_BINS`` of each value, and the labels of the bins.
+
+    A value that is not a number between 0 and 1 is a ``ValueError``.
+    """
+    if not np.all((values >= -_ROUNDING) & (values <= 1 + _ROUNDING)):  # false for NaN too
+        raise ValueError("a PIP is not a number between 0 and 1")
+    member = np.searchsorted(PIP_BINS[1:-1], np.clip(values, 0.0, 1.0), side="right")
+    last = len(PIP_BINS) - 2
+    labels = tuple(
+        f"[{low}, {high}{']' if i == last else ')'}"
+        for i, (low, high) in enumerate(pairwise(PIP_BINS))
+    )
+    return member.astype(np.int64), labels
+
+
+def regions(chrom: Sequence[str], start: Sequence[int], end: Sequence[int]) -> list[str]:
+    """For each BED interval, the name of its connected component of overlapping intervals.
+
+    Intervals are connected on one chromosome only, and by sharing a base.
+    """
+    names = [""] * len(chrom)
+    current, right, name = None, 0, ""
+    for i in sorted(range(len(chrom)), key=lambda i: (chrom[i], start[i], end[i])):
+        if chrom[i] != current or start[i] >= right:
+            current, right, name = chrom[i], end[i], f"{chrom[i]}:{start[i]}"
+        else:
+            right = max(right, end[i])
+        names[i] = name
+    return names
+
+
 def binom_interval(n: int, p: float, level: float = 0.998) -> tuple[float, float]:
     """Central ``level`` range of the observed fraction of ``n`` trials with probability ``p``."""
     tail = (1 - level) / 2
@@ -106,15 +138,12 @@ def calibration_table(
     truth = np.asarray(causal, dtype=np.bool_)
     if values.shape != truth.shape:
         raise ValueError(f"pip and causal differ in length: {values.size} and {truth.size}")
-    if not np.all((values >= -_ROUNDING) & (values <= 1 + _ROUNDING)):  # false for NaN too
-        raise ValueError("a PIP is not a number between 0 and 1")
+    member, labels = pip_bin_index(values)
     values = np.clip(values, 0.0, 1.0)
-    member = np.searchsorted(PIP_BINS[1:-1], values, side="right")
     rows: list[dict[str, object]] = []
-    for i, (low, high) in enumerate(pairwise(PIP_BINS)):
-        close = "]" if i == len(PIP_BINS) - 2 else ")"
+    for i, label in enumerate(labels):
         row: dict[str, object] = {name: None for name in _CALIBRATION_SCHEMA}
-        row |= {"bin": f"[{low}, {high}{close}", "n": 0, "within": True}
+        row |= {"bin": label, "n": 0, "within": True}
         mask = member == i
         n = int(mask.sum())
         if n:

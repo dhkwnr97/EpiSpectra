@@ -13,3 +13,20 @@ v1:  # TraitGym matched sets ranked by the prior (A4)
   config: design/v2/validation/v1_run.yaml  # placeholder: a run config; V1 uses reference.bundle, sequence, prior.ag_source, runtime.cache_dir
 v6:  # marginal likelihoods of the reference workload (A7)
   run_dir: runs/reference  # placeholder: the directory of the finished run
+v3:  # replication between two cohorts of one trait (A8)
+  pairs:  # one entry per trait; both directions of a pair are counted
+    - name: trait  # placeholder: a name of the pair
+      run_a: runs/cohort_a  # placeholder: the directory of the finished run of one cohort
+      run_b: runs/cohort_b  # placeholder: the same for the other cohort
+v4:  # agreement with MPRA results; no verdict
+  mpra: epispectra_data/mpra/mpra.tsv.gz  # placeholder: a TSV (plain or gzip) or parquet table that the owner prepares
+  columns: {variant_id: variant_id, emvar: emvar, cell_type: cell_type}  # name in the file; chrom, pos, ref, alt may replace variant_id (chr:pos:ref:alt, hg38)
+  cell_types: null  # null for all, or a list; rows of other cell types are dropped
+  runs: [runs/cohort_a, runs/cohort_b, runs/reference]  # placeholder: finished runs
+v5:  # positive-control loci (A9), judged by the owner
+  expected: design/v2/validation/v5_expected.yaml  # the expected values, fixed before the runs
+  runs:  # placeholder: the run directory of each config in design/v2/validation/v5
+    SORT1: runs/v5_sort1  # placeholder
+    FTO: runs/v5_fto  # placeholder
+    BCL11A: runs/v5_bcl11a  # placeholder
+    TNFAIP3: runs/v5_tnfaip3  # placeholder
