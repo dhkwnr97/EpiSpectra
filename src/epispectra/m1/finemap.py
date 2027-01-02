@@ -381,7 +381,8 @@ def pass1_inputs(ctx: RunContext) -> dict[str, Path]:
     }
     cfg = ctx.cfg.finemap
     if cfg.method == "susie_rss" and cfg.ld_dir is not None and ctx.path(LOCI_OUTPUT).is_file():
-        loci = pl.read_parquet(ctx.path(LOCI_OUTPUT)).filter(pl.col("status") == "kept")
+        loci = pl.read_parquet(ctx.path(LOCI_OUTPUT), glob=False)
+        loci = loci.filter(pl.col("status") == "kept")
         files |= ld_inputs(cfg.ld_dir, loci["locus_id"].to_list())
     return files
 

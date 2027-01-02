@@ -67,7 +67,8 @@ def scrub(text: str, secrets: Sequence[str] = ()) -> str:
     text = redact(text, hidden)
     try:
         user = getpass.getuser()
-    except (OSError, KeyError):  # no user entry, as in some containers
+    # No user entry, as in some containers; on Windows without USERNAME, no module pwd.
+    except (OSError, KeyError, ImportError):
         user = ""
     # Names are matched as whole words, so that a short one does not cut other words.
     for name in filter(None, {user, home.name}):
@@ -151,6 +152,11 @@ def _relative(path: Path, base: Path) -> str:
         return Path(os.path.relpath(path.resolve(), base.resolve())).as_posix()
     except ValueError:  # another Windows drive: no relative path exists
         return path.name
+
+
+def shown_path(path: Path, base: Path) -> str:
+    """``path`` as a log or a report may show it: relative to ``base``, and scrubbed."""
+    return scrub(_relative(path, base))
 
 
 def _config_for_manifest(cfg: Config) -> dict[str, Any]:

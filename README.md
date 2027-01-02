@@ -116,7 +116,8 @@ working directory, not against the config file.
 | `runtime.cache_dir` | `cache` | lookup results that runs share |
 
 With `context.groups: auto` the run takes the group of biosamples that is most enriched in the
-posterior of its loci, and uses all biosamples when no group stands out or the loci are too few.
+posterior of its loci outside chr8 and chr22, which are held out, and uses all biosamples when no
+group stands out or those loci are too few.
 
 ## Reading a mechanism card
 
@@ -203,6 +204,8 @@ a log-linear function of the annotations.
 
   > By using this information, you agree to AlphaGenome Output Terms of Use found at http://deepmind.google.com/science/alphagenome/output-terms
 
+- Set `prior.eb_include_lookup: true` only after you have confirmed that the terms that apply to
+  your use allow estimating weights from AlphaGenome output. The default is `false`.
 - The terms are for non-commercial use, exclude clinical use and forbid training models that
   predict variant effects on the outputs.
 

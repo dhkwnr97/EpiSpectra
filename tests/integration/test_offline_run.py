@@ -5,15 +5,17 @@
 
 import json
 import logging
+import shutil
 import subprocess
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from datetime import datetime, tzinfo
 from pathlib import Path
 from typing import Any
 
 import polars as pl
 import pytest
+from click.testing import Result
 
 from epispectra import pipeline
 from epispectra.config import Config, config_hash, load_config
@@ -391,6 +393,31 @@ def test_resume_appends_to_the_log(offline_cfg: Config) -> None:
     run_pipeline(offline_cfg, resume=True)
     both = (rd / "logs" / "run.log").read_text(encoding="utf-8")
     assert both.startswith(first) and both.count("up to date") == len(OFFLINE_STAGES)
+
+
+def test_a_run_directory_with_brackets_in_its_path(
+    offline_cfg: Config, tmp_path: Path, cli: Callable[[Sequence[str]], Result]
+) -> None:
+    """A path is a path and not a pattern, in which ``[ab]`` would mean one character."""
+    place = tmp_path / "run [ab] x*y" if sys.platform != "win32" else tmp_path / "run [ab]"
+    place.mkdir()
+    sumstats = place / "sumstats.tsv"
+    sumstats.write_bytes(offline_cfg.input.sumstats.read_bytes())
+    bundle = place / "bundle"
+    shutil.copytree(offline_cfg.reference.bundle, bundle)
+    cfg = with_patch(
+        offline_cfg,
+        input={"sumstats": sumstats},
+        reference={"bundle": bundle},
+        runtime={"out_dir": place / "runs", "cache_dir": place / "cache"},
+    )
+    rd = run_pipeline(cfg)
+    stages = json.loads((rd / "manifest.json").read_text(encoding="utf-8"))["stages"]
+    assert {name: record["status"] for name, record in stages.items()} == dict.fromkeys(STAGES, "ok")
+    plain = run_pipeline(offline_cfg)
+    for name in ("m5_posterior.parquet", "m5_loci.parquet"):
+        assert pl.read_parquet(rd / name, glob=False).equals(pl.read_parquet(plain / name))
+    assert cli(["report", str(rd)]).exit_code == 0
 
 
 # --- dry run ---------------------------------------------------------------------

@@ -783,7 +783,8 @@ def inputs(ctx: RunContext) -> dict[str, Path]:
         files["m2_variant"] = ctx.path("m2_variant.parquet")
     cfg = ctx.cfg.finemap
     if cfg.method == "susie_rss" and cfg.ld_dir is not None and files["m1_loci"].is_file():
-        files |= ld_inputs(cfg.ld_dir, pl.read_parquet(files["m1_loci"])["locus_id"].to_list())
+        loci = pl.read_parquet(files["m1_loci"], glob=False)
+        files |= ld_inputs(cfg.ld_dir, loci["locus_id"].to_list())
     return files
 
 

@@ -19,44 +19,47 @@ reference:
   chain: null  # required when input.build is hg19, such as reference/hg19ToHg38.over.chain.gz
 
 loci:
-  p_threshold: 5.0e-8  # p value below which a variant can lead a locus
-  window_kb: 500  # kilobases on each side of a lead variant
+  p_threshold: 5.0e-8  # p value below which a variant can lead a locus, between 0 and 1
+  window_kb: 500  # kilobases on each side of a lead variant, above 0
   exclude_regions: [mhc]  # mhc, or 1-based regions such as chr1:1000001-1500000
-  max_loci: 300  # the strongest loci are kept up to this number
+  max_loci: 300  # the strongest loci are kept up to this number, at least 1
   restrict_to: null  # list of regions of at most 2 Mb to analyze instead of a genome-wide search
 
 finemap:
   method: abf  # abf or susie_rss
-  w: auto  # prior effect variance; auto is 0.04 for case_control and 0.0225 for quantitative
-  credible_level: 0.95  # posterior mass of a credible set
+  w: auto  # prior effect variance; above 0; auto is 0.04 for case_control and 0.0225 for quantitative
+  credible_level: 0.95  # posterior mass of a credible set, between 0 and 1
   ld_dir: null  # directory of LD matrices for susie_rss
 
 prior:
   mode: fixed  # uniform, fixed or eb
   ag_source: avi  # avi or context_max
-  ridge_lambda: 1.0  # strength of the ridge penalty in mode eb
-  eb_include_lookup: false  # estimate the AlphaGenome weights too in mode eb
+  ridge_lambda: 1.0  # strength of the ridge penalty in mode eb; 0 is none
+  # Set eb_include_lookup to true only after you have confirmed that the terms that apply to
+  # your use allow estimating weights from AlphaGenome output.
+  eb_include_lookup: false  # estimate the AlphaGenome weights too in mode eb; see the note above
 
 context:
+  # auto takes the most enriched group, judged on the loci outside chr8 and chr22.
   groups: auto  # required: auto, all, or a list of biosample groups such as [b_cell]
 
 sequence:
   backend: atlas  # atlas, live or none; none runs offline
   scope: candidates  # variants to look up: candidates or all
   candidate_coverage: 0.999  # posterior mass of a locus that its candidates cover
-  max_candidates_per_locus: 1000  # largest number of candidates of one locus
-  max_lookups: 60000  # largest number of lookups of the run
-  max_workers: 10  # parallel lookup requests
-  live_top_k: 100  # card variants with the largest PIP that get the live model analysis
-  live_fill_max: 500  # largest number of variants missing from the atlas to look up live
+  max_candidates_per_locus: 1000  # largest number of candidates of one locus, at least 1
+  max_lookups: 60000  # largest number of lookups of the run, at least 1 per locus
+  max_workers: 10  # parallel lookup requests, at least 1
+  live_top_k: 100  # card variants with the largest PIP that get the live model analysis; 0 is none
+  live_fill_max: 500  # largest number of variants missing from the atlas to look up live; 0 is none
 
 cards:
   min_pip: 0.1  # smallest PIP of a variant that gets a mechanism card
   max_cards: 500  # largest number of cards
-  thresholds: {strong: 0.99, impact: 0.9, active: 0.5}  # strong effect, high impact, active context
+  thresholds: {strong: 0.99, impact: 0.9, active: 0.5}  # strong effect, high impact, active context; 0 to 1
 
 runtime:
   out_dir: runs  # every run gets its own directory in here
   cache_dir: cache  # lookup results that runs share
-  threads: 10  # worker threads; the results do not depend on it
-  seed: 20270101  # seed of the bootstrap
+  threads: 10  # worker threads, at least 1; the results do not depend on it
+  seed: 20270101  # seed of the bootstrap, 0 or more

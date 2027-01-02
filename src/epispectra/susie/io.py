@@ -136,7 +136,7 @@ def write_finemap_fits(
 
 def load_finemap_fits(path: Path) -> dict[str, dict[str, Any]]:
     """Return ``{variant_id: row_dict}`` for fast in-loop merge."""
-    df = pl.read_parquet(path)
+    df = pl.read_parquet(path, glob=False)
     out: dict[str, dict[str, Any]] = {}
     for row in df.iter_rows(named=True):
         out[str(row["variant_id"])] = dict(row)
@@ -151,7 +151,7 @@ def load_finemap_locus_posteriors(path: Path) -> dict[str, dict[str, list[Any]]]
     region.  Variants within each locus are emitted in the order they appear
     in the parquet (the same order SuSiE-RSS processed them).
     """
-    df = pl.read_parquet(path)
+    df = pl.read_parquet(path, glob=False)
     out: dict[str, dict[str, list[Any]]] = {}
     for row in df.iter_rows(named=True):
         locus = str(row["locus_id"])

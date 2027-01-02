@@ -76,6 +76,8 @@ _CHROM_ORDER = {name: i for i, name in enumerate([*_AUTOSOMES.values(), "chrX", 
 _CHUNK = 1_000_000  # rows cleaned and lifted at a time
 # Fewer rows on the other strand than this never stop a run.
 _MIN_FLIPPED_TO_STOP = 20
+# The bytes at the start of a file that are searched for its line ends.
+_LINE_END_PROBE = 1 << 16
 # Why a row is dropped, in the order in which the steps run, which is that of the counts.
 REASONS = (
     "non_autosomal",
@@ -111,6 +113,15 @@ def read_sumstats(path: Path, columns: Mapping[str, str]) -> pl.DataFrame:
     if unknown:
         raise ValueError(f"unknown names in input.columns: {', '.join(unknown)}")
     opener = gzip.open if is_gzip(path) else open
+    with opener(path, "rb") as handle:
+        start = handle.read(_LINE_END_PROBE)
+    if not start.strip():
+        raise ValueError(f"{path.name} is empty: it has no header line")
+    if b"\r" in start and b"\n" not in start:
+        raise ValueError(
+            f"{path.name} has lines that end with a carriage return only (CR, old Mac line "
+            "ends): convert them to LF or CRLF line ends"
+        )
     with opener(path, "rt", encoding="utf-8-sig") as handle:
         header = handle.readline().rstrip("\r\n")
     separator = "\t" if "\t" in header else "," if "," in header else None
@@ -559,15 +570,20 @@ def inputs(ctx: RunContext) -> dict[str, Path]:
 def run(ctx: RunContext) -> StageRecord:
     """Write ``m0_variants.parquet`` and return the record, which the caller writes.
 
-    Raises ``ValueError``, before anything is written, if ``too_many_strand_flipped``.
+    Raises ``ValueError``, before anything is written, if the file has no data row, if no
+    row is kept, or if ``too_many_strand_flipped``.
     """
     started = datetime.now(UTC)
     files = inputs(ctx)
     input_hashes = {name: sha256_file(path) for name, path in files.items()}
     lifter = Lifter(files["chain"]) if "chain" in files else None
-    # The input table is not named here, so that harmonize can free it.
+    # Popped from the list below, so that harmonize can free the input table.
+    raw = [read_sumstats(files["sumstats"], ctx.cfg.input.columns)]
+    rows_read = raw[0].height
+    if not rows_read:
+        raise ValueError(f"{files['sumstats'].name} has a header line but no data row")
     table, counts = harmonize(
-        read_sumstats(files["sumstats"], ctx.cfg.input.columns),
+        raw.pop(),
         ctx.cfg.input,
         RefGenome(files["genome"]),
         lifter,
@@ -575,6 +591,12 @@ def run(ctx: RunContext) -> StageRecord:
     warnings = [f"excluded {reason}: {count}" for reason, count in sorted(counts.items())]
     for warning in warnings:
         ctx.log.info(warning)
+    if table.is_empty():
+        reasons = ", ".join(f"{reason} {count}" for reason, count in counts.items())
+        raise ValueError(
+            f"none of the {rows_read} rows of {files['sumstats'].name} was kept; "
+            f"rows dropped by reason: {reasons}"
+        )
     flipped, kept = count_strand_flipped(table), table.height
     ctx.log.info(f"strand_flipped: {flipped} of {kept} kept rows")
     limit = ctx.cfg.input.max_strand_flipped

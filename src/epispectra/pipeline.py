@@ -94,7 +94,7 @@ class RunContext:
 
     def read(self, name: str, required: Sequence[str]) -> pl.DataFrame:
         """Read a parquet table and check that it has the ``required`` columns."""
-        df = pl.read_parquet(self.path(name))
+        df = pl.read_parquet(self.path(name), glob=False)
         validate_columns(df, required, name)
         return df
 
@@ -206,6 +206,8 @@ def run_pipeline(
     from epispectra.m2 import lookup
 
     earlier = _find_run_dir(cfg) if resume else None
+    if dry_run:
+        _check_dry_run_stages(selected, earlier)
     # A finished lookup stage is skipped, which needs neither a key nor the network.
     if not dry_run and not (earlier and _has_finished(earlier, lookup.STAGE)):
         lookup.make_backend(cfg)  # a UsageError for a backend that cannot be had
@@ -358,6 +360,38 @@ def _select_stages(stages: Sequence[str] | None, dry_run: bool) -> list[str]:
     last = _LAST_DRY_RUN_STAGE if dry_run else STAGES[-1]
     possible = STAGES[: STAGES.index(last) + 1]
     return [name for name in possible if stages is None or name in stages]
+
+
+def _has_outputs(run_dir: Path, stage: str) -> bool:
+    """Whether the stage succeeded in the run directory and its files are still there."""
+    if not _has_finished(run_dir, stage):
+        return False
+    record = json.loads((run_dir / "stages" / f"{stage}.json").read_text(encoding="utf-8"))
+    return all((run_dir / name).is_file() for name in record.get("outputs", ()))
+
+
+def _check_dry_run_stages(selected: Sequence[str], run_dir: Path | None) -> None:
+    """A ``UsageError`` if ``selected`` cannot end in the dry-run report.
+
+    The report is made from the outputs of ``m1_pass1``, and a stage needs those before it.
+    """
+    last = _LAST_DRY_RUN_STAGE
+
+    def there(name: str) -> bool:
+        return run_dir is not None and _has_outputs(run_dir, name)
+
+    if last not in selected and there(last):
+        return
+    missing = [
+        name
+        for name in STAGES[: STAGES.index(last) + 1]
+        if name not in selected and not there(name)
+    ]
+    if missing:
+        raise UsageError(
+            f"--dry-run reports on the outputs of stage {last}, for which this run also needs "
+            f"{', '.join(missing)}: add them to --stage, or leave --stage out"
+        )
 
 
 def _check_susie(cfg: Config, dry_run: bool) -> None:
@@ -550,7 +584,8 @@ def _count_loci(run_dir: Path) -> int:
     """The number of kept loci as far as the run has determined it."""
     loci, definitions = run_dir / "m1_loci.parquet", run_dir / "m1_loci_def.parquet"
     if loci.is_file():
-        return pl.read_parquet(loci).height
+        return pl.read_parquet(loci, glob=False).height
     if definitions.is_file():
-        return pl.read_parquet(definitions).filter(pl.col("status") == "kept").height
+        kept = pl.read_parquet(definitions, glob=False).filter(pl.col("status") == "kept")
+        return kept.height
     return 0

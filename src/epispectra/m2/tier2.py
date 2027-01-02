@@ -262,7 +262,7 @@ class _Shared:
         self.bundle = Bundle(cfg.reference.bundle)
         self.genome = RefGenome(cfg.reference.genome)
         chosen = pl.col("variant_id").is_in(ids)
-        tracks = pl.scan_parquet(ctx.path("m2_tracks.parquet"))
+        tracks = pl.scan_parquet(ctx.path("m2_tracks.parquet"), glob=False)
         validate_columns(tracks.head(0).collect(), _TRACK_COLUMNS, "m2_tracks.parquet")
         self.tracks = tracks.filter(chosen).select(_TRACK_COLUMNS).collect()
         self.alleles = ctx.read("m0_variants.parquet", ("variant_id", "chrom", "pos", "ref", "alt"))
@@ -435,7 +435,7 @@ def stale(ctx: RunContext) -> str | None:
     in every other case, also when the table cannot be read.
     """
     try:
-        table = pl.read_parquet(ctx.path(OUTPUT), columns=["tier2_reason"])
+        table = pl.read_parquet(ctx.path(OUTPUT), columns=["tier2_reason"], glob=False)
         waiting = int((table["tier2_reason"] == "no_live_backend").sum()) > 0
         return "a live backend is available now" if waiting and lookup.make_live(ctx.cfg) else None
     except Exception:  # an unreadable table or any failure of the check: keep the stage

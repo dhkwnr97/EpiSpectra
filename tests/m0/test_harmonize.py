@@ -559,3 +559,44 @@ def test_stage_stops_on_too_many_flipped_rows(tmp_path, flipped, limit, share):
         assert part in message, message
     assert str(tmp_path) not in message and "sumstats" not in message
     assert not ctx.path("m0_variants.parquet").exists() and ctx.written == []
+
+
+@pytest.mark.parametrize("compress", [False, True])
+@pytest.mark.parametrize("sep", ["\t", ",", " "])
+def test_old_mac_line_ends_are_named(tmp_path: Path, sep: str, compress: bool) -> None:
+    data = _table(sep).replace("\n", "\r").encode("utf-8")
+    path = tmp_path / "s.txt"
+    path.write_bytes(gzip.compress(data) if compress else data)
+    with pytest.raises(ValueError, match=r"s\.txt has lines that end with a carriage return only"):
+        read_sumstats(path, {"beta": "BETA"})
+
+
+@pytest.mark.parametrize("data", [b"", b"\n\n"])
+def test_an_empty_file_is_named(tmp_path: Path, data: bytes) -> None:
+    path = tmp_path / "s.txt"
+    path.write_bytes(data)
+    with pytest.raises(ValueError, match=r"s\.txt is empty"):
+        read_sumstats(path, {})
+
+
+_HEADER = "chromosome\tbase_pair_location\teffect_allele\tother_allele\tbeta\tstandard_error\n"
+
+
+@pytest.mark.parametrize(
+    ("rows", "message"),
+    [
+        ("", r"s\.tsv has a header line but no data row"),
+        (
+            "X\t100\tA\tC\t0.1\t0.1\nY\t100\tA\tC\t0.1\t0.1\n1\t100\tA\tC\tNA\tNA\n",
+            r"none of the 3 rows of s\.tsv was kept; rows dropped by reason: "
+            r"non_autosomal 2, no_usable_statistic 1$",
+        ),
+    ],
+)
+def test_stage_fails_without_a_row_to_go_on_with(tmp_path: Path, rows: str, message: str) -> None:
+    sumstats = tmp_path / "s.tsv"
+    ctx = _context(tmp_path, input={"sumstats": str(sumstats), "n_total": 1000})
+    sumstats.write_text(_HEADER + rows, encoding="utf-8")
+    with pytest.raises(ValueError, match=message):
+        run(ctx)
+    assert not ctx.path("m0_variants.parquet").exists()

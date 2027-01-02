@@ -227,6 +227,17 @@ def test_readme_quotes_the_notice_of_the_code() -> None:
     assert notice.AG_OUTPUT_NOTICE in _section("## AlphaGenome terms")
 
 
+def test_readme_and_template_say_when_lookup_weights_may_be_estimated() -> None:
+    template = (ROOT / "src/epispectra/templates/config.template.yaml").read_text(encoding="utf-8")
+    before, _, _ = template.partition("  eb_include_lookup:")
+    comment = re.sub(r"\n\s*# ", " ", before[before.rindex("# Set eb_include_lookup") :])
+    sentence = " ".join(_section("## AlphaGenome terms").split())
+    assert "`prior.eb_include_lookup: true` only after" in sentence
+    for text in (comment, sentence):
+        assert "only after you have confirmed that the terms that apply to your use allow" in text
+        assert "estimating weights from AlphaGenome output" in text
+
+
 def _project() -> dict[str, Any]:
     return tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]
 

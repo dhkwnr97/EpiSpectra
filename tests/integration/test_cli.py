@@ -91,6 +91,60 @@ def test_stage_option_restricts_the_run(cli: Cli, offline_cfg_path: Path) -> Non
     assert {p.stem for p in (last_run(res) / "stages").iterdir()} == {"m0", "m1_bf"}
 
 
+@pytest.mark.parametrize(
+    ("given", "named"),
+    [
+        (["m0"], "m1_bf, m3, m4, m1_pass1"),
+        (["m0", "m1_bf", "m1_pass1"], "m3, m4"),
+        (["m6"], "m0, m1_bf, m3, m4, m1_pass1"),
+    ],
+)
+def test_a_dry_run_without_the_stages_of_its_report_is_a_usage_error(
+    cli: Cli, offline_cfg: Config, tmp_path: Path, given: list[str], named: str
+) -> None:
+    path = str(write_yaml(tmp_path, offline_cfg))
+    options = [word for name in given for word in ("--stage", name)]
+    res = cli(["run", path, "--dry-run", *options])
+    assert res.exit_code == 2 and res.stdout == "", res.output
+    assert f"also needs {named}:" in " ".join(res.stderr.split())
+    assert "Traceback" not in res.stderr and str(tmp_path) not in res.stderr
+    assert not offline_cfg.runtime.out_dir.exists()
+
+
+def test_a_resumed_dry_run_may_name_the_stages_that_are_left(
+    cli: Cli, offline_cfg: Config, tmp_path: Path
+) -> None:
+    path = str(write_yaml(tmp_path, offline_cfg))
+    first = ["--stage", "m0", "--stage", "m1_bf"]
+    rd = last_run(cli(["run", path, *first]))
+    res = cli(["run", path, "--dry-run", "--resume", "--stage", "m3"])
+    assert res.exit_code == 2 and "also needs m4, m1_pass1" in " ".join(res.stderr.split())
+    rest = ["--stage", "m3", "--stage", "m4", "--stage", "m1_pass1"]
+    res = cli(["run", path, "--dry-run", "--resume", *rest])
+    assert res.exit_code == 0 and "expected_lookups" in res.stdout and last_run(res) == rd
+    # The report can now be made from what is there, whatever is run again.
+    assert cli(["run", path, "--dry-run", "--resume", "--stage", "m0"]).exit_code == 0
+    (rd / "m1_variants.parquet").unlink()
+    assert cli(["run", path, "--dry-run", "--resume", "--stage", "m0"]).exit_code == 2
+
+
+def test_an_input_without_a_usable_row_fails(
+    cli: Cli, offline_cfg: Config, tmp_path: Path
+) -> None:
+    sumstats = offline_cfg.input.sumstats
+    lines = sumstats.read_text(encoding="utf-8").splitlines()
+    path = str(write_yaml(tmp_path, offline_cfg))
+    for text, message in (
+        (lines[0] + "\n", "no data row"),
+        ("\r".join(lines[:50]) + "\r", "carriage return"),
+        ("", "is empty"),
+    ):
+        sumstats.write_bytes(text.encode("utf-8"))
+        res = cli(["run", path])
+        assert res.exit_code == 1 and res.stdout == "", res.output
+        assert message in " ".join(res.stderr.split())
+
+
 def test_usage_errors_exit_with_2(cli: Cli, offline_cfg: Config, tmp_path: Path) -> None:
     path = str(write_yaml(tmp_path, offline_cfg))
     unknown = cli(["run", path, "--stage", "m9"])

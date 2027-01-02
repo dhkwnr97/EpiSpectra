@@ -10,8 +10,9 @@ import logging
 import math
 import re
 import sys
+from collections.abc import Iterator
 from datetime import UTC, datetime
-from pathlib import Path
+from pathlib import Path, PurePath, PureWindowsPath
 from typing import Any
 
 import pytest
@@ -25,6 +26,7 @@ from epispectra.provenance import (
     make_stage_record,
     peak_rss_mb,
     redact,
+    scrub,
     sha256_file,
     stage_is_fresh,
     write_stage_record,
@@ -43,6 +45,36 @@ def make_record(**fields: Any) -> StageRecord:
         "warnings": [],
     }
     return StageRecord(**{**defaults, **fields})
+
+
+def _strings(value: object) -> Iterator[str]:
+    """Every string inside nested lists and dicts, the keys included."""
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, dict):
+        for key, item in value.items():  # pyright: ignore[reportUnknownVariableType]
+            yield from _strings(key)  # pyright: ignore[reportUnknownArgumentType]
+            yield from _strings(item)  # pyright: ignore[reportUnknownArgumentType]
+    elif isinstance(value, list):
+        for item in value:  # pyright: ignore[reportUnknownVariableType]
+            yield from _strings(item)  # pyright: ignore[reportUnknownArgumentType]
+
+
+def _holds_home(text: str, home: PurePath | None = None) -> bool:
+    """Whether a string of a JSON text holds the home path.
+
+    The strings are looked at after parsing: JSON writes each backslash of a Windows path
+    twice, so that the path is never found in the text itself.
+    """
+    home = Path.home() if home is None else home
+    return any(form in s for s in _strings(json.loads(text)) for form in (str(home), home.as_posix()))
+
+
+def test_the_check_for_the_home_path_sees_a_windows_path() -> None:
+    home = PureWindowsPath("C:/Users/someone")
+    for written in (str(home / "x.tsv"), (home / "x.tsv").as_posix()):
+        assert _holds_home(json.dumps({"a": [{"b": f"reading {written}"}]}), home)
+    assert not _holds_home(json.dumps({"a": "x.tsv"}), home)
 
 
 def test_run_id_and_hash_sections(tmp_path):
@@ -65,8 +97,9 @@ def test_stage_freshness(tmp_path):
 def test_redact_and_manifest_privacy(tmp_path, monkeypatch):
     assert redact("key=FAKE-KEY-9d1c end", ["FAKE-KEY-9d1c"]) == "key=[REDACTED] end"
     monkeypatch.setenv("ALPHAGENOME_API_KEY", "FAKE-KEY-9d1c")
-    text = json.dumps(build_manifest(tmp_path, load_config(write_cfg(tmp_path)), {}))
-    assert "FAKE-KEY-9d1c" not in text and str(Path.home()) not in text and getpass.getuser() not in text
+    cfg = load_config(write_cfg(tmp_path, input={"ancestry": f"see {Path.home() / 'notes'}"}))
+    text = json.dumps(build_manifest(tmp_path, cfg, {}))
+    assert "FAKE-KEY-9d1c" not in text and not _holds_home(text) and getpass.getuser() not in text
 
 
 def test_redact_ignores_empty_secrets_and_removes_the_longest_first() -> None:
@@ -113,7 +146,7 @@ def test_stage_record_warnings_hold_no_secret(
     )
     write_stage_record(tmp_path, record)
     text = (tmp_path / "stages" / "m0.json").read_text(encoding="utf-8")
-    assert "FAKE-KEY-9d1c" not in text and str(Path.home()) not in text
+    assert "FAKE-KEY-9d1c" not in text and not _holds_home(text)
 
 
 def test_manifest_holds_the_provenance_items(tmp_path: Path) -> None:
@@ -224,3 +257,12 @@ def test_make_stage_record(tmp_path: Path) -> None:
     assert datetime.fromisoformat(rec.started) == started <= datetime.fromisoformat(rec.finished)
     write_stage_record(tmp_path, rec)
     assert stage_is_fresh(tmp_path, "m0", {"s": "1"}, "c")
+
+
+@pytest.mark.parametrize("error", [OSError, KeyError, ImportError])
+def test_scrub_works_without_a_user_name(monkeypatch: pytest.MonkeyPatch, error: type[Exception]) -> None:
+    def no_user() -> str:
+        raise error("no user")
+
+    monkeypatch.setattr(getpass, "getuser", no_user)
+    assert scrub(f"read {Path.home() / 'x.tsv'}").startswith("read [REDACTED]")
