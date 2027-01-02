@@ -7,7 +7,7 @@ requires-python = ">=3.11,<3.13"
 license = "Apache-2.0"
 license-files = ["LICENSE"]
 authors = [{ name = "EpiSpectra contributors" }]
-keywords = ["genomics", "variant-interpretation", "conformal-prediction", "spectral", "alphagenome"]
+keywords = ["genomics", "gwas", "fine-mapping", "functional-prior", "alphagenome"]
 classifiers = [
     "Development Status :: 3 - Alpha",
     "Intended Audience :: Science/Research",
@@ -40,9 +40,9 @@ bundle-build = []
 epispectra = "epispectra.cli:app"
 
 [project.urls]
-Homepage = "https://github.com/epispectra/epispectra"
-Documentation = "https://github.com/epispectra/epispectra/tree/main/docs"
-Issues = "https://github.com/epispectra/epispectra/issues"
+Homepage = "https://github.com/dhkwnr97/EpiSpectra"
+Repository = "https://github.com/dhkwnr97/EpiSpectra"
+Issues = "https://github.com/dhkwnr97/EpiSpectra/issues"
 
 [build-system]
 # 1.27 is the first that writes the licence expression of PEP 639 by default.
@@ -53,8 +53,8 @@ build-backend = "hatchling.build"
 packages = ["src/epispectra"]
 
 [tool.hatch.build.targets.sdist]
-# Local folders that git does not track and .gitignore does not name.
-exclude = ["/.superpowers", "/.hypothesis"]
+# The package and its documents; hatchling adds pyproject.toml, .gitignore and PKG-INFO itself.
+only-include = ["src", "README.md", "LICENSE", "CHANGELOG.md", "CITATION.cff", "pyproject.toml"]
 
 [tool.ruff]
 line-length = 100

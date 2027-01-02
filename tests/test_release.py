@@ -1,10 +1,12 @@
 """What a release has to hold: the wheel, the README, the metadata files and the CI job."""
 
+import importlib.util
 import json
 import re
 import shlex
 import subprocess
 import tarfile
+import tomllib
 import zipfile
 from collections.abc import Callable, Sequence
 from email.parser import Parser
@@ -41,6 +43,7 @@ HEADINGS = (
     "## License",
 )
 ENTITY = "EpiSpectra contributors"  # the authors entry that pyproject.toml states
+REPOSITORY = "https://github.com/dhkwnr97/EpiSpectra"
 
 
 @pytest.fixture
@@ -51,9 +54,9 @@ def cli() -> Callable[[Sequence[str]], Result]:
 
 @pytest.fixture(scope="session")
 def built_wheel(tmp_path_factory: pytest.TempPathFactory) -> Path:
-    """The wheel of the checkout, built once per session."""
+    """The wheel built from the sdist of the checkout, as ``uv build`` does, once per session."""
     out = tmp_path_factory.mktemp("wheel")
-    subprocess.run(["uv", "build", "--wheel", "--out-dir", str(out)], cwd=ROOT, check=True)
+    subprocess.run(["uv", "build", "--out-dir", str(out)], cwd=ROOT, check=True)
     (wheel,) = out.glob("*.whl")
     return wheel
 
@@ -224,6 +227,25 @@ def test_readme_quotes_the_notice_of_the_code() -> None:
     assert notice.AG_OUTPUT_NOTICE in _section("## AlphaGenome terms")
 
 
+def _project() -> dict[str, Any]:
+    return tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]
+
+
+def test_project_urls_are_those_of_the_repository() -> None:
+    assert _project()["urls"] == {
+        "Homepage": REPOSITORY,
+        "Repository": REPOSITORY,
+        "Issues": f"{REPOSITORY}/issues",
+    }
+    assert _citation()["repository-code"] == REPOSITORY
+
+
+def test_keywords_describe_version_2() -> None:
+    keywords = set(_project()["keywords"])
+    assert {"gwas", "fine-mapping", "functional-prior", "alphagenome"} <= keywords
+    assert not keywords & {"conformal-prediction", "spectral", "variant-interpretation"}
+
+
 # --- citation and record metadata ------------------------------------------------
 
 
@@ -299,16 +321,85 @@ def test_ci_has_the_package_job() -> None:
         assert part in script, part
 
 
-def test_sdist_leaves_out_scratch_folders(tmp_path: Path) -> None:
-    """The source distribution holds no local folder that git does not track."""
-    subprocess.run(
-        ["uv", "build", "--sdist", "--out-dir", str(tmp_path)],
-        cwd=ROOT,
-        check=True,
-        capture_output=True,
-    )
-    (archive,) = tmp_path.glob("*.tar.gz")
+def test_sdist_holds_the_package_and_its_documents_only(built_wheel: Path) -> None:
+    (archive,) = built_wheel.parent.glob("*.tar.gz")
     with tarfile.open(archive) as handle:
-        tops = {name.split("/")[1] for name in handle.getnames() if "/" in name}
-    assert "src" in tops
-    assert not tops & {".superpowers", ".hypothesis"}
+        tops = {name.split("/")[1] for name in handle.getnames()}
+        package = {name.split("/", 3)[2] for name in handle.getnames() if "/src/" in name}
+    # pyproject.toml, .gitignore, the readme and the licence are always added; PKG-INFO too.
+    assert tops == {
+        "src",
+        "README.md",
+        "LICENSE",
+        "CHANGELOG.md",
+        "CITATION.cff",
+        "pyproject.toml",
+        ".gitignore",
+        "PKG-INFO",
+    }
+    assert package == {"epispectra"}
+
+
+def _record() -> str:
+    text = (ROOT / "design/v2/measurements/acceptance.md").read_text(encoding="utf-8")
+    return " ".join(text.split())
+
+
+def test_release_checklist_has_the_open_decisions() -> None:
+    checklist = _record().split("## Release checklist")[1]
+    items = [item for item in checklist.split("- [ ]")[1:]]
+    assert any("`INSTALL.md`" in i and "`configs/`" in i and "move or delete" in i for i in items)
+    assert any("copyright line" in i and "Authors" in i for i in items)
+    assert any("licence of the Zenodo record" in i for i in items)
+    assert any("sandbox" in i for i in items)
+
+
+def test_acceptance_rows_follow_the_spec() -> None:
+    record = _record()
+    assert "95% locus bootstrap interval" in record.split("| A7 |")[1].split("| A8 |")[0]
+    assert (
+        "A change of the annotations or of the weights after a failed A4 follows the "
+        "procedure of A12."
+    ) in record
+
+
+def test_report_command_and_rows_say_that_the_measurement_report_comes_first() -> None:
+    help_text = " ".join((_root_command().commands["report"].help or "").split())
+    assert "reference_run_report.py" in help_text and "before this command" in help_text
+    for row, following in (("A3", "A4"), ("A10", "A11")):
+        cells = _record().split(f"| {row} |")[1].split(f"| {following} |")[0]
+        assert "before `epispectra report` is run" in cells, row
+
+
+def test_readme_gives_the_powershell_form() -> None:
+    assert '$env:ALPHAGENOME_API_KEY = "your-key"' in _section("## Quick start")
+
+
+def test_readme_states_no_figure_without_evidence_in_the_repository() -> None:
+    limits = " ".join(_section("## Limits").split())
+    assert "simulations" not in limits and "10 to 15" not in limits
+    # The rule of prior.mode eb stays.
+    assert "significantly worse there than the uniform prior" in limits
+
+
+def _wheel_smoke() -> Any:
+    path = ROOT / "scripts/v2/wheel_smoke.py"
+    spec = importlib.util.spec_from_file_location("wheel_smoke", path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_wheel_run_needs_a_locus_a_card_and_a_locus_report(tmp_path: Path) -> None:
+    missing = _wheel_smoke().missing_outputs
+    (tmp_path / "reports").mkdir()
+    (tmp_path / "reports" / "summary.md").write_text("", encoding="utf-8")
+    (tmp_path / "manifest.json").write_text('{"n_loci": 0}', encoding="utf-8")
+    assert missing(tmp_path) == ["a locus", "a mechanism card", "a locus report"]
+    (tmp_path / "manifest.json").write_text('{"n_loci": 1}', encoding="utf-8")
+    (tmp_path / "cards" / "L1").mkdir(parents=True)
+    (tmp_path / "cards" / "L1" / "v.json").write_text("{}", encoding="utf-8")
+    assert missing(tmp_path) == ["a locus report"]
+    (tmp_path / "reports" / "L1.md").write_text("", encoding="utf-8")
+    assert missing(tmp_path) == []

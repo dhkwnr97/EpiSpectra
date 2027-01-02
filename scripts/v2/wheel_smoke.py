@@ -5,6 +5,7 @@ statistics are those of the tests, taken from the checkout; the package is not: 
 fails if ``epispectra`` is imported from inside the checkout.
 """
 
+import json
 import shutil
 import subprocess
 import sys
@@ -14,6 +15,18 @@ from pathlib import Path
 import epispectra
 
 ROOT = Path(__file__).resolve().parents[2]
+
+
+def missing_outputs(run_dir: Path) -> list[str]:
+    """What the run lacks of a locus, a mechanism card and a locus report."""
+    manifest = json.loads((run_dir / "manifest.json").read_text(encoding="utf-8"))
+    reports = [p for p in (run_dir / "reports").glob("*.md") if p.name != "summary.md"]
+    found = {
+        "a locus": bool(manifest.get("n_loci")),
+        "a mechanism card": any((run_dir / "cards").glob("*/*.json")),
+        "a locus report": bool(reports),
+    }
+    return [name for name, there in found.items() if not there]
 
 
 def main() -> int:
@@ -64,9 +77,12 @@ def main() -> int:
         print(result.stdout + result.stderr)
         if result.returncode != 0:
             return result.returncode
-        summary = Path(result.stdout.strip().splitlines()[-1]) / "reports" / "summary.md"
-        print(f"summary written: {summary.is_file()}")
-        return 0 if summary.is_file() else 1
+        missing = missing_outputs(Path(result.stdout.strip().splitlines()[-1]))
+        if missing:
+            print(f"Error: the run lacks {', '.join(missing)}", file=sys.stderr)
+            return 1
+        print("the run kept a locus and wrote a mechanism card and a locus report")
+        return 0
 
 
 if __name__ == "__main__":

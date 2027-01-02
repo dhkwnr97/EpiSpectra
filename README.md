@@ -36,6 +36,12 @@ uv run epispectra run config.yaml
 uv run epispectra report runs/RUN_ID
 ```
 
+The `export` line is for bash. In PowerShell, set the key with:
+
+```powershell
+$env:ALPHAGENOME_API_KEY = "your-key"
+```
+
 - `init` writes a commented config and never overwrites a file. Fill in the entries marked
   `required`.
 - The key is needed for the backend `atlas` (the default) and `live`. With
@@ -216,8 +222,7 @@ This is the authors' reading and not legal advice. Read the terms yourself.
 - With `prior.mode: eb` the estimate is used only if the run has at least 30 loci outside chr8
   and chr22, and otherwise the fixed weights are. The estimate is then tested on the loci of
   chr8 and chr22; the fixed weights replace it if it is significantly worse there than the
-  uniform prior and the fixed weights score higher. In the project's simulations with no true
-  signal that test was significant in about 10 to 15% of runs, and no estimate was replaced.
+  uniform prior and the fixed weights score higher.
   The fixed weights are also used if too much posterior mass may lie outside the candidates.
 
 ## Citation
