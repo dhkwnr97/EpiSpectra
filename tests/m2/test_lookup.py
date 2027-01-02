@@ -692,3 +692,109 @@ def test_progress_is_reported_for_the_batch_that_ends_the_lookups(cands100, ctx_
             on_batch=lambda p: seen.append(tuple(p)),
         )
     assert len(seen) == 1 and seen[0][:2] == (10, 100) and seen[0][2] > 5
+
+
+# --- results that do not fit the track table --------------------------------------
+
+_KINDS = ("short", "no_quantile_fit", "lacks_a_scorer", "unknown_scorer", "twice")
+
+
+def _spoil(scores: VariantScores, kind: str) -> VariantScores:
+    """``scores`` with its first block, that of ATAC, made wrong in one way."""
+    first, *rest = scores.blocks
+    assert first.scorer == "ATAC" and first.quantile is not None
+    blocks = {
+        "short": (ScorerBlock("ATAC", first.raw[:2], first.quantile[:2]), *rest),
+        "no_quantile_fit": (ScorerBlock("ATAC", first.raw, first.quantile[:2]), *rest),
+        "lacks_a_scorer": tuple(rest),
+        "unknown_scorer": (ScorerBlock("NEW", first.raw, first.quantile), *scores.blocks),
+        "twice": (first, *scores.blocks),
+    }[kind]
+    return VariantScores(scores.variant_id, "ok", blocks, avi=scores.avi)
+
+
+class _Spoiling(FakeBackend):
+    """Gives a result that does not fit for each variant of ``bad``, that many times."""
+
+    def __init__(self, bad: dict[str, int], kind: str = "short") -> None:
+        super().__init__()
+        self.bad, self.kind = dict(bad), kind
+        self.asked: list[str] = []
+
+    def score_variants(self, variant_ids: Sequence[str]) -> Iterator[VariantScores]:
+        self.asked += variant_ids
+        for scores in super().score_variants(variant_ids):
+            if self.bad.get(scores.variant_id, 0) > 0:
+                self.bad[scores.variant_id] -= 1
+                yield _spoil(scores, self.kind)
+            else:
+                yield scores
+
+
+@pytest.mark.parametrize("kind", _KINDS)
+def test_a_result_that_does_not_fit_is_a_failed_lookup(cands100, ctx_all, tmp_path, kind):
+    v = cands100["variant_id"][3]
+    fb = _Spoiling({v: 99}, kind)
+    cache = new_cache(tmp_path, fb)
+    slept: list[float] = []
+    r = run_lookup(cands100, fb, cache, T_AVI, ctx_all, sleep=slept.append)
+    assert r.stats["failed"] == 1 and slept == [1.0, 2.0, 4.0, 8.0, 16.0]
+    assert fb.asked.count(v) == 6 and fb.calls == 105
+    row = _row(r, v)
+    assert (row["status"], row["backend_missing"], row["n_tracks_stored"]) == ("error", True, 0)
+    assert cache.get_many([v]) == {} and cache.stats()["rows"] == 99
+
+
+def test_a_result_that_fits_on_a_retry_is_kept(cands, ctx_all, tmp_path):
+    v = cands["variant_id"][0]
+    fb = _Spoiling({v: 2})
+    r = run_lookup(cands, fb, new_cache(tmp_path, fb), T_AVI, ctx_all, sleep=lambda s: None)
+    assert r.stats["failed"] == 0 and _row(r, v)["status"] == "ok" and fb.asked.count(v) == 3
+
+
+def test_results_that_do_not_fit_count_against_the_limit(cands100, ctx_all, tmp_path):
+    bad = dict.fromkeys(cands100["variant_id"].to_list()[:6], 99)
+    fb = _Spoiling(bad)
+    cache = new_cache(tmp_path, fb)
+    with pytest.raises(LookupFailed, match="6 of 100"):
+        run_lookup(cands100, fb, cache, T_AVI, ctx_all, sleep=lambda s: None)
+    assert cache.get_many(list(bad)) == {}
+
+
+# The cache itself refuses a block whose quantile and raw scores differ in number.
+@pytest.mark.parametrize("kind", [k for k in _KINDS if k != "no_quantile_fit"])
+def test_a_cached_entry_that_does_not_fit_is_asked_for_again(cands, ctx_all, tmp_path, kind):
+    fb = _Spoiling({})
+    cache = new_cache(tmp_path, fb)
+    first = run_lookup(cands, fb, cache, T_AVI, ctx_all)
+    v = cands["variant_id"][5]
+    cache.put(_spoil(next(iter(FakeBackend().score_variants([v]))), kind))
+    fb.asked.clear()
+    again = run_lookup(cands, fb, cache, T_AVI, ctx_all)
+    assert fb.asked == [v]
+    assert again.stats["cache_hits"] == cands.height - 1 and again.stats["lookups"] == 1
+    assert again.variant.equals(first.variant) and again.tracks.equals(first.tracks)
+    fb.asked.clear()
+    run_lookup(cands, fb, cache, T_AVI, ctx_all)
+    assert fb.asked == []
+
+
+def test_each_kind_of_misfit_is_told_once(cands100, ctx_all, tmp_path):
+    ids = cands100["variant_id"].to_list()
+    fb = _Spoiling(dict.fromkeys(ids[:3], 99))
+    cache = new_cache(tmp_path, fb)
+    for v in ids[10:13]:
+        cache.put(_spoil(next(iter(FakeBackend().score_variants([v]))), "lacks_a_scorer"))
+    told: list[str] = []
+    run_lookup(cands100, fb, cache, T_AVI, ctx_all, sleep=lambda s: None, on_misfit=told.append)
+    assert len(told) == 2
+    cached, received = told
+    assert "cache" in cached and "no block for scorer 'ATAC'" in cached
+    assert "backend 'fake'" in received and "scorer 'ATAC' has 2 values for 6 tracks" in received
+
+
+def test_avi_source_without_avi_names_the_config_key(cands, ctx_all, tmp_path):
+    fb = FakeBackend(has_avi=False)
+    with pytest.raises(ValueError, match=r"prior\.ag_source: context_max"):
+        run_lookup(cands, fb, new_cache(tmp_path, fb), T_AVI, ctx_all)
+    assert fb.calls == 0

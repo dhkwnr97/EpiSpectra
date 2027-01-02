@@ -5,6 +5,7 @@
 """The lookup stage in the pipeline: tables, manifest, failures and resume."""
 
 import json
+import logging
 from collections.abc import Iterator, Sequence
 from pathlib import Path
 from typing import Any
@@ -19,7 +20,7 @@ from epispectra.m2.cache import LookupCache
 from epispectra.m2.fake import FakeBackend
 from epispectra.m2.lookup import LookupFailed
 from epispectra.pipeline import run_pipeline
-from epispectra.provenance import sha256_file
+from epispectra.provenance import RedactingFormatter, sha256_file
 from epispectra.schemas import M2_TRACKS, M2_VARIANT
 from tests.fixtures.runs import latest_run_dir, with_patch, write_yaml
 
@@ -343,3 +344,94 @@ def test_the_log_has_a_progress_line_for_each_backend_batch(
         f"{n - 1} of {n} candidates have a result, 1 failed, 1 not in backend"
     )
     assert not any("chr" in line or "request failed" in line for line in lines)
+
+
+def _warnings_of_the_log(run_dir: Path) -> list[str]:
+    log = (run_dir / "logs" / "run.log").read_text(encoding="utf-8")
+    return [line.split(" WARNING ")[1] for line in log.splitlines() if " WARNING " in line]
+
+
+def test_failed_lookups_are_warned_about_and_asked_again_by_a_new_run(
+    fake_cfg: Config, monkeypatch: pytest.MonkeyPatch, cli, tmp_path: Path
+) -> None:
+    monkeypatch.setattr(lookup.time, "sleep", lambda s: None)
+    ids = _candidates(run_pipeline(fake_cfg, dry_run=True))["variant_id"].to_list()
+    n = len(ids)
+    _use(monkeypatch, FakeBackend(fail=dict.fromkeys(ids[:2], 99)))
+    rd = run_pipeline(fake_cfg)
+    record = _json(rd / "stages" / "m2_lookup.json")
+    assert record["status"] == "ok" and len(record["warnings"]) == 1
+    warning = record["warnings"][0]
+    for part in (f"2 of {n} lookups failed", "no score", "without --resume"):
+        assert part in warning, part
+    assert _warnings_of_the_log(rd) == [f"m2_lookup: {warning}"]
+
+    # What the warning says: a resume skips the finished stage, a new run asks for the two.
+    up = _use(monkeypatch, FakeBackend())
+    run_pipeline(fake_cfg, resume=True)
+    assert up.calls == 0
+    res = cli(["run", str(write_yaml(tmp_path, fake_cfg))])
+    assert res.exit_code == 0 and up.calls == 2
+    again = Path(res.stdout.strip().splitlines()[-1])
+    assert again != rd and _backend_block(again)["stats"]["failed"] == 0
+    assert _json(again / "stages" / "m2_lookup.json")["warnings"] == []
+
+
+def test_a_result_that_does_not_fit_is_named_in_the_log(
+    fake_cfg: Config, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class Short(FakeBackend):
+        def score_variants(self, variant_ids: Sequence[str]) -> Iterator[VariantScores]:
+            for at, scores in enumerate(super().score_variants(variant_ids)):
+                if at >= 3 and len(variant_ids) > 3:
+                    yield scores
+                    continue
+                first, *rest = scores.blocks
+                assert first.quantile is not None
+                short = type(first)(first.scorer, first.raw[:2], first.quantile[:2])
+                yield VariantScores(scores.variant_id, "ok", (short, *rest), avi=scores.avi)
+
+    monkeypatch.setattr(lookup.time, "sleep", lambda s: None)
+    _use(monkeypatch, Short())
+    rd = run_pipeline(fake_cfg)
+    said = [line for line in _warnings_of_the_log(rd) if "does not fit" in line]
+    assert len(said) == 1 and "scorer 'ATAC' has 2 values for 6 tracks" in said[0]
+    stats = _backend_block(rd)["stats"]
+    assert stats["failed"] > 3  # the first three of every batch
+
+
+def _cache_line(run_dir: Path) -> str:
+    log = (run_dir / "logs" / "run.log").read_text(encoding="utf-8")
+    lines = [line for line in log.splitlines() if "cache file" in line]
+    assert len(lines) == 1 and " INFO m2_lookup: cache file " in lines[0]
+    return lines[0].split("cache file ")[1]
+
+
+def _as_logged(path: Path) -> str:
+    """``path`` as the log writes it, without the home path and the user name."""
+    record = logging.makeLogRecord({"msg": str(path)})
+    return RedactingFormatter("%(message)s").format(record)
+
+
+@pytest.mark.parametrize("at_home", [False, True])
+def test_the_log_says_where_the_cache_is_and_no_shared_file_does(
+    fake_cfg: Config,
+    with_fake: FakeBackend,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    at_home: bool,
+) -> None:
+    work = tmp_path / "work"
+    work.mkdir()
+    monkeypatch.chdir(work)
+    if at_home:
+        for name in ("HOME", "USERPROFILE"):
+            monkeypatch.setenv(name, str(work))
+    cfg = with_patch(fake_cfg, runtime={"cache_dir": Path("cache")})
+    rd = run_pipeline(cfg)
+    path = work / "cache" / "lookups.sqlite"
+    assert path.is_file() and _cache_line(rd) == _as_logged(path.absolute())
+    if at_home:
+        assert _cache_line(rd).startswith("[REDACTED]")
+    for name in ("stages/m2_lookup.json", "m2_backend.json", "manifest.json"):
+        assert "lookups.sqlite" not in (rd / name).read_text(encoding="utf-8"), name

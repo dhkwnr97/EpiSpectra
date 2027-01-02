@@ -5,6 +5,10 @@ Each result is put into the cache and reduced at once to the score behind
 ``ag_impact`` and to the tracks that later stages read, so that the score arrays of
 no more than one batch are held at a time.
 
+A result that does not fit the track table, as a fault of a backend or its service
+could give, is an error of its variant and is never cached: a cached result is used
+by every later run. A cached one that does not fit is asked for again.
+
 The cache is one file under ``runtime.cache_dir`` that all runs share, so a resume
 or a later run asks the backend only for what no run has received. The stage writes
 what it used and counted to ``m2_backend.json``, from which the manifest's
@@ -17,6 +21,7 @@ import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from functools import partial
 from pathlib import Path
 from typing import Any, Literal, NamedTuple
 
@@ -156,6 +161,28 @@ class _Layout:
             self.scorers[str(scorer)] = (slice(start, start + part.height), index)
             start += part.height
 
+    def misfit(self, scores: VariantScores) -> tuple[str, str] | None:
+        """Why an ``ok`` result does not fit the tracks, by scorer and in words; None if it does.
+
+        It fits with one block for each scorer, holding one value per track.
+        """
+        seen: set[str] = set()
+        for block in scores.blocks:
+            name = block.scorer
+            if name not in self.scorers:
+                return name, f"a block for scorer {name!r}, which the track table does not have"
+            if name in seen:
+                return name, f"two blocks for scorer {name!r}"
+            seen.add(name)
+            index = self.scorers[name][1]
+            for values in (block.raw, block.quantile):
+                if values is not None and values.shape != index.shape:
+                    return name, f"scorer {name!r} has {values.size} values for {index.size} tracks"
+        for name in self.scorers:
+            if name not in seen:
+                return name, f"no block for scorer {name!r}"
+        return None
+
     def arrays(self, scores: VariantScores) -> tuple[_Floats, _Floats]:
         """The raw and quantile scores of all tracks, NaN where there is none."""
         raw = np.full(self.frame.height, np.nan, dtype=np.float32)
@@ -290,10 +317,46 @@ class _Collected:
         return LookupProgress(self.status.count("ok") + absent, len(self.status), failed, absent)
 
 
+class _Misfits:
+    """Finds the results that do not fit the track table, and says so once for each kind."""
+
+    def __init__(self, layout: _Layout, tell: Callable[[str], None] | None) -> None:
+        self.layout = layout
+        self.tell = tell
+        self.told: set[tuple[str, str]] = set()
+
+    def from_cache(self, scores: VariantScores) -> bool:
+        return self._found(
+            scores,
+            "an entry of the cache",
+            "the variant is asked for again",
+        )
+
+    def from_backend(self, backend: str, scores: VariantScores) -> bool:
+        return self._found(
+            scores,
+            f"a result of backend {backend!r}",
+            "it counts as a failed lookup and is not cached",
+        )
+
+    def _found(self, scores: VariantScores, what: str, then: str) -> bool:
+        if scores.status != "ok":
+            return False
+        problem = self.layout.misfit(scores)
+        if problem is None:
+            return False
+        scorer, words = problem
+        if self.tell is not None and (what, scorer) not in self.told:
+            self.told.add((what, scorer))
+            self.tell(f"{what} does not fit the track table ({words}): {then}")
+        return True
+
+
 def _ask(
     backend: SequenceBackend,
     variant_ids: Sequence[str],
     handle: Callable[[VariantScores], None],
+    unfit: Callable[[VariantScores], bool],
     retries: int,
     backoff: Callable[[int], float],
     sleep: Callable[[float], None],
@@ -301,7 +364,8 @@ def _ask(
 ) -> list[str]:
     """Ask for a batch, then again for its errors, and return those that stay errors.
 
-    ``handle`` is given each result that is not an error as it arrives. In the last
+    A result is an error if its status says so or if it is ``unfit``. ``handle`` is
+    given each other result as it arrives. In the last
     round the batch is given up as soon as more than ``spare`` variants have failed.
     """
     pending = list(variant_ids)
@@ -314,7 +378,7 @@ def _ask(
             if scores.variant_id not in waiting:
                 raise RuntimeError(f"backend {backend.name!r} gave a result that was not asked for")
             waiting.remove(scores.variant_id)
-            if scores.status != "error":
+            if scores.status != "error" and not unfit(scores):
                 handle(scores)
                 continue
             errors.add(scores.variant_id)
@@ -343,6 +407,7 @@ def run_lookup(
     *,
     store_context: bool = True,
     on_batch: Callable[[LookupProgress], None] | None = None,
+    on_misfit: Callable[[str], None] | None = None,
 ) -> LookupResult:
     """Score the variants of ``candidates`` and keep what later stages read.
 
@@ -356,6 +421,10 @@ def run_lookup(
     one that ends in ``LookupFailed``; not for what is read from the cache, nor for
     the batches of ``live_fill``.
 
+    A result of a backend that does not fit its track table is an error of that
+    variant: it is not cached. A cached result that does not fit is asked for again.
+    ``on_misfit`` is told of it in a sentence, once for each scorer and source.
+
     ``cache`` must be that of ``backend``. The caller closes it, also when this
     raises, or the results that are not yet written are lost.
 
@@ -366,7 +435,7 @@ def run_lookup(
     if transform.source == "avi" and not backend.has_avi:
         raise ValueError(
             f"backend {backend.name!r} has no AVI score, which ag_impact takes from it: "
-            'use a transform with source "context_max"'
+            "set prior.ag_source: context_max"
         )
     tracks = backend.track_table()
     if live_fill is not None and live_fill.track_table().hash() != tracks.hash():
@@ -378,6 +447,7 @@ def run_lookup(
     position = {variant_id: i for i, variant_id in enumerate(ids)}
     layout = _Layout(tracks, in_context, _STRONG, store_context)
     kept = _Collected(len(ids), backend, layout, transform)
+    misfits = _Misfits(layout, on_misfit)
     allowed = len(ids) * max_fail_frac
     failed: list[str] = []
 
@@ -385,7 +455,8 @@ def run_lookup(
         source: SequenceBackend, batch: list[str], handle: Callable[[VariantScores], None]
     ) -> None:
         spare = allowed - len(failed)
-        failed.extend(_ask(source, batch, handle, retries, backoff, sleep, spare))
+        unfit = partial(misfits.from_backend, source.name)
+        failed.extend(_ask(source, batch, handle, unfit, retries, backoff, sleep, spare))
         if on_batch is not None and handle is from_backend:
             on_batch(kept.progress(len(failed)))
         if len(failed) > allowed:
@@ -415,7 +486,7 @@ def run_lookup(
         batch = ids[start : start + _BATCH]
         found = cache.get_many(batch)
         for variant_id in batch:
-            if variant_id in found:
+            if variant_id in found and not misfits.from_cache(found[variant_id]):
                 kept.take(position[variant_id], found[variant_id])
             else:
                 missing.append(variant_id)
@@ -643,9 +714,10 @@ def _look_up(
         ctx.log.warning("%s: %s", STAGE, warnings[0])
 
     ctx.log.info("%s: %d candidates, backend %s", STAGE, variants, backend.name)
-    cache = LookupCache(
-        cfg.runtime.cache_dir / CACHE_FILE, backend.name, backend.model_version, tracks.hash()
-    )
+    path = cfg.runtime.cache_dir / CACHE_FILE
+    cache = LookupCache(path, backend.name, backend.model_version, tracks.hash())
+    # For the log only: the files of the run get shared, and a path can hold a name.
+    ctx.log.info("%s: cache file %s", STAGE, path.absolute())
 
     def log_progress(at: LookupProgress) -> None:
         ctx.log.info(
@@ -664,10 +736,19 @@ def _look_up(
             sleep=time.sleep,  # looked up now, not when run_lookup was defined
             store_context=omitted is None,
             on_batch=log_progress,
+            on_misfit=partial(ctx.log.warning, "%s: %s", STAGE),
         )
     finally:
         cache.close()
     ctx.log.info("%s: %s", STAGE, ", ".join(f"{k} {v}" for k, v in result.stats.items()))
+    if result.stats["failed"]:
+        warnings.append(
+            f"{result.stats['failed']} of {result.stats['candidates']} lookups failed: these "
+            "candidates are treated as having no score. To ask for them again, run the same "
+            "config without --resume (--resume skips this finished stage); the new run takes "
+            "the other results from the cache"
+        )
+        ctx.log.warning("%s: %s", STAGE, warnings[-1])
     block: dict[str, Any] = {
         "name": backend.name,
         "model_version": backend.model_version,
