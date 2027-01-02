@@ -16,7 +16,7 @@ import polars as pl
 from epispectra.bundle.manifest import BundleError, is_safe_name, load_manifest
 from epispectra.core.theta import Theta, load_theta_frozen
 
-_Schema = dict[str, type[pl.DataType]]
+_Schema = dict[str, pl.DataType | type[pl.DataType]]
 
 _MARKS = ("access", "h3k27ac", "h3k4me1", "h3k4me3", "h3k27me3", "ctcf")
 
@@ -90,6 +90,14 @@ SPLICE_SITES_SCHEMA: _Schema = {
     "chrom": pl.String,
     "start": pl.Int64,
     "end": pl.Int64,
+}
+MOTIFS_SCHEMA: _Schema = {
+    "motif_id": pl.String,
+    "tf_names": pl.List(pl.String),
+    "length": pl.Int64,
+    "offset": pl.Int64,
+    "threshold": pl.Float64,
+    "excluded": pl.Boolean,
 }
 COMPARTMENTS_SCHEMA: _Schema = {
     "chrom": pl.String,
@@ -196,6 +204,10 @@ class Bundle:
 
     def splice_sites(self) -> pl.DataFrame:
         return self._table("splice_sites.parquet", SPLICE_SITES_SCHEMA)
+
+    def motifs(self) -> pl.DataFrame:
+        """One row per matrix of ``motifs/pwms.npz``."""
+        return self._table("motifs/motifs.parquet", MOTIFS_SCHEMA)
 
     def compartments(self) -> pl.DataFrame | None:
         """The A/B compartment table, or None for a bundle without one."""

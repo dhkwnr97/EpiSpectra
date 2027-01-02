@@ -134,7 +134,7 @@ def _stage_tables() -> _StageTables:
     """The stages of this version: name, run function, config sections, input files."""
     from epispectra.m0 import harmonize
     from epispectra.m1 import finemap
-    from epispectra.m2 import lookup
+    from epispectra.m2 import lookup, motifs
     from epispectra.m3 import context
     from epispectra.m4 import links
     from epispectra.m5 import integrate
@@ -147,6 +147,7 @@ def _stage_tables() -> _StageTables:
         ("m1_pass1", finemap.run_pass1, finemap.PASS1_SECTIONS, finemap.pass1_inputs),
         ("m2_lookup", lookup.run, lookup.SECTIONS, lookup.inputs),
         ("m5", integrate.run, integrate.SECTIONS, integrate.inputs),
+        ("m2_motifs", motifs.run, motifs.SECTIONS, motifs.inputs),
     )
     return _StageTables(
         funcs={name: run for name, run, _, _ in table},
