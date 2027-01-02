@@ -89,6 +89,12 @@ def test_report_of_a_finished_run(main: Main, run_dir: Path, tmp_path: Path) -> 
     assert _verdict(text, "A10") == "not evaluable" and "GPU use is not recorded" in text
 
 
+def _with_gpu_none(main: Main, run_dir: Path, tmp_path: Path) -> str:
+    out = tmp_path / "gpu.md"
+    assert main([str(run_dir), "--out", str(out), "--gpu", "none"]) == 0
+    return out.read_text(encoding="utf-8")
+
+
 def test_the_person_can_state_the_gpu(main: Main, run_dir: Path, tmp_path: Path) -> None:
     out = tmp_path / "r.md"
     assert main([str(run_dir), "--out", str(out), "--gpu", "none"]) == 0
@@ -144,6 +150,15 @@ def test_what_the_run_did_not_record_is_not_evaluable(
     assert _verdict(text, "A3") == "not evaluable" and _verdict(text, "A10") == "not evaluable"
 
 
+def test_without_a_log_neither_time_nor_memory_passes(
+    main: Main, run_dir: Path, tmp_path: Path
+) -> None:
+    (run_dir / "logs" / "run.log").unlink()
+    text = _with_gpu_none(main, run_dir, tmp_path)
+    assert _verdict(text, "A3") == "not evaluable" and _verdict(text, "A10") == "not evaluable"
+    assert "memory of earlier attempts is not recorded" in text
+
+
 def test_an_unfinished_run_is_said_to_be_one(
     main: Main,
     fake_cfg: Config,
@@ -168,6 +183,13 @@ def test_an_unfinished_run_is_said_to_be_one(
     # m5 was started twice: the time of the first attempt is in no record.
     assert "m5" in text and _verdict(text, "A3") == "not evaluable"
     assert _verdict(text, "A2") == "pass"
+    # Nor is the memory of the first attempt, which may be the one that ran out.
+    text = _with_gpu_none(main, run_dir, tmp_path)
+    assert _verdict(text, "A10") == "not evaluable"
+    assert "memory of earlier attempts is not recorded" in text
+    # A recorded peak above the limit fails whatever else holds.
+    _edit(run_dir, lambda m: m["stages"]["m6"].update(max_rss_mb=30_000.0))
+    assert _verdict(_with_gpu_none(main, run_dir, tmp_path), "A10") == "fail"
 
 
 def test_a_resume_that_repeats_no_stage_keeps_the_verdict(
@@ -186,12 +208,24 @@ def test_a_resume_that_repeats_no_stage_keeps_the_verdict(
     assert "resumed" in text and _verdict(text, "A3") == "pass"
 
 
-def test_a_run_from_the_cache_says_so(
+def test_a_run_from_the_cache_is_no_measure_of_the_time(
     main: Main, fake_cfg: Config, with_fake: FakeBackend, run_dir: Path, tmp_path: Path
 ) -> None:
     second = run_pipeline(fake_cfg)
+    manifest = json.loads((second / "manifest.json").read_text(encoding="utf-8"))
+    hits = manifest["backend"]["cache_hits"]
+    assert hits > 0
     text = _report(main, second, tmp_path)
-    assert "came from the cache" in text
+    assert _verdict(text, "A3") == "not evaluable"
+    (line,) = [line for line in text.splitlines() if line.startswith("- A3:")]
+    assert f"{hits} results came from the cache" in line and "empty cache" in line
+
+
+def test_unrecorded_cache_hits_do_not_pass_the_time(
+    main: Main, run_dir: Path, tmp_path: Path
+) -> None:
+    _edit(run_dir, lambda m: m["backend"].pop("cache_hits"))
+    assert _verdict(_report(main, run_dir, tmp_path), "A3") == "not evaluable"
 
 
 def test_a_directory_that_is_no_run_is_refused(main: Main, tmp_path: Path) -> None:

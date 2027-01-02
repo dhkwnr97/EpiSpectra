@@ -155,6 +155,9 @@ def report(
 
     The `cards` section of RUN_DIR/config.resolved.yaml applies. The last line of the output
     is the summary file.
+
+    Make the measurement report of a run (scripts/v2/reference_run_report.py) before this
+    command: it replaces the record of stage m6, with its time and peak memory.
     """
     try:
         rebuild_reports(run_dir)

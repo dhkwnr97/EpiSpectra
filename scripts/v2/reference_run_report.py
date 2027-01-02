@@ -183,10 +183,11 @@ def report(run_dir: Path, gpu: str | None = None) -> str:
     lines += [
         f"- A2: {_a2(residual, finished)} (largest ledger residual at most {MAX_RESIDUAL:g}; "
         f"computed by this script from `{_POSTERIOR}`)",
-        f"- A3: {_a3(total, finished, len(timed) == len(STAGES), starts)} "
+        f"- A3: {_a3(total, finished, len(timed) == len(STAGES), starts, cache_hits)} "
         "(total time at most 24 h)" + _cache_note(cache_hits, lookups),
-        f"- A10: {_a10(peak, finished and complete_peaks, gpu)} "
-        f"(peak memory at most 24 GB = {MAX_RSS_MB} MB and no GPU; {_gpu_note(gpu)})",
+        f"- A10: {_a10(peak, finished and complete_peaks, starts, gpu)} "
+        f"(peak memory at most 24 GB = {MAX_RSS_MB} MB and no GPU; {_gpu_note(gpu)})"
+        + _attempts_note(starts),
     ]
     return "\n".join(lines) + "\n"
 
@@ -199,19 +200,40 @@ def _a2(residual: float | None, finished: bool) -> str:
     return "pass" if finished else "not evaluable"
 
 
+def _started_once(starts: tuple[bool, list[str]] | None) -> bool:
+    """Whether the log shows that no stage was started a second time."""
+    return starts is not None and not starts[1]
+
+
 def _a3(
-    total: float | None, finished: bool, all_timed: bool, starts: tuple[bool, list[str]] | None
+    total: float | None,
+    finished: bool,
+    all_timed: bool,
+    starts: tuple[bool, list[str]] | None,
+    cache_hits: int | None,
 ) -> str:
+    if cache_hits != 0:  # A3 measures a run with an empty cache
+        return "not evaluable"
     if total is not None and total > MAX_SECONDS:
         return "fail"  # what was not recorded could only add to it
-    complete = finished and all_timed and starts is not None and not starts[1]
+    complete = finished and all_timed and _started_once(starts)
     return "pass" if total is not None and complete else "not evaluable"
 
 
-def _a10(peak: float | None, complete: bool, gpu: str | None) -> str:
+def _a10(
+    peak: float | None, complete: bool, starts: tuple[bool, list[str]] | None, gpu: str | None
+) -> str:
     if gpu == "used" or (peak is not None and peak > MAX_RSS_MB):
         return "fail"
+    complete = complete and _started_once(starts)
     return "pass" if peak is not None and complete and gpu == "none" else "not evaluable"
+
+
+def _attempts_note(starts: tuple[bool, list[str]] | None) -> str:
+    if _started_once(starts):
+        return ""
+    why = "there is no log" if starts is None else "a stage was started more than once"
+    return f". The memory of earlier attempts is not recorded ({why})"
 
 
 def _gpu_note(gpu: str | None) -> str:
@@ -221,11 +243,13 @@ def _gpu_note(gpu: str | None) -> str:
 
 
 def _cache_note(cache_hits: int | None, lookups: int | None) -> str:
+    if cache_hits is None:
+        return ". The number of cache hits is not recorded"
     if not cache_hits:
         return ""
     return (
         f". {cache_hits} results came from the cache and {_shown(lookups)} were looked up: "
-        "a run with an empty cache takes longer"
+        "the time is not that of a run with an empty cache, which this criterion measures"
     )
 
 
