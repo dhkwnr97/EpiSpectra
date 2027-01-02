@@ -583,3 +583,20 @@ def test_the_rows_are_printed_also_when_a_panel_condition_stops_the_run(
     assert "panel conditions" in result.stderr
     for name in ("a", "b"):
         assert f"{name}: " in result.stdout and "strand_flipped" in result.stdout
+
+
+@pytest.mark.parametrize("trait_id", ["a", "b"])
+def test_a_file_that_changed_after_the_fetch_is_refused(
+    args: dict[str, Path | str], genome: RefGenome, tmp_path: Path, trait_id: str
+) -> None:
+    fetched = _fetch(args, genome, tmp_path)
+    name = f"{trait_id}.tsv.gz"
+    text = gzip.decompress((fetched / name).read_bytes())
+    (fetched / name).write_bytes(gzip.compress(text + text.splitlines(keepends=True)[-1]))
+    if trait_id == "a":  # a harmonised file, whose description names its columns
+        (fetched / "a.yaml").unlink(missing_ok=True)
+        (fetched / "a.yaml").write_text("columns: {}\nbuild: GRCh38\n", encoding="utf-8")
+    result = _run(args | {"--sumstats-dir": fetched})
+    assert result.exit_code == 2, result.output
+    assert f"trait {trait_id}: {name}" in result.stderr and "sha256" in result.stderr
+    assert str(fetched) not in result.stderr and "loci" not in result.stdout

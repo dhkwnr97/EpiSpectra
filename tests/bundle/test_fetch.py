@@ -187,6 +187,22 @@ def test_pack_refuses_a_bundle_that_does_not_verify(tmp_path: Path, bundle_dir: 
     assert not (tmp_path / "out").exists()
 
 
+@pytest.mark.parametrize(
+    "name", ["m2_tracks.parquet", "validation/m2_run/scores.tsv", "validation/M2_scores.tsv"]
+)
+def test_pack_refuses_alphagenome_outputs(tmp_path: Path, bundle_dir: Path, name: str) -> None:
+    """Also when the manifest lists the file, as in a bundle that was made by hand."""
+    path = bundle_dir / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(b"x")
+    manifest = json.loads((bundle_dir / "bundle_manifest.json").read_text(encoding="utf-8"))
+    manifest["files"][name] = {"sha256": hashlib.sha256(b"x").hexdigest(), "bytes": 1}
+    (bundle_dir / "bundle_manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+    with pytest.raises(BundleError, match=f"AlphaGenome.*{name}"):
+        pack_bundle(bundle_dir, tmp_path / "out")
+    assert not (tmp_path / "out").exists()
+
+
 def test_pack_refuses_a_listed_optional_file_that_is_gone(tmp_path: Path, bundle_dir: Path) -> None:
     (bundle_dir / SIGNALS[0]).unlink()
     with pytest.raises(BundleError, match=SIGNALS[0]):

@@ -85,3 +85,29 @@ def test_start_offsets():
     counts = start_offsets(np.array([True, False, True]))
     assert counts.tolist() == [0, 1, 1, 2] and counts.dtype == np.int64
     assert start_offsets(np.zeros(0, dtype=np.int64)).tolist() == [0]
+
+
+def test_the_grouped_bootstrap_draws_groups_and_not_loci():
+    """Six groups of 20 equal loci: within a group a second draw changes nothing."""
+    parts = [simulate_batch(1, 20, {"ctx_active": 0.5}, seed=seed) for seed in range(6)]
+    b = LocusBatch(
+        np.concatenate([np.tile(p.log_bf, 20) for p in parts]),
+        np.concatenate([np.tile(p.a, (20, 1)) for p in parts]),
+        np.arange(121, dtype=np.int64) * 20,
+        parts[0].names,
+    )
+    args = (b, ["ctx_active"], {}, [{"ctx_active": 0.0}])
+    by_locus = bootstrap_theta(*args, n_boot=40, seed=1)
+    by_group = bootstrap_theta(*args, n_boot=40, seed=1, groups=np.repeat(np.arange(6), 20))
+    # 6 independent units instead of 120, so about sqrt(20) times the spread.
+    assert by_group.std() > 2 * by_locus.std()
+
+
+def test_the_ridge_penalty_enters_the_fit():
+    b = simulate_batch(60, 20, {"ctx_active": 1.0}, seed=7)
+    args = (b, ["ctx_active"], {}, [{"ctx_active": 0.0}])
+    free, ridged = (fit_theta(*args, ridge_lambda=r).theta["ctx_active"] for r in (0.0, 1.0))
+    assert 0 < ridged < free - 1e-3
+    # At the optimum the slope of the log likelihood equals that of the penalty.
+    _, slope = loglik_and_grad(np.array([ridged]), b)
+    assert slope[0] == pytest.approx(1.0 * ridged, abs=1e-3)

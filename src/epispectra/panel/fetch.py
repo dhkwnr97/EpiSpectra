@@ -426,7 +426,7 @@ def check_record(
     ``files`` holds the file of each trait in ``directory`` and ``builds`` the build,
     ``hg19`` or ``hg38``, that it would be read on. A trait without a row in the table
     of ``directory``, such as one whose file was placed by hand, is not checked; any
-    other has to have its recorded file of the study that ``traits`` names, a
+    other has to have its recorded file, unchanged, of the study that ``traits`` names, a
     ``<trait_id>.yaml`` and the recorded build.
     What does not agree is a ``ValueError``.
     """
@@ -459,6 +459,13 @@ def check_record(
             raise ValueError(
                 f"{where}: {found.name} is recorded on {row['build']} but would be read on "
                 f"{used}; `build:` in {name}, or without it the traits table, decides that"
+            )
+    for trait in traits:  # last, because it reads the files whole
+        row, found = rows.get(trait.trait_id), files[trait.trait_id]
+        if row is not None and file_digest(found, "sha256") != row["sha256"]:
+            raise ValueError(
+                f"trait {trait.trait_id}: {found.name} does not have the sha256 that "
+                f"{CHECKSUMS_NAME} records for it: it was changed or damaged after the fetch"
             )
 
 

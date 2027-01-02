@@ -15,6 +15,7 @@ from epispectra.bundle.manifest import (
     LOCAL_FILES_NAME,
     MANIFEST_NAME,
     BundleError,
+    backend_outputs,
     load_manifest,
     verify_bundle,
 )
@@ -45,6 +46,9 @@ def _published_names(bundle_dir: Path) -> list[str]:
     unlisted = [name for name in _PUBLISHED if name not in listed]
     if unlisted:
         raise BundleError(f"not listed in the manifest: {', '.join(unlisted)}")
+    outputs = backend_outputs(sorted(listed))
+    if outputs:
+        raise BundleError(f"AlphaGenome outputs must not be published: {', '.join(outputs)}")
     names = {MANIFEST_NAME, *listed}
     found: set[str] = set()
     for path in bundle_dir.rglob("*"):

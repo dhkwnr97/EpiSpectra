@@ -98,10 +98,10 @@ Commit `theta_frozen.json`, `panel_report.md`, `panel_traits.tsv`, `per_trait.ts
 ```bash
 mkdir -p WORK/stage/panel
 cp design/v2/panel/theta_frozen.json WORK/stage/
-cp design/v2/panel/panel_report.md design/v2/panel/per_trait.tsv WORK/stage/panel/
+cp design/v2/panel/panel_report.md design/v2/panel/panel_traits.tsv design/v2/panel/per_trait.tsv WORK/stage/panel/
 uv run epispectra bundle build --sources design/v2/bundle/SOURCES.tsv --work WORK --only assemble --force --version 2.0.0-rc2
 uv run epispectra bundle verify WORK/bundle
 uv run python -c "from pathlib import Path; from epispectra.bundle.reader import Bundle; print(Bundle(Path('WORK/bundle')).theta_frozen().source)"
 ```
 
-`verify` reports no problem, apart from components that may not be redistributed (see `BUILD.md`), and the last command shows `'local': 'panel'`. A bundle whose weights come from a panel is refused without the two files in `panel/`.
+`verify` reports no problem, apart from components that may not be redistributed (see `BUILD.md`), and the last command shows `'local': 'panel'`. A bundle whose weights come from a panel is refused without the three files in `panel/`.

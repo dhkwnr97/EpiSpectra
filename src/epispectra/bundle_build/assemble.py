@@ -23,6 +23,7 @@ from epispectra.bundle.manifest import (
     BundleManifest,
     FetchComponent,
     SourceFile,
+    backend_outputs,
     covers,
     verify_bundle,
 )
@@ -80,7 +81,7 @@ def _work_files(work_dir: Path) -> list[str]:
                 links.append(path.relative_to(work_dir).as_posix())
         names += [Path(directory, name).relative_to(work_dir).as_posix() for name in files]
     names.sort()
-    outputs = [name for name in names if name.rsplit("/", 1)[-1].lower().startswith("m2_")]
+    outputs = backend_outputs(names)
     if outputs:
         raise ValueError(
             f"AlphaGenome outputs must not go into a bundle; remove from the work "

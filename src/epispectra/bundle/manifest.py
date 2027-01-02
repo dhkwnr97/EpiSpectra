@@ -35,7 +35,11 @@ MANIFEST_NAME = "bundle_manifest.json"
 LOCAL_FILES_NAME = "local_files.json"
 RECIPE_NAME = "build_recipe.json"
 # What a bundle has to hold as well when its local weights come from a panel.
-PANEL_FILES: tuple[str, ...] = ("panel/panel_report.md", "panel/per_trait.tsv")
+PANEL_FILES: tuple[str, ...] = (
+    "panel/panel_report.md",
+    "panel/panel_traits.tsv",
+    "panel/per_trait.tsv",
+)
 # A name that ends in "/" asks for at least one ``<chrom>.parquet`` in that directory.
 REQUIRED_FILES: tuple[str, ...] = (
     "ccre.parquet",
@@ -69,6 +73,18 @@ def is_safe_name(name: str) -> bool:
     if "\\" in name or ":" in name:
         return False
     return all(segment.rstrip(". ") for segment in name.split("/"))
+
+
+def backend_outputs(names: Iterable[str]) -> list[str]:
+    """The ``names`` with a segment that is named like an output of the sequence model.
+
+    Every such file of a run starts with ``m2_``; none of them may be in a bundle.
+    """
+    return [
+        name
+        for name in names
+        if any(segment.lower().startswith("m2_") for segment in name.split("/"))
+    ]
 
 
 def _check_name(name: str, path: str) -> None:

@@ -199,6 +199,17 @@ def test_nested_alphagenome_output_is_refused(tmp_path: Path, work_dir: Path) ->
         assemble(work_dir, tmp_path / "a", "2.0.0", SOURCES)
 
 
+@pytest.mark.parametrize("name", ["validation/m2_run/scores.tsv", "validation/M2_x/a/b.parquet"])
+def test_alphagenome_output_in_a_directory_of_its_name_is_refused(
+    tmp_path: Path, work_dir: Path, name: str
+) -> None:
+    (work_dir / name).parent.mkdir(parents=True)
+    (work_dir / name).write_bytes(b"x")
+    with pytest.raises(ValueError, match=f"AlphaGenome.*{name}"):
+        assemble(work_dir, tmp_path / "a", "2.0.0", SOURCES)
+    assert _no_bundle_left(tmp_path, tmp_path / "a")
+
+
 def test_missing_required_file_of_a_shipped_component(tmp_path: Path, work_dir: Path) -> None:
     (work_dir / "tss.parquet").unlink()
     with pytest.raises(ValueError, match=r"tss\.parquet: missing"):
@@ -411,7 +422,7 @@ def test_unsafe_path_of_a_fetched_component_is_refused(mini: MiniBundle) -> None
 
 # --- weights from a panel -------------------------------------------------------------
 
-PANEL_FILES = ("panel/panel_report.md", "panel/per_trait.tsv")
+PANEL_FILES = ("panel/panel_report.md", "panel/panel_traits.tsv", "panel/per_trait.tsv")
 
 
 def _panel_weights(work: Path, *files: str) -> None:

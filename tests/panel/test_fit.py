@@ -305,3 +305,18 @@ def test_counts_are_written_with_zero_for_a_reason_that_dropped_nothing(tmp_path
     zeros = ["0"] * len(REASONS)
     zeros[REASONS.index("ref_mismatch")] = "3"
     assert f"| t0 | 10 | 7 | {' | '.join(zeros)} |" in report
+
+
+def test_the_bootstrap_is_given_the_trait_of_every_locus(monkeypatch):
+    real, seen = fit_module.bootstrap_theta, []
+
+    def recorded(*args, **kwargs):
+        seen.append(kwargs.get("groups"))
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(fit_module, "bootstrap_theta", recorded)
+    batches = {"t0": simulate_batch(12, 10, TRUE, seed=0), "t1": simulate_batch(7, 10, TRUE, seed=1)}
+    fit_panel(batches, {"t0": "EAS", "t1": "EUR"}, n_boot=3)
+    assert len(seen) == 3
+    for groups in seen:
+        assert groups is not None and groups.tolist() == [0] * 12 + [1] * 7
