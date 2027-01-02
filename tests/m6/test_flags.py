@@ -56,9 +56,8 @@ def test_flags_not_raised_without_evidence():
 
 def test_flag_text_covers_all_flags():
     assert len(FLAGS) == 13 and set(FLAG_TEXT) == set(FLAGS)
-    # The sentences of the spec table, which have no final period.
-    assert FLAG_TEXT["backend_missing"] == "AlphaGenome 점수가 없다"
-    assert all(text.endswith("다") for text in FLAG_TEXT.values())
+    assert tuple(FLAG_TEXT) == FLAGS
+    assert all(text.strip() and text.isascii() for text in FLAG_TEXT.values())
 
 
 def test_flags_of_earlier_stages_are_ordered_and_not_repeated():

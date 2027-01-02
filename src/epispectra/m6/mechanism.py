@@ -42,21 +42,21 @@ FLAGS: tuple[str, ...] = (
     "link_fallback",
     "theta_sensitive",
 )
-# The "뜻" column of the table "신뢰도 표지" of the design spec.
+# The meaning of each flag, after the table of reliability flags in the design spec.
 FLAG_TEXT: dict[str, str] = {
-    "prior_dominated": "Prior가 없으면 유력하지 않은 variant다",
-    "close_competitor": "같은 locus에 posterior가 비슷한 variant가 있다",
-    "predicted_not_observed": "예측 효과는 큰데 그 자리가 관측상 비활성이다",
-    "context_mismatch": "효과가 가장 큰 세포 유형이 형질의 묶음에 속하지 않는다",
-    "direction_conflict": "관련 output끼리 방향이 다르다",
-    "ag_ref_discordant": "Reference allele 예측과 관측 신호가 어긋난다",
-    "direction_ambiguous": "Allele 방향을 확정할 수 없다",
-    "backend_missing": "AlphaGenome 점수가 없다",
-    "coverage_low": "후보 집합 밖에 남은 질량의 상한이 크다",
-    "single_signal_assumed": "2차 signal을 확인하지 않았다",
-    "w_sensitive": "W를 바꾸면 1위 variant가 바뀐다",
-    "link_fallback": "Gene 연결이 거리 기반이다",
-    "theta_sensitive": "가중치를 절반이나 두 배로 바꾸면 1위 variant가 바뀐다",
+    "prior_dominated": "Without the prior this variant would not be a leading candidate.",
+    "close_competitor": "Another variant of the same locus has a similar posterior.",
+    "predicted_not_observed": "The predicted effect is large, but the site is not active in the observed data.",
+    "context_mismatch": "The cell types with the largest predicted effect are outside the trait's cell-type group.",
+    "direction_conflict": "Related outputs disagree in direction.",
+    "ag_ref_discordant": "The prediction for the reference allele disagrees with the observed signal.",
+    "direction_ambiguous": "The allele direction could not be determined.",
+    "backend_missing": "No AlphaGenome score is available.",
+    "coverage_low": "The bound on the posterior mass left outside the candidate set is large.",
+    "single_signal_assumed": "A second signal at the locus was not tested.",
+    "w_sensitive": "The top variant changes when W is changed.",
+    "link_fallback": "The gene link is based on distance.",
+    "theta_sensitive": "The top variant changes when the prior weights are halved or doubled.",
 }
 
 # The biosample of a TF hit whose track names none.
