@@ -2,13 +2,15 @@
 
 Run from the repository root on the build host, after the bundle of `design/v2/bundle/BUILD.md` has been assembled in `WORK/bundle`. `SUMSTATS` is a directory outside the repository; the summary statistics never go into it.
 
-## 1. Confirm the list
+## 1. The list is confirmed
 
-`panel_traits.tsv` holds the confirmed rows of `panel_traits.candidates.tsv`, with the same columns. Start from the rows that meet the conditions and delete those you reject:
+`panel_traits.tsv` is the panel: on 2027-01-02 the project owner approved, as they are, the 24 rows of `panel_traits.candidates.tsv` that meet the conditions (`meets_conditions` is `yes`). It has the columns, the order and the bytes of the candidates file. It was made with
 
 ```bash
 awk -F'\t' 'NR == 1 || $15 == "yes"' design/v2/panel/panel_traits.candidates.tsv > design/v2/panel/panel_traits.tsv
 ```
+
+A test holds the two files together, so a correction to a row of the panel (step 2) goes into both.
 
 ## 2. Fetch the summary statistics
 

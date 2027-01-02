@@ -7,10 +7,12 @@ import csv
 from pathlib import Path
 
 import pytest
+import yaml
 
 from epispectra.panel.traits import (
     EST_CHROMS,
     HOLDOUT_CHROMS,
+    MIN_LOCI,
     TRAIT_COLUMNS,
     VAL_CHROMS,
     check_panel_conditions,
@@ -21,7 +23,9 @@ from epispectra.panel.traits import (
 )
 from tests.panel.conftest import make_trait
 
-CANDIDATES = Path(__file__).parents[2] / "design" / "v2" / "panel" / "panel_traits.candidates.tsv"
+DESIGN = Path(__file__).parents[2] / "design" / "v2"
+CANDIDATES = DESIGN / "panel" / "panel_traits.candidates.tsv"
+CONFIRMED = DESIGN / "panel" / "panel_traits.tsv"
 
 _GROUP_NAMES: tuple[str, ...] = ("erythroid", "hepatocyte", "t_cell")
 TEN_TRAITS = [
@@ -148,6 +152,22 @@ def test_real_candidates_load_once_filtered_to_yes(tmp_path):
     traits = load_panel_traits(_table(tmp_path, *yes))
     assert len(traits) == len(yes) >= 10 and set(TRAIT_COLUMNS) < set(rows[0])
     assert {t.build for t in traits} == {"hg19", "hg38"}
+
+
+def test_confirmed_panel_is_the_yes_rows_of_the_candidates():
+    """Owner decision of 2027-01-02: the 24 candidates that meet the conditions."""
+    header, *rows = CANDIDATES.read_bytes().splitlines(keepends=True)
+    column = header.rstrip().split(b"\t").index(b"meets_conditions")
+    yes = [row for row in rows if row.rstrip(b"\r\n").split(b"\t")[column] == b"yes"]
+    assert CONFIRMED.read_bytes() == b"".join([header, *yes])
+
+    traits = load_panel_traits(CONFIRMED)
+    assert len(traits) == 24
+    rules = yaml.safe_load((DESIGN / "bundle" / "group_rules.yaml").read_text(encoding="utf-8"))
+    family_of = {group["group"]: group["family"] for group in rules["groups"]}
+    # Loci are counted from the summary statistics, so enough of them are assumed here.
+    n_loci = {trait.trait_id: MIN_LOCI for trait in traits}
+    assert check_panel_conditions(traits, n_loci, family_of, "Systemic lupus erythematosus") == []
 
 
 def test_controls(tmp_path):
