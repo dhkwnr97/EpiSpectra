@@ -8,3 +8,8 @@ pre_registration:  # the values fixed before the first validation (plan Task 22)
   ag_transform: design/v2/bundle/ag_transform.json  # placeholder: the ag_transform.json of the bundle
 v2:  # calibration on simulated loci
   windows: epispectra_data/sim_windows/windows  # placeholder: output of scripts/v2/make_sim_windows.py
+v1:  # TraitGym matched sets ranked by the prior (A4)
+  traitgym: epispectra_data/traitgym/complex_traits_matched_9/test.parquet  # placeholder: file of songlab/TraitGym
+  config: design/v2/validation/v1_run.yaml  # placeholder: a run config; V1 uses reference.bundle, sequence, prior.ag_source, runtime.cache_dir
+v6:  # marginal likelihoods of the reference workload (A7)
+  run_dir: runs/reference  # placeholder: the directory of the finished run

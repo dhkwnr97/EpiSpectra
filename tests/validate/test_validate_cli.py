@@ -172,8 +172,8 @@ def test_holdout_log_is_not_started_outside_the_repository_root(work):
 @pytest.mark.parametrize(
     ("arguments", "message"),
     [
-        ({"which": "v1"}, "not available in this version"),
-        ({"which": "v2,v6"}, "not available in this version"),
+        ({"which": "v3"}, "not available in this version"),
+        ({"which": "v2,v4"}, "not available in this version"),
         ({"which": "v7"}, "unknown"),
         ({"which": ""}, "--which"),
         ({"spec": "none.yaml"}, "none.yaml"),

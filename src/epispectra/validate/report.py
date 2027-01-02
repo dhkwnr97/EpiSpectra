@@ -7,6 +7,7 @@ from pathlib import Path
 
 import polars as pl
 
+from epispectra.m6.notice import AG_MODIFICATION_NOTE, AG_OUTPUT_NOTICE
 from epispectra.panel.traits import HOLDOUT_CHROMS
 from epispectra.schemas import atomic_path
 
@@ -72,7 +73,8 @@ class InputLoader:
         """A parquet, TSV or CSV table without the rows that may not be read.
 
         The chromosome is taken from the column ``chrom``, else from ``variant_id``
-        (``chrom:pos:ref:alt``). A table with neither is refused.
+        (``chrom:pos:ref:alt``), else from ``locus_id`` (``chrom_pos``). A table with none
+        of them is refused.
         """
         text_columns = {"chrom": pl.String, "variant_id": pl.String}
         if path.suffix == ".parquet":
@@ -85,8 +87,12 @@ class InputLoader:
             chrom = pl.col("chrom").cast(pl.String)
         elif "variant_id" in columns:
             chrom = pl.col("variant_id").str.extract(r"^([^:]+):")
+        elif "locus_id" in columns:
+            chrom = pl.col("locus_id").str.extract(r"^([^_]+)_")
         else:
-            raise ValueError(f"{path.name} gives no chromosome: it needs chrom or variant_id")
+            raise ValueError(
+                f"{path.name} gives no chromosome: it needs chrom, variant_id or locus_id"
+            )
         if not self._holdout:
             bare = chrom.str.strip_chars().str.to_lowercase().str.strip_prefix("chr")
             held_out = [_bare(c) for c in HOLDOUT_CHROMS]
@@ -105,11 +111,13 @@ class ItemResult:
 
     ``sections`` are tables by name, each also written as ``<name>.tsv``; the names of an
     item start with its name. ``acceptance`` maps a criterion (``A5``) to its ``verdict``
-    and to whatever else says how it was reached.
+    and to whatever else says how it was reached. ``ag_output`` says that the item used
+    scores of the sequence backend, so that the report carries the notice of its output.
     """
 
     sections: dict[str, pl.DataFrame] = field(default_factory=dict[str, pl.DataFrame])
     acceptance: dict[str, dict[str, object]] = field(default_factory=dict[str, dict[str, object]])
+    ag_output: bool = False
 
 
 def _cell(value: object) -> str:
@@ -135,10 +143,13 @@ def write_validation_report(
     out_dir: Path,
     sections: Mapping[str, pl.DataFrame],
     acceptance: Mapping[str, dict[str, object]],
+    *,
+    ag_output: bool = False,
 ) -> Path:
     """Write ``validation_report.md``, one TSV per section and ``acceptance.tsv``.
 
-    The section ``header`` (key, value) is the list at the top of the report.
+    The section ``header`` (key, value) is the list at the top of the report. With
+    ``ag_output`` the report ends with the notice of AlphaGenome output.
     """
     out_dir.mkdir(parents=True, exist_ok=True)
     if not acceptance:  # the verdicts of an earlier run must not stay beside this report
@@ -172,6 +183,8 @@ def write_validation_report(
         _write_tsv(frame, out_dir / f"{name}.tsv")
         lines += [f"## {name}", "", f"File: `{name}.tsv`", ""]
         lines += [*_markdown_table(frame.columns, frame.rows()), ""]
+    if ag_output:
+        lines += [AG_OUTPUT_NOTICE, "", AG_MODIFICATION_NOTE, ""]
     path = out_dir / REPORT_NAME
     with atomic_path(path) as temporary:
         temporary.write_bytes("\n".join(lines).encode("utf-8"))

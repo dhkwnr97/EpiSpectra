@@ -78,3 +78,9 @@ def test_loader_reads_a_chromosome_column_of_numbers_with_a_late_letter(tmp_path
 def test_loader_does_not_allow_an_unknown_chromosome():
     loader = InputLoader()
     assert not loader.allows("") and not loader.allows("  ") and loader.allows("X")
+
+
+def test_loader_takes_the_chromosome_from_the_locus_id(tmp_path):
+    ids = ["chr2_100", "chr8_100", "chr22_5", "chr21_9"]
+    pl.DataFrame({"locus_id": ids, "i": range(4)}).write_parquet(tmp_path / "loci.parquet")
+    assert InputLoader().table(tmp_path / "loci.parquet")["i"].to_list() == [0, 3]

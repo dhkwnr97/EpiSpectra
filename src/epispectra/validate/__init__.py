@@ -17,8 +17,13 @@ import polars as pl
 import yaml
 from pydantic import BaseModel, ConfigDict
 
+from epispectra.bundle import Bundle, BundleError, verify_bundle
+from epispectra.config import load_config
 from epispectra.core.theta import Theta, load_theta_frozen, prespecified_theta
+from epispectra.m2.lookup import run_transform
+from epispectra.m2.transform import load_ag_transform
 from epispectra.pipeline import UsageError
+from epispectra.validate.mloglik import run_v6
 from epispectra.validate.report import (
     HEADER_SECTION,
     HOLDOUT_LOG,
@@ -27,6 +32,7 @@ from epispectra.validate.report import (
     write_validation_report,
 )
 from epispectra.validate.sim import run_v2
+from epispectra.validate.traitgym import run_v1
 
 KNOWN_ITEMS = ("v1", "v2", "v3", "v4", "v5", "v6")
 VIOLATED = "pre-registration violated"
@@ -43,21 +49,99 @@ class PreRegistrationSpec(_Section):
     ag_transform: Path
 
 
+class V1Spec(_Section):
+    traitgym: Path  # complex_traits_matched_9/test.parquet of songlab/TraitGym
+    config: Path  # a run config: bundle, sequence backend, ag_source and cache
+
+
 class V2Spec(_Section):
     windows: Path  # directory of the window .npz files
+
+
+class V6Spec(_Section):
+    run_dir: Path  # a finished run
 
 
 class ValidationSpec(_Section):
     """The YAML file of ``--spec``. Relative paths are read from the current directory."""
 
     pre_registration: PreRegistrationSpec
+    v1: V1Spec | None = None
     v2: V2Spec | None = None
+    v6: V6Spec | None = None
 
 
 @dataclass(frozen=True)
 class Item:
     check: Callable[[ValidationSpec], None]  # raises UsageError; reads no input
     run: Callable[[ValidationSpec, InputLoader, Theta], ItemResult]
+
+
+def _check_v1(spec: ValidationSpec) -> None:
+    if spec.v1 is None:
+        raise UsageError("v1: the spec file has no section v1")
+    if not spec.v1.traitgym.is_file():
+        raise UsageError(f"v1: no such TraitGym file: {spec.v1.traitgym}")
+    try:
+        cfg = load_config(spec.v1.config)
+        root = cfg.reference.bundle
+        problems = verify_bundle(root, checksums=False)
+        if problems:
+            raise UsageError(f"v1: reference.bundle: {root}: {'; '.join(problems)}")
+        bundle = Bundle(root)
+        if cfg.sequence.backend != "none":
+            run_transform(load_ag_transform(bundle), cfg.prior.ag_source, 1)
+    except UsageError:
+        raise
+    except (OSError, ValueError, yaml.YAMLError, BundleError) as error:
+        raise UsageError(f"v1: run config {spec.v1.config}: {error}") from None
+
+
+def _run_v1(spec: ValidationSpec, loader: InputLoader, theta: Theta) -> ItemResult:
+    assert spec.v1 is not None  # _check_v1
+    bundle = load_config(spec.v1.config).reference.bundle
+    registered = _file_hash(spec.pre_registration.ag_transform)
+    if registered is None:
+        note = "no pre-registered file"
+    elif _file_hash(bundle / "ag_transform.json") == registered:
+        note = "same as the pre-registered file"
+    else:
+        note = "differs from the pre-registered file"
+    return run_v1(spec.v1.traitgym, spec.v1.config, loader, theta, note)
+
+
+_RUN_FILES = (
+    "config.resolved.yaml",
+    "m1_variants.parquet",
+    "m1_loci.parquet",
+    "m3_context.parquet",
+    "m4_variant.parquet",
+    "m5_loci.parquet",
+    "m5_theta.json",
+)
+
+
+def _check_v6(spec: ValidationSpec) -> None:
+    if spec.v6 is None:
+        raise UsageError("v6: the spec file has no section v6")
+    run_dir = spec.v6.run_dir
+    if not run_dir.is_dir():
+        raise UsageError(f"v6: no such run directory: {run_dir}")
+    missing = [name for name in _RUN_FILES if not (run_dir / name).is_file()]
+    if not missing:
+        try:
+            backend = load_config(run_dir / "config.resolved.yaml").sequence.backend
+        except (OSError, ValueError, yaml.YAMLError) as error:
+            raise UsageError(f"v6: {run_dir}: cannot read config.resolved.yaml: {error}") from None
+        if backend != "none" and not (run_dir / "m2_variant.parquet").is_file():
+            missing = ["m2_variant.parquet"]
+    if missing:
+        raise UsageError(f"v6: {run_dir} lacks {', '.join(missing)}")
+
+
+def _run_v6(spec: ValidationSpec, loader: InputLoader, theta: Theta) -> ItemResult:
+    assert spec.v6 is not None  # _check_v6
+    return run_v6(spec.v6.run_dir, loader, theta)
 
 
 def _check_v2(spec: ValidationSpec) -> None:
@@ -72,7 +156,11 @@ def _run_v2(spec: ValidationSpec, loader: InputLoader, theta: Theta) -> ItemResu
     return run_v2(spec.v2.windows, loader, theta)
 
 
-ITEMS: dict[str, Item] = {"v2": Item(_check_v2, _run_v2)}
+ITEMS: dict[str, Item] = {
+    "v1": Item(_check_v1, _run_v1),
+    "v2": Item(_check_v2, _run_v2),
+    "v6": Item(_check_v6, _run_v6),
+}
 
 
 @dataclass(frozen=True)
@@ -254,9 +342,11 @@ def run_validation(
     }
     sections = {HEADER_SECTION: pl.DataFrame({"key": list(header), "value": list(header.values())})}
     acceptance: dict[str, dict[str, object]] = {}
+    ag_output = False
     for name in [] if refused else names:
         result = ITEMS[name].run(spec, loader, theta)
         sections |= result.sections
         acceptance |= result.acceptance
-    report = write_validation_report(out_dir, sections, acceptance)
+        ag_output |= result.ag_output
+    report = write_validation_report(out_dir, sections, acceptance, ag_output=ag_output)
     return ValidationOutcome(report, registered.status == "violated")
