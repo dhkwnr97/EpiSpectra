@@ -471,6 +471,13 @@ If you use EpiSpectra, please cite:
 
 <sub>EpiSpectra v1 (research preview). Demonstrated path: <b>A.</b> GM12878 MPRA training → <b>B.</b> SLE (EAS) GWAS application. The framework is disease- and biosample-general; SLE is the worked example for this release. Built around versioned blueprints in <code>docs/</code>.</sub>
 
+## EpiSpectra v2: optional several-signal fine-mapping
+
+`finemap.method: susie_rss` (Linux and WSL2, with R and susieR) needs one LD file per locus,
+`<finemap.ld_dir>/<locus_id>.npz`, with `variant_id` (a string array) and `r` (`float32`, the
+signed correlations of the ALT allele counts in the same order). `epispectra run --dry-run`
+lists the loci. See [design/v2/susie_rss.md](design/v2/susie_rss.md).
+
 ## License
 
 Copyright 2026 Gerard Han
