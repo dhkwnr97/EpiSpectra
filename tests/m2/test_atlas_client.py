@@ -48,10 +48,19 @@ def _tracks(scorer: str) -> atlas_service_pb2.Metadata:
     return atlas_service_pb2.Metadata(tracks=dna_model_pb2.TracksMetadata(metadata=tracks))
 
 
-def _score(scorer: str, rows: int) -> atlas_service_pb2.DenseVariantScore:
-    """Quantiles 0.1, 0.2, ... over rows and tracks; the raw score is ten times that."""
+def _score(scorer: str, rows: int, fault: str | None = None) -> atlas_service_pb2.DenseVariantScore:
+    """Quantiles 0.1, 0.2, ... over rows and tracks; the raw score is ten times that.
+
+    ``fault`` "short" cuts 4 bytes off the payload, "tracks" states one track too many.
+    """
     quantiles = (np.arange(rows * _TRACKS[scorer], dtype=np.float32) + 1) / 10
     metadata = [_tracks(scorer)]
+    if fault == "tracks":
+        _TRACKS[scorer] += 1
+        try:
+            metadata = [_tracks(scorer)]
+        finally:
+            _TRACKS[scorer] -= 1
     if scorer not in ("DNASE", "AVI_SCORE"):
         genes = [dna_model_pb2.GeneScorerMetadata(gene_id=f"G{i}") for i in range(rows)]
         metadata.append(
@@ -62,7 +71,7 @@ def _score(scorer: str, rows: int) -> atlas_service_pb2.DenseVariantScore:
     return atlas_service_pb2.DenseVariantScore(
         variant_scorer=atlas_service_pb2.VariantScorerInfo(name=scorer),
         shape=[rows, _TRACKS[scorer]],
-        scores=(quantiles * 10).tobytes(),
+        scores=(quantiles * 10).tobytes()[: -4 if fault == "short" else None],
         calibrated_scores=quantiles.tobytes(),
         metadata=metadata,
     )
@@ -89,8 +98,11 @@ grpc.Call.register(_Status)
 class _Service:
     """The three methods of the stub of the service; ``errors`` maps a position to a code."""
 
-    def __init__(self, errors: dict[int, grpc.StatusCode] | None = None) -> None:
+    def __init__(
+        self, errors: dict[int, grpc.StatusCode] | None = None, fault: str | None = None
+    ) -> None:
         self.errors = errors or {}
+        self.fault = fault
 
     def ListVariantScoresMetadata(self, request, metadata=None):
         return atlas_service_pb2.ListVariantScoresMetadataResponse(
@@ -110,7 +122,7 @@ class _Service:
         return atlas_service_pb2.DenseVariantScores(
             variant=request.variant,
             scores=[
-                _score("DNASE", 1),
+                _score("DNASE", 1, self.fault),
                 _score("RNA_SEQ", 2),
                 _score("SPLICE_SITES", 0),
                 _score("AVI_SCORE", 1),
@@ -121,8 +133,10 @@ class _Service:
         raise AssertionError("the adapter asks variant by variant")
 
 
-def _backend(errors: dict[int, grpc.StatusCode] | None = None) -> AtlasBackend:
-    return AtlasBackend(atlas.AtlasClient(_Service(errors)), max_workers=2)  # pyright: ignore[reportArgumentType]
+def _backend(
+    errors: dict[int, grpc.StatusCode] | None = None, fault: str | None = None
+) -> AtlasBackend:
+    return AtlasBackend(atlas.AtlasClient(_Service(errors, fault)), max_workers=2)  # pyright: ignore[reportArgumentType]
 
 
 def test_the_scores_of_the_client_become_blocks() -> None:
@@ -173,3 +187,12 @@ def test_a_refusal_of_the_service(code: grpc.StatusCode) -> None:
     with pytest.raises(BackendAuthError, match=code.name) as caught:
         list(_backend({7: code}).score_variants(["chr1:7:A:G"]))
     assert "text of the service" not in str(caught.value)
+
+
+@pytest.mark.parametrize("fault", ["short", "tracks"])
+def test_a_response_that_the_client_cannot_convert_is_an_error(fault: str) -> None:
+    # The client's own conversion raises ValueError here, as it does for NOT_FOUND.
+    for variant_id in ("chr1:7:A:G", "chr1:7:AT:A"):
+        (scores,) = _backend(fault=fault).score_variants([variant_id])
+        assert scores.status == "error", (variant_id, scores.status)
+        assert scores.error and "ValueError" in scores.error

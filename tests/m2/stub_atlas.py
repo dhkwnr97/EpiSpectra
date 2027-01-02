@@ -12,6 +12,7 @@ from collections.abc import Collection, Mapping, Sequence
 from typing import Any
 
 import anndata
+import grpc
 import numpy as np
 import pandas as pd
 from alphagenome.atlas import atlas
@@ -59,17 +60,34 @@ _FURTHER: dict[str, tuple[str, ...]] = {
 _STRANDED = ("RNA_SEQ", "CAGE", "PROCAP", "SPLICE_SITES")  # the same name on both strands
 
 
+class StubStatus(grpc.RpcError):
+    """The error of a call that the client converts, with its status code."""
+
+    def __init__(self, code: grpc.StatusCode = grpc.StatusCode.NOT_FOUND) -> None:
+        super().__init__()
+        self._code = code
+
+    def code(self) -> grpc.StatusCode:
+        return self._code
+
+    def details(self) -> str:
+        return "text of the service"
+
+
 def make_anndata(
     x: Sequence[Sequence[float]] | np.ndarray,
     quantiles: Sequence[Sequence[float]] | np.ndarray | None,
     var: pd.DataFrame | None = None,
+    obs: pd.DataFrame | None = None,
 ) -> anndata.AnnData:
     """An AnnData of ``(rows, tracks)`` scores, with or without the quantile layer."""
     values = np.asarray(x, dtype=np.float32)
     layers = None if quantiles is None else {"quantiles": np.asarray(quantiles, dtype=np.float32)}
     if var is None:
         var = pd.DataFrame(index=pd.Index([str(i) for i in range(values.shape[1])]))
-    return anndata.AnnData(X=values, var=var, layers=layers)
+    if obs is not None:
+        obs = obs.set_axis(pd.Index([str(i) for i in range(len(obs))]))
+    return anndata.AnnData(X=values, var=var, obs=obs, layers=layers)
 
 
 def track_metadata(scorer: str, n_tracks: int) -> pd.DataFrame:
@@ -112,7 +130,10 @@ def track_metadata(scorer: str, n_tracks: int) -> pd.DataFrame:
 class StubAtlasClient:
     """``scorers`` maps each scorer name to its number of tracks; by default the service's.
 
-    ``raises`` variants raise their exception. ``omit`` maps a variant to the scorers
+    ``raises`` variants raise their exception; a ``ValueError`` of it is raised as the
+    client raises what it converts from NOT_FOUND, from a gRPC error. A variant of
+    ``conversion_errors`` raises its exception as it is, as the client's own conversion
+    of a response does. ``omit`` maps a variant to the scorers
     that the response leaves out, and ``no_rows`` lists gene-level scorers that answer
     with no gene. ``calls`` and ``requested`` record what was asked.
     """
@@ -123,11 +144,13 @@ class StubAtlasClient:
         raises: Mapping[str, BaseException] | None = None,
         omit: Mapping[str, Collection[str]] | None = None,
         no_rows: Collection[str] = (),
+        conversion_errors: Mapping[str, BaseException] | None = None,
         metadata_raises: BaseException | None = None,
     ) -> None:
         self.raises = dict(raises or {})
         self.omit = dict(omit or {})
         self.no_rows = frozenset(no_rows)
+        self.conversion_errors = dict(conversion_errors or {})
         self.metadata_raises = metadata_raises
         self.metadata = {
             name: atlas.ScorerMetadata(
@@ -158,8 +181,13 @@ class StubAtlasClient:
         with self._lock:
             self.calls.append(variant_id)
             self.requested.add(tuple(requested_scorers))
+        if variant_id in self.conversion_errors:
+            raise self.conversion_errors[variant_id]
         if variant_id in self.raises:
-            raise self.raises[variant_id]
+            error = self.raises[variant_id]
+            if isinstance(error, ValueError) and error.__cause__ is None:
+                raise error from StubStatus()
+            raise error
         digest = hashlib.sha256(variant_id.encode()).digest()
         rng = np.random.default_rng(int.from_bytes(digest, "big"))
         response: dict[str, anndata.AnnData] = {}
@@ -171,5 +199,7 @@ class StubAtlasClient:
             quantiles = rng.uniform(-1, 1, (rows, len(var)))
             if not self.metadata[name].is_signed:
                 quantiles = np.abs(quantiles)
-            response[name] = make_anndata(quantiles * 2, quantiles, var)
+            # The AVI score is a quantile itself; the other raw scores are not.
+            scale = 1 if name in _AVI else 2
+            response[name] = make_anndata(quantiles * scale, quantiles, var)
         return response

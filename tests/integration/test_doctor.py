@@ -78,6 +78,8 @@ def test_doctor_measures_and_keeps_the_rate(
     assert f"{rate:.2f} variants/s" in res.stdout
     for lookups in (30_000, 60_000):
         assert f"{lookups:,} lookups: {lookups / rate / 3600:.1f} h" in res.stdout
+    (line,) = [x for x in res.stdout.splitlines() if x.startswith("Estimated time")]
+    assert "rough estimate" in line and "20 lookups" in line and "retries" in line
     # Twenty different SNVs whose REF is that of the reference.
     genome = RefGenome(cfg.reference.genome)
     assert len(set(stub.calls)) == 20
@@ -357,3 +359,36 @@ def test_a_backend_needs_the_transform_of_the_bundle(
     assert stub.metadata_calls == 0
     res = cli(["run", str(write_yaml(tmp_path, offline_cfg))])
     assert res.exit_code == 0, res.output
+
+
+def test_doctor_fails_on_a_service_that_answers_without_scores(
+    cli: Cli, offline_cfg: Config, tmp_path: Path, stub: StubAtlasClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def nothing(variant: object, *, requested_scorers: Sequence[str]) -> dict[str, object]:
+        return {}
+
+    monkeypatch.setattr(stub, "query_variant", nothing)
+    cfg = _atlas_cfg(offline_cfg)
+    res = _doctor(cli, cfg, tmp_path)
+    assert res.exit_code == 1 and "Trial lookups: FAIL" in res.stdout
+    assert not (cfg.runtime.cache_dir / "throughput.json").exists()
+
+
+def test_a_run_without_candidates_touches_no_service(
+    offline_cfg_null: Config, stub: StubAtlasClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _no_client(monkeypatch)  # the key is set, a connection would fail
+    cfg = _default_atlas_cfg(offline_cfg_null)
+    rd = run_pipeline(cfg)
+    assert stub.metadata_calls == 0 and stub.calls == []
+    assert pl.read_parquet(rd / "m2_variant.parquet").height == 0
+    stored = json.loads((rd / "m2_backend.json").read_text(encoding="utf-8"))
+    assert stored["name"] == "atlas" and stored["lookups"] == 0
+    for key in ("model_version", "scorer_hash", "context_tracks_stored"):
+        assert stored[key] is None, key
+    assert stored["stats"]["candidates"] == 0
+    block = json.loads((rd / "manifest.json").read_text(encoding="utf-8"))["backend"]
+    assert block["name"] == "atlas" and block["model_version"] is None and block["lookups"] == 0
+    record = json.loads((rd / "stages" / "m2_lookup.json").read_text(encoding="utf-8"))
+    assert record["status"] == "ok" and record["rows"]["m2_variant.parquet"] == 0
+    assert not cfg.runtime.cache_dir.exists()

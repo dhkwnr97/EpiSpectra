@@ -39,6 +39,7 @@ from tests.fixtures.mini_bundle import make_mini_bundle
 
 T_AVI = AgTransform(version="test", source="avi", input_scale="quantile")
 T_CTX = AgTransform(version="test", source="context_max", input_scale="quantile")
+T_PHRED = AgTransform(version="test", source="avi", input_scale="phred")
 MINI_BUNDLE: Bundle  # set by _mini_bundle before any test of this module
 
 LOCAL_COLS = make_frame(
@@ -798,3 +799,53 @@ def test_avi_source_without_avi_names_the_config_key(cands, ctx_all, tmp_path):
     with pytest.raises(ValueError, match=r"prior\.ag_source: context_max"):
         run_lookup(cands, fb, new_cache(tmp_path, fb), T_AVI, ctx_all)
     assert fb.calls == 0
+
+
+# --- an AVI score that cannot be a quantile -----------------------------------------
+
+
+def test_an_avi_score_outside_the_quantile_scale_stops_the_lookups(cands, ctx_all, tmp_path):
+    fb = FakeBackend()
+    fb.plant("chr1:1003:A:G", avi=37.5)
+    cache = new_cache(tmp_path, fb)
+    with pytest.raises(ValueError, match=r"ag_transform\.json") as caught:
+        run_lookup(cands, fb, cache, T_AVI, ctx_all)
+    text = str(caught.value)
+    assert '"quantile"' in text and "37.5" in text and "chr1:1003:A:G" in text
+    assert fb.calls == 4  # the lookups stopped at the fourth variant
+    # The bundle's file is corrected; what was received is in the cache.
+    again = run_lookup(cands, fb, cache, T_PHRED, ctx_all)
+    assert fb.calls == cands.height and again.stats["cache_hits"] == 4
+    assert again.stats["failed"] == 0
+
+
+def test_a_score_outside_the_scale_from_the_cache_stops_too(cands, ctx_all, tmp_path):
+    fb = FakeBackend()
+    fb.plant("chr1:1003:A:G", avi=37.5)
+    cache = new_cache(tmp_path, fb)
+    run_lookup(cands, fb, cache, T_PHRED, ctx_all)
+    with pytest.raises(ValueError, match=r"ag_transform\.json"):
+        run_lookup(cands, fb, cache, T_AVI, ctx_all)
+
+
+@pytest.mark.parametrize("avi", [0.0, 1.0, 1.0000005, 0.5])
+def test_a_quantile_within_rounding_is_accepted(cands, ctx_all, tmp_path, avi):
+    fb = FakeBackend()
+    fb.plant("chr1:1003:A:G", avi=avi)
+    result = run_lookup(cands, fb, new_cache(tmp_path, fb), T_AVI, ctx_all)
+    assert result.stats["failed"] == 0
+
+
+@pytest.mark.parametrize("avi", [1.001, -0.5, 2.0])
+def test_a_score_beyond_rounding_is_refused(cands, ctx_all, tmp_path, avi):
+    fb = FakeBackend()
+    fb.plant("chr1:1003:A:G", avi=avi)
+    with pytest.raises(ValueError, match=r"ag_transform\.json"):
+        run_lookup(cands, fb, new_cache(tmp_path, fb), T_AVI, ctx_all)
+
+
+def test_the_scale_is_not_checked_for_another_source_or_scale(cands, ctx_all, tmp_path):
+    fb = FakeBackend()
+    fb.plant("chr1:1003:A:G", avi=37.5)
+    run_lookup(cands, fb, new_cache(tmp_path / "a", fb), T_CTX, ctx_all)
+    run_lookup(cands, fb, new_cache(tmp_path / "b", fb), T_PHRED, ctx_all)

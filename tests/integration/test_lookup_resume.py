@@ -435,3 +435,34 @@ def test_the_log_says_where_the_cache_is_and_no_shared_file_does(
         assert _cache_line(rd).startswith("[REDACTED]")
     for name in ("stages/m2_lookup.json", "m2_backend.json", "manifest.json"):
         assert "lookups.sqlite" not in (rd / name).read_text(encoding="utf-8"), name
+
+
+def _transform_scale(cfg: Config, scale: str) -> None:
+    """The bundle's transform with another input scale, the manifest brought in line."""
+    path = cfg.reference.bundle / "ag_transform.json"
+    path.write_bytes(json.dumps(_json(path) | {"input_scale": scale}).encode())
+    manifest_path = cfg.reference.bundle / "bundle_manifest.json"
+    manifest = _json(manifest_path)
+    manifest["files"][path.name] = {"sha256": sha256_file(path), "bytes": path.stat().st_size}
+    manifest_path.write_bytes(json.dumps(manifest).encode())
+
+
+def test_an_avi_score_that_is_no_quantile_stops_the_stage_and_keeps_the_cache(
+    fake_cfg: Config, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ids = _candidates(run_pipeline(fake_cfg, dry_run=True))["variant_id"].to_list()
+    backend = FakeBackend()
+    backend.plant(ids[5], avi=37.5)
+    _use(monkeypatch, backend)
+    with pytest.raises(ValueError, match=r"ag_transform\.json") as caught:
+        run_pipeline(fake_cfg)
+    assert '"quantile"' in str(caught.value) and "37.5" in str(caught.value)
+    rd = latest_run_dir(fake_cfg)
+    record = _json(rd / "stages" / "m2_lookup.json")
+    assert record["status"] == "failed" and "ag_transform.json" in record["warnings"][0]
+    assert not (rd / "m2_variant.parquet").exists() and backend.calls == 6
+
+    _transform_scale(fake_cfg, "phred")  # the corrected file of the bundle
+    second = run_pipeline(fake_cfg)
+    assert backend.calls == len(ids)  # nothing that was received is asked for again
+    assert _backend_block(second)["stats"]["cache_hits"] == 6

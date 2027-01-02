@@ -39,6 +39,11 @@ from epispectra.provenance import API_KEY_ENV
 # The name of the AVI score in the service's scorer list (probe of 2027-01-01).
 AVI_SCORER = "AVI_SCORE"
 
+# Part of ``model_version``, so that the cache holds values of one set of rules. Raise it
+# whenever a rule that shapes the stored values changes: the reduction of rows, the
+# masking of rows of the other strand, or what counts as an ok result.
+RULE_VERSION = 1
+
 # Requests submitted and not yet given out, per worker. Only these are lost at an
 # interrupt, and one waiting for each running one keeps the workers busy.
 _AHEAD = 2
@@ -125,8 +130,9 @@ class AtlasBackend:
     of that variant, which is not cached and counts as a failure, and not
     ``not_in_backend``.
 
-    The service states no version, so ``model_version`` is made from the track table:
-    it changes with the tracks, not with a change of the values behind them.
+    The service states no version, so ``model_version`` is made from the track table
+    and ``RULE_VERSION``: it changes with the tracks and with the rules of this module
+    that shape the stored values, not with a change of the values behind them.
     """
 
     name = "atlas"
@@ -174,7 +180,8 @@ class AtlasBackend:
         Not properties: ``SequenceBackend`` declares plain attributes.
         """
         if name == "model_version":
-            self.model_version = f"atlas-{self.track_table().hash()[:12]}"
+            tracks = self.track_table().hash()[:12]
+            self.model_version = f"atlas-{tracks}-r{RULE_VERSION}"
             return self.model_version
         if name == "has_avi":
             self.has_avi = self._scorers.avi is not None
@@ -274,11 +281,11 @@ class AtlasBackend:
         try:
             response = self.client.query_variant(variant, requested_scorers=list(requested))
         except Exception as error:
-            kind, failure = classify_error(error), _describe(error)
+            kind, failure = _kind_of_failure(error), _describe(error)
         else:
             try:
                 return _result(variant_id, response, scorers)
-            except _TrackOrderError as error:
+            except _ResponseError as error:
                 return _error(variant_id, str(error))
             except Exception as error:  # a response of another form than expected
                 return _error(variant_id, f"the response cannot be read ({_describe(error)})")
@@ -310,6 +317,18 @@ def classify_error(exc: BaseException) -> Literal["not_in_backend", "error", "au
     return "error"
 
 
+def _kind_of_failure(error: BaseException) -> Literal["not_in_backend", "error", "auth"]:
+    """``classify_error``, but a ``ValueError`` is absence only if the service said so.
+
+    The client's own conversion of a response raises ``ValueError`` too. The client
+    raises NOT_FOUND and INVALID_ARGUMENT from the gRPC error, so that is where to tell.
+    """
+    kind = classify_error(error)
+    if kind == "not_in_backend" and _status(error.__cause__) not in _ABSENT:
+        return "error"
+    return kind
+
+
 def anndata_to_block(scorer: str, adata: object, n_tracks: int) -> ScorerBlock:
     """The scores of one scorer as one value per track, without any transform.
 
@@ -326,6 +345,10 @@ def anndata_to_block(scorer: str, adata: object, n_tracks: int) -> ScorerBlock:
         quantile = None if quantile is None else raw
     if raw.ndim != 2 or raw.shape[1] != n_tracks:
         raise ValueError(f"scorer {scorer!r} gave shape {raw.shape} for {n_tracks} tracks")
+    other = _other_strand(data, raw.shape)
+    if other is not None:
+        raw = np.where(other, np.float32(np.nan), raw)
+        quantile = None if quantile is None else np.where(other, np.float32(np.nan), quantile)
     reduced, reduced_quantile = reduce_rows(raw, quantile)
     return ScorerBlock(scorer, reduced, reduced_quantile)
 
@@ -379,8 +402,24 @@ def _failure(
     return VariantScores(variant_id, "not_in_backend")
 
 
-class _TrackOrderError(ValueError):
-    """The tracks of a response are not those of the metadata."""
+def _other_strand(data: Any, shape: tuple[int, ...]) -> NDArray[np.bool_] | None:
+    """The cells of gene and track on opposite strands, as the client's ``tidy_anndata``
+    drops them; None if the response holds no strand of the genes or of the tracks.
+
+    A gene or track with strand ``.`` or none is never opposite to the other.
+    """
+    if "strand" not in data.obs.columns or "strand" not in data.var.columns:
+        return None
+    gene = np.asarray(data.obs["strand"], dtype=object)
+    track = np.asarray(data.var["strand"], dtype=object)
+    if gene.shape != (shape[0],) or track.shape != (shape[1],):
+        return None
+    gene_column, track_row = gene[:, None], track[None, :]
+    return ((gene_column == "+") & (track_row == "-")) | ((gene_column == "-") & (track_row == "+"))
+
+
+class _ResponseError(ValueError):
+    """A response that cannot be a result; the message is this package's own."""
 
 
 def _result(variant_id: str, response: Mapping[str, Any], scorers: _Scorers) -> VariantScores:
@@ -400,11 +439,20 @@ def _result(variant_id: str, response: Mapping[str, Any], scorers: _Scorers) -> 
             and {"name", "strand"} <= set(data.var.columns)
             and _labels(data.var) != expected
         ):
-            raise _TrackOrderError(
+            raise _ResponseError(
                 f"the tracks of scorer {scorer!r} are not in the order of the scorer metadata"
             )
         blocks.append(block)
+    # A service that answers without scores, or with other scorers than asked for, must
+    # not give a result that is cached as found.
+    if not any(_has_value(block) for block in blocks):
+        raise _ResponseError("the response holds no score of the requested scorers")
     return VariantScores(variant_id, "ok", tuple(blocks), avi=_avi(response, scorers.avi))
+
+
+def _has_value(block: ScorerBlock) -> bool:
+    found = bool(np.isfinite(block.raw).any())
+    return found or (block.quantile is not None and bool(np.isfinite(block.quantile).any()))
 
 
 def _avi(response: Mapping[str, Any], scorer: str | None) -> float | None:
@@ -458,6 +506,18 @@ def _read_key(env: str) -> str:
     if not key:
         raise BackendAuthError(f"the environment variable {env} is not set")
     return key
+
+
+_ABSENT = ("NOT_FOUND", "INVALID_ARGUMENT")
+
+
+def _status(error: BaseException | None) -> str | None:
+    """The name of the gRPC status code of ``error``, if it is a gRPC error."""
+    code = getattr(error, "code", None)
+    if error is None or not callable(code):
+        return None
+    name = getattr(code(), "name", None)
+    return name if isinstance(name, str) else None
 
 
 def _describe(error: BaseException) -> str:

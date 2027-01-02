@@ -284,6 +284,14 @@ def select_tracks(
     return layout.table([layout.select(*layout.arrays(vs))])
 
 
+_QUANTILE_SLACK = 1e-6  # more than float32 rounding of a value at 0 or 1
+
+
+def _could_be_quantile(score: float) -> bool:
+    """Whether a raw AVI score can be read as a quantile; a missing one can."""
+    return bool(np.isnan(score)) or -_QUANTILE_SLACK <= score <= 1.0 + _QUANTILE_SLACK
+
+
 class _Collected:
     """What is kept of each variant, by its position among the variants."""
 
@@ -292,6 +300,7 @@ class _Collected:
     ) -> None:
         self.layout = layout
         self.source = transform.source
+        self.scale = transform.input_scale
         self.status: list[_Status] = ["error"] * count
         self.score = np.full(count, np.nan)  # the raw score of ag_impact
         self.backend = [backend.name] * count
@@ -307,6 +316,13 @@ class _Collected:
         self.selections[position] = self.layout.select(raw, quantile)
         if self.source == "avi":
             score = np.nan if scores.avi is None else scores.avi
+            if self.scale == "quantile" and not _could_be_quantile(score):
+                raise ValueError(
+                    f'ag_transform.json states input_scale "quantile", but the AVI score of '
+                    f"{scores.variant_id} is {score:g}, which is not between 0 and 1. If the "
+                    'AVI score is a Phred score, set input_scale to "phred" in ag_transform.json '
+                    "of the bundle; what was received is in the cache and is not asked for again"
+                )
         else:
             inside = np.abs(quantile[self.layout.in_context])
             inside = inside[~np.isnan(inside)]
@@ -431,7 +447,9 @@ def run_lookup(
 
     Raises ``ValueError`` before any lookup if the backends do not fit the
     arguments, and ``LookupFailed`` once more than ``max_fail_frac`` of the variants
-    have failed.
+    have failed. It also raises ``ValueError`` at the first AVI score that cannot be a
+    quantile when the transform says that it is one; what was received by then,
+    that result included, is in the cache.
     """
     if transform.source == "avi" and not backend.has_avi:
         raise ValueError(
@@ -589,6 +607,11 @@ def run(ctx: RunContext) -> StageRecord:
     if backend is None:
         result, block = _without_backend(candidates, ctx.cfg.prior.ag_source)
         warnings: list[str] = []
+    elif candidates.is_empty():
+        # Nothing to look up: the backend is not asked, not even for its tracks.
+        result, block = _without_backend(candidates, ctx.cfg.prior.ag_source)
+        block["name"] = backend.name
+        warnings = []
     else:
         result, block, warnings = _look_up(ctx, backend, candidates)
     ctx.write(VARIANT_OUTPUT, result.variant, M2_VARIANT)

@@ -271,7 +271,10 @@ def _trial_lookups(report: _Report, cfg: Config | None) -> None:
         f"{probe.ok} of {len(variants)} found, {rate:.2f} variants/s with {workers} workers",
     )
     times = "; ".join(f"{n:,} lookups: {n / rate / 3600:.1f} h" for n in _ESTIMATED_LOOKUPS)
-    report.line("Estimated time", times)
+    report.line(
+        "Estimated time",
+        f"rough estimate from {len(variants)} lookups, without rate limits and retries; {times}",
+    )
     path = (RuntimeConfig() if cfg is None else cfg.runtime).cache_dir / THROUGHPUT_FILE
     kept = {
         "variants_per_second": rate,

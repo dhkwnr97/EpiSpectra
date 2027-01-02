@@ -17,8 +17,10 @@ import pandas as pd
 import pytest
 from alphagenome.atlas import atlas
 
+from epispectra.m2 import atlas as atlas_module
 from epispectra.m2.atlas import (
     AVI_SCORER,
+    RULE_VERSION,
     AtlasBackend,
     AtlasError,
     anndata_to_block,
@@ -28,7 +30,7 @@ from epispectra.m2.atlas import (
 )
 from epispectra.m2.backend import SCORER_OUTPUT_TYPE, BackendAuthError
 from tests.m2.contract import check_backend_contract
-from tests.m2.stub_atlas import SERVICE_SCORERS, StubAtlasClient, make_anndata
+from tests.m2.stub_atlas import SERVICE_SCORERS, StubAtlasClient, StubStatus, make_anndata
 from tests.m2.test_atlas_live import describe_responses
 
 KEY = "FAKE-KEY-9d1c"
@@ -159,7 +161,7 @@ def test_the_track_table() -> None:
     assert rows["CHIP_HISTONE", 0]["target"] == "H3K27ac"
     dnase = rows["DNASE", 0]
     assert (dnase["biosample"], dnase["ontology_curie"], dnase["target"]) == ("Liver", None, None)
-    assert backend.model_version == f"atlas-{backend.track_table().hash()[:12]}"
+    assert backend.model_version == f"atlas-{backend.track_table().hash()[:12]}-r{RULE_VERSION}"
 
 
 def test_scores_are_passed_on_unchanged_and_in_track_order() -> None:
@@ -283,15 +285,15 @@ def test_the_track_table_of_the_metadata_of_the_service() -> None:
     check_backend_contract(backend, [ID, "chr1:8:AT:A"])
 
 
-@pytest.mark.parametrize("code", ["ValueError", "NOT_FOUND"])
-def test_a_refused_single_base_substitution_is_an_error(code: str) -> None:
+@pytest.mark.parametrize("code", [None, grpc.StatusCode.INVALID_ARGUMENT])
+def test_a_refused_single_base_substitution_is_an_error(code: grpc.StatusCode | None) -> None:
     # The Atlas holds every substitution, so a refusal of one is a fault of the request.
-    raised = ValueError("refused")
-    if code == "NOT_FOUND":
-        raised.__cause__ = _RpcFailure()
+    raised = ValueError("refused")  # with no cause, the stub gives it the status NOT_FOUND
+    if code is not None:
+        raised.__cause__ = StubStatus(code)
     scores = _one(StubAtlasClient(scorers={"DNASE": 2}, raises={ID: raised}))
     assert scores.status == "error" and "ValueError" in str(scores.error)
-    assert "refused" in str(scores.error).lower() and scores.blocks == ()
+    assert "refused a single-base" in str(scores.error) and scores.blocks == ()
 
 
 @pytest.mark.parametrize("variant_id", ["chr1:7:AT:A", "chr1:7:A:AT", "chr1:7:AT:GC"])
@@ -504,3 +506,139 @@ def test_lookups_that_fail_give_no_throughput(raised: Exception) -> None:
 def test_the_stub_metadata_has_the_columns_of_the_client() -> None:
     frame = StubAtlasClient(scorers={"DNASE": 2}).metadata["DNASE"].track_metadata
     assert isinstance(frame, pd.DataFrame) and {"name", "strand"} <= set(frame.columns)
+
+
+# --- fix round 1 -------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("variant_id", [ID, "chr1:7:AT:A"])
+def test_a_conversion_error_of_the_client_is_an_error(variant_id: str) -> None:
+    # The client raises ValueError for a response that it cannot convert, with no gRPC
+    # error as its cause; that is not the answer "not in the Atlas".
+    stub = StubAtlasClient(
+        scorers={"DNASE": 2}, conversion_errors={variant_id: ValueError(f"cannot reshape {KEY}")}
+    )
+    scores = _one(stub, variant_id)
+    assert scores.status == "error" and "ValueError" in str(scores.error)
+    assert KEY not in str(scores.error) and "reshape" not in str(scores.error)
+
+
+@pytest.mark.parametrize(
+    ("code", "status"),
+    [
+        (grpc.StatusCode.NOT_FOUND, "not_in_backend"),
+        (grpc.StatusCode.INVALID_ARGUMENT, "not_in_backend"),
+        (grpc.StatusCode.RESOURCE_EXHAUSTED, "error"),
+        (grpc.StatusCode.INTERNAL, "error"),
+    ],
+)
+def test_an_indel_is_absent_only_on_the_status_of_absence(
+    code: grpc.StatusCode, status: str
+) -> None:
+    raised = ValueError("from the client")
+    raised.__cause__ = StubStatus(code)
+    stub = StubAtlasClient(scorers={"DNASE": 2}, raises={"chr1:7:AT:A": raised})
+    assert _one(stub, "chr1:7:AT:A").status == status
+
+
+def test_a_value_error_of_a_cause_that_is_not_a_grpc_error_is_an_error() -> None:
+    raised = ValueError("from the client")
+    raised.__cause__ = KeyError("x")
+    stub = StubAtlasClient(scorers={"DNASE": 2}, raises={"chr1:7:AT:A": raised})
+    assert _one(stub, "chr1:7:AT:A").status == "error"
+
+
+def _all_scorers() -> list[str]:
+    return list(SERVICE_SCORERS)
+
+
+def test_a_response_without_any_requested_scorer_is_an_error() -> None:
+    stub = StubAtlasClient(omit={ID: _all_scorers()})
+    scores = _one(stub)
+    assert scores.status == "error" and scores.blocks == ()
+    assert "scorers" in str(scores.error)
+
+
+def test_a_response_that_names_other_scorers_is_an_error() -> None:
+    stub = StubAtlasClient()
+    original = stub.query_variant
+
+    def renamed(variant, *, requested_scorers):
+        return {f"{k}_V2": v for k, v in original(variant, requested_scorers=requested_scorers).items()}
+
+    stub.query_variant = renamed  # type: ignore[method-assign]
+    assert _one(stub).status == "error"
+
+
+def test_a_response_of_rows_without_tracks_values_is_an_error() -> None:
+    stub = StubAtlasClient(no_rows=_all_scorers())
+    assert _one(stub).status == "error"
+
+
+def test_an_empty_response_is_never_cached_and_fails_the_trial() -> None:
+    stub = StubAtlasClient(omit={ID: _all_scorers()})
+    with pytest.raises(AtlasError, match="failed"):
+        measure_throughput(AtlasBackend(stub), [ID])
+
+
+def test_one_scorer_with_values_is_enough() -> None:
+    stub = StubAtlasClient(omit={ID: [s for s in _all_scorers() if s != "DNASE"]})
+    scores = _one(stub)
+    assert scores.status == "ok"
+    blocks = {b.scorer: b for b in scores.blocks}
+    assert not np.isnan(blocks["DNASE"].raw).any() and np.isnan(blocks["ATAC"].raw).all()
+
+
+def _gene_frames(genes: str, tracks: str) -> tuple[pd.DataFrame, pd.DataFrame]:
+    obs = pd.DataFrame({"gene_id": [f"G{i}" for i in range(len(genes))], "strand": list(genes)})
+    var = pd.DataFrame(
+        {"name": [f"t{i}" for i in range(len(tracks))], "strand": list(tracks)},
+        index=pd.Index([str(i) for i in range(len(tracks))]),
+    )
+    return obs, var
+
+
+def test_rows_of_a_gene_on_the_other_strand_are_left_out() -> None:
+    nan = float("nan")
+    obs, var = _gene_frames("+-+", "+-")
+    ad = make_anndata(
+        [[1, 0.1], [9, 2], [nan, nan]], [[0.2, 0.1], [0.99, 0.5], [nan, nan]], var=var, obs=obs
+    )
+    b = anndata_to_block("RNA_SEQ", ad, 2)
+    assert b.raw.tolist() == pytest.approx([1, 2]) and b.quantile.tolist() == pytest.approx([0.2, 0.5])
+
+
+def test_unstranded_tracks_and_genes_are_kept() -> None:
+    obs, var = _gene_frames("+-.", "..")
+    ad = make_anndata([[1, 0.1], [9, 2], [3, 8]], [[0.2, 0.1], [0.99, 0.5], [0.3, 0.8]], var=var, obs=obs)
+    b = anndata_to_block("RNA_SEQ", ad, 2)
+    assert b.quantile.tolist() == pytest.approx([0.99, 0.8])
+    obs, var = _gene_frames("+-", "+.")
+    ad = make_anndata([[1, 0.1], [9, 2]], [[0.2, 0.1], [0.99, 0.5]], var=var, obs=obs)
+    assert anndata_to_block("RNA_SEQ", ad, 2).quantile.tolist() == pytest.approx([0.2, 0.5])
+
+
+def test_nothing_is_left_out_without_a_strand_of_the_genes() -> None:
+    _, var = _gene_frames("+-", "+-")
+    obs = pd.DataFrame({"gene_id": ["G0", "G1"]})
+    ad = make_anndata([[1, 0.1], [9, 2]], [[0.2, 0.1], [0.99, 0.5]], var=var, obs=obs)
+    assert anndata_to_block("RNA_SEQ", ad, 2).quantile.tolist() == pytest.approx([0.99, 0.5])
+    ad = make_anndata([[1, 0.1], [9, 2]], [[0.2, 0.1], [0.99, 0.5]], var=var)
+    assert anndata_to_block("RNA_SEQ", ad, 2).quantile.tolist() == pytest.approx([0.99, 0.5])
+
+
+def test_a_track_of_the_other_strand_only_is_nan() -> None:
+    obs, var = _gene_frames("-", "+-")
+    ad = make_anndata([[1, 2]], [[0.2, 0.5]], var=var, obs=obs)
+    b = anndata_to_block("RNA_SEQ", ad, 2)
+    assert b.quantile is not None
+    assert np.isnan(b.raw[0]) and np.isnan(b.quantile[0]) and b.raw[1] == 2
+
+
+def test_the_model_version_holds_the_rule_version(monkeypatch: pytest.MonkeyPatch) -> None:
+    first = AtlasBackend(StubAtlasClient(scorers={"DNASE": 2})).model_version
+    monkeypatch.setattr(atlas_module, "RULE_VERSION", RULE_VERSION + 1)
+    second = AtlasBackend(StubAtlasClient(scorers={"DNASE": 2})).model_version
+    assert first.endswith(f"-r{RULE_VERSION}") and second.endswith(f"-r{RULE_VERSION + 1}")
+    assert first[:-1 - len(str(RULE_VERSION))] == second[:-1 - len(str(RULE_VERSION + 1))]
+    assert first != second
