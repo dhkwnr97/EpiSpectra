@@ -9,6 +9,9 @@ from epispectra.core.abf import log_abf
 from epispectra.core.posterior import prior_score
 from epispectra.core.theta import Theta
 
+W_FACTORS = (0.25, 4.0)
+THETA_FACTORS = (0.5, 2.0)
+
 
 def prior_dominated(
     alpha: NDArray[np.float64], alpha_uniform: NDArray[np.float64]
@@ -34,7 +37,7 @@ def top_stable_under_w(
     v: NDArray[np.float64],
     s: NDArray[np.float64],
     w: float,
-    factors: Sequence[float] = (0.25, 4.0),
+    factors: Sequence[float] = W_FACTORS,
 ) -> bool:
     """Whether the top variant stays the same when W is multiplied by each factor.
 
@@ -52,7 +55,7 @@ def top_stable_under_theta(
     log_bf: NDArray[np.float64],
     a: NDArray[np.float64],
     theta: Theta,
-    factors: Sequence[float] = (0.5, 2.0),
+    factors: Sequence[float] = THETA_FACTORS,
 ) -> bool:
     """Whether the top variant stays the same when all weights are multiplied by each factor.
 

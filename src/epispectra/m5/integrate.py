@@ -2,6 +2,9 @@
 
 The posterior is computed on the candidates of pass 1. The uniform-prior baseline
 (``alpha_uniform`` and the columns named after it) always refers to the whole window.
+
+In mode "eb" the local weights are first estimated from the loci of the run itself, by
+``estimate_eb``, which gives the frozen weights back when a check of the estimate fails.
 """
 
 import dataclasses
@@ -10,6 +13,7 @@ from collections.abc import Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from itertools import pairwise
 from pathlib import Path
 from typing import Any, Literal
 
@@ -20,16 +24,31 @@ from scipy.stats import norm
 
 from epispectra.bundle.manifest import identity_files
 from epispectra.bundle.reader import Bundle
-from epispectra.config import config_hash
+from epispectra.config import PriorConfig, config_hash
 from epispectra.core.candidates import excluded_mass_bound
 from epispectra.core.diagnostics import (
+    THETA_FACTORS,
+    W_FACTORS,
     close_competitor,
     prior_dominated,
     top_stable_under_theta,
     top_stable_under_w,
 )
-from epispectra.core.posterior import Ledger, credible_set, make_ledger
-from epispectra.core.theta import ANNOTATIONS, LOCAL, LOOKUP, Theta, uniform_theta
+from epispectra.core.eb import (
+    FitResult,
+    LocusBatch,
+    bootstrap_theta,
+    fit_theta,
+    mean_log_marginal,
+)
+from epispectra.core.posterior import (
+    Ledger,
+    credible_set,
+    log_posterior,
+    make_ledger,
+    prior_score,
+)
+from epispectra.core.theta import ANNOTATIONS, BOUNDS, LOCAL, LOOKUP, Theta, uniform_theta
 from epispectra.m1.finemap import (
     COVERAGE_LOW,
     locus_slices,
@@ -38,6 +57,7 @@ from epispectra.m1.finemap import (
     resolve_w,
     with_local,
 )
+from epispectra.panel.traits import HOLDOUT_CHROMS
 from epispectra.pipeline import RunContext
 from epispectra.provenance import StageRecord, make_stage_record, sha256_file
 from epispectra.schemas import (
@@ -51,7 +71,8 @@ from epispectra.schemas import (
 )
 
 STAGE = "m5"
-# ``runtime.threads`` is read but not hashed: it does not change any output.
+# ``runtime`` is read but not hashed: the threads do not change any output, and a run with
+# another seed has another run directory.
 SECTIONS = ("input", "finemap", "prior", "sequence")
 POSTERIOR_OUTPUT = "m5_posterior.parquet"
 LOCI_OUTPUT = "m5_loci.parquet"
@@ -59,7 +80,23 @@ THETA_OUTPUT = "m5_theta.json"
 
 _TOLERANCE = 1e-9
 _MAX_NAMED = 10
-_EB_MESSAGE = 'prior.mode "eb" is not implemented yet'
+
+# The rules of mode "eb".
+MIN_EB_LOCI = 30
+_MAX_BOUND_OVER = 0.10  # share of loci whose excluded_mass_bound is above COVERAGE_LOW
+_N_BOOT = 200
+_QUANTILES = (0.025, 0.975)
+EB_LOOKUP_NOTICE = (
+    "Parameters were estimated from AlphaGenome output. Checking the AlphaGenome terms of use "
+    "is the user's responsibility."
+)
+_REASONS = {
+    "too_few_loci": f"fewer than {MIN_EB_LOCI} loci outside {' and '.join(HOLDOUT_CHROMS)}",
+    "holdout_worse_than_uniform": "the estimate is worse than a uniform prior on the loci of "
+    + " and ".join(HOLDOUT_CHROMS),
+    "coverage_bound": f"excluded_mass_bound is above {COVERAGE_LOW} in more than "
+    f"{_MAX_BOUND_OVER:.0%} of the loci",
+}
 
 Mode = Literal["uniform", "fixed", "eb"]
 _Floats = NDArray[np.float64]
@@ -106,6 +143,140 @@ def assemble_annotations(
         filled(pl.col("score") * pl.col("ctx_active")).alias("ag_x_ctx"),
         backend_missing=pl.col("score").is_null(),
     )
+
+
+@dataclass(frozen=True)
+class EbOutcome:
+    """What ``estimate_eb`` found and which weights to use."""
+
+    theta: Theta  # for the final posterior
+    used: Literal["eb", "fixed"]
+    # Why the frozen weights are used: too_few_loci, holdout_worse_than_uniform or
+    # coverage_bound; None if they are not.
+    reason: str | None
+    fit: FitResult | None  # the estimate, also one that is not used
+    # Mean log marginal likelihood per held-out locus: uniform, fixed, eb. None without an
+    # estimate or a held-out locus.
+    holdout: dict[str, float] | None
+    n_loci_est: int
+    # Share of all loci whose bound under the estimate is above COVERAGE_LOW.
+    frac_bound_over: float | None
+
+
+def _take_loci(batch: LocusBatch, keep: NDArray[np.bool_]) -> LocusBatch:
+    """The loci of ``batch`` for which ``keep`` is true."""
+    sizes = np.diff(batch.offsets)
+    rows = np.repeat(keep, sizes)
+    return LocusBatch(
+        log_bf=batch.log_bf[rows],
+        a=batch.a[rows],
+        offsets=np.concatenate([[0], np.cumsum(sizes[keep], dtype=np.int64)]),
+        names=batch.names,
+    )
+
+
+def _local_posterior(batch: LocusBatch, theta: Theta) -> _Floats:
+    """The posterior of every variant under the ``LOCAL`` weights, as pass 1 computes it."""
+    weights = theta.vector(LOCAL)
+    alpha = np.zeros(batch.log_bf.size)
+    for start, stop in pairwise(batch.offsets.tolist()):
+        score = prior_score(batch.a[start:stop], weights)
+        alpha[start:stop] = np.exp(log_posterior(batch.log_bf[start:stop], score)[0])
+    return alpha
+
+
+def _bounds(window_local: LocusBatch, is_candidate: NDArray[np.bool_], theta: Theta) -> list[float]:
+    """``excluded_mass_bound`` of each locus under ``theta``."""
+    alpha, r = _local_posterior(window_local, theta), theta.lookup_sum()
+    return [
+        excluded_mass_bound(mass_outside(alpha[start:stop], is_candidate[start:stop]), r)
+        for start, stop in pairwise(window_local.offsets.tolist())
+    ]
+
+
+def _check_eb_inputs(
+    cand: LocusBatch,
+    window_local: LocusBatch,
+    locus_chroms: Sequence[str],
+    pass1_candidate: NDArray[np.bool_],
+) -> None:
+    if cand.names != ANNOTATIONS or window_local.names != LOCAL:
+        raise ValueError(f"cand must have the annotations {ANNOTATIONS} and window_local {LOCAL}")
+    if len(locus_chroms) != window_local.n_loci:
+        raise ValueError(f"{len(locus_chroms)} chromosomes for {window_local.n_loci} loci")
+    if pass1_candidate.shape != window_local.log_bf.shape:
+        raise ValueError("pass1_candidate must have one value per variant of window_local")
+    before = np.concatenate([[0], np.cumsum(pass1_candidate, dtype=np.int64)])
+    if not np.array_equal(before[window_local.offsets], cand.offsets):
+        raise ValueError("cand does not hold the candidates of window_local, locus by locus")
+
+
+def estimate_eb(
+    cand: LocusBatch,
+    window_local: LocusBatch,
+    locus_chroms: Sequence[str],
+    pass1_candidate: NDArray[np.bool_],
+    theta_frozen: Theta,
+    cfg: PriorConfig,
+    seed: int,
+) -> EbOutcome:
+    """Estimate the local weights from the loci of the run, and check the estimate.
+
+    ``cand`` holds the candidates with all ``ANNOTATIONS``, ``window_local`` every variant
+    with the ``LOCAL`` ones, both in the same order of loci. ``pass1_candidate`` marks the
+    candidates among the rows of ``window_local``.
+
+    The penalized marginal likelihood of ``cand`` is maximized over the local weights with
+    the lookup weights of ``theta_frozen`` held fixed, or over all weights with
+    ``cfg.eb_include_lookup``. Loci on ``HOLDOUT_CHROMS`` are never estimated from. The
+    intervals are quantiles over refits on resampled loci.
+
+    ``theta_frozen`` is given back when there are fewer than ``MIN_EB_LOCI`` loci to
+    estimate from, when the estimate is worse than the uniform prior on the held-out loci,
+    or when ``excluded_mass_bound``, computed anew with the estimate, is above
+    ``COVERAGE_LOW`` in more than 10% of all loci. The first that holds is the reason.
+    """
+    _check_eb_inputs(cand, window_local, locus_chroms, pass1_candidate)
+    held_out = np.array([chrom in HOLDOUT_CHROMS for chrom in locus_chroms], dtype=np.bool_)
+    n_est = int((~held_out).sum())
+    if n_est < MIN_EB_LOCI:
+        return EbOutcome(theta_frozen, "fixed", "too_few_loci", None, None, n_est, None)
+
+    free = ANNOTATIONS if cfg.eb_include_lookup else LOCAL
+    fixed = {name: theta_frozen.values[name] for name in ANNOTATIONS if name not in free}
+    starts = (dict.fromkeys(free, 0.0), {name: theta_frozen.values[name] for name in free})
+    batch = _take_loci(cand, ~held_out)
+    fit = fit_theta(batch, free, fixed, starts, cfg.ridge_lambda)
+    source = {
+        "local": "eb",
+        "lookup": "eb" if free == ANNOTATIONS else theta_frozen.source["lookup"],
+    }
+    estimate = Theta(values=fit.theta, source=source, version="eb")
+
+    holdout = None
+    if held_out.any():
+        unseen = _take_loci(cand, held_out)
+        compared = {"uniform": uniform_theta(), "fixed": theta_frozen, "eb": estimate}
+        holdout = {
+            name: mean_log_marginal(theta.vector(), unseen) for name, theta in compared.items()
+        }
+    bounds = _bounds(window_local, pass1_candidate, estimate)
+    over = sum(bound > COVERAGE_LOW for bound in bounds) / len(bounds)
+
+    reason = None
+    # More than rounding: loci with one candidate have the same value under any weights.
+    if holdout is not None and holdout["uniform"] - holdout["eb"] > _TOLERANCE:
+        reason = "holdout_worse_than_uniform"
+    elif over > _MAX_BOUND_OVER:
+        reason = "coverage_bound"
+    if reason is not None:
+        return EbOutcome(theta_frozen, "fixed", reason, fit, holdout, n_est, over)
+
+    boot = bootstrap_theta(batch, free, fixed, starts, cfg.ridge_lambda, n_boot=_N_BOOT, seed=seed)
+    low, high = np.quantile(boot, _QUANTILES, axis=0)
+    intervals = {name: (float(low[i]), float(high[i])) for i, name in enumerate(free)}
+    estimate = dataclasses.replace(estimate, intervals=intervals)
+    return EbOutcome(estimate, "eb", None, fit, holdout, n_est, over)
 
 
 @dataclass(frozen=True)
@@ -343,13 +514,17 @@ def integrate(
     w: float,
     level: float = 0.95,
     threads: int = 1,
+    *,
+    local: pl.DataFrame | None = None,
 ) -> IntegrateOutputs:
     """The posterior of the candidates, the locus summary and the weights behind them.
 
     ``annot`` is the output of ``assemble_annotations`` for the candidates. Mode "uniform"
     sets every weight to 0, whatever ``theta`` is. Mode "fixed" uses ``theta``, whose local
     weights must be those of pass 1; without a lookup backend the caller sets its lookup
-    weights to 0.
+    weights to 0. Mode "eb" uses ``theta`` too, the weights of ``estimate_eb``, and needs
+    ``local``, the local annotations of every variant of ``m1_variants``, because its local
+    weights can differ from those of pass 1.
 
     ``excluded_mass_bound`` takes the mass outside the candidates of the window-wide
     posterior under the local weights used here, and the sum of the lookup weights used
@@ -358,8 +533,8 @@ def integrate(
     Raises ``RuntimeError`` naming the loci whose ledger or ``alpha`` sum is off by more
     than 1e-9. The number of threads does not change the result.
     """
-    if mode == "eb":
-        raise NotImplementedError(_EB_MESSAGE)
+    if mode == "eb" and local is None:
+        raise ValueError('mode "eb" needs the local annotations of the window')
     if mode == "uniform":
         theta = uniform_theta()
     slices = locus_slices(m1_variants)
@@ -371,7 +546,12 @@ def integrate(
     is_candidate = m1_variants["is_candidate"].to_numpy()
     before = np.concatenate([[0], np.cumsum(is_candidate, dtype=np.int64)])
     alpha_uniform = m1_variants["alpha_uniform"].to_numpy()
-    alpha_local = alpha_uniform if mode == "uniform" else m1_variants["alpha_pass1"].to_numpy()
+    if mode == "uniform":
+        alpha_local = alpha_uniform
+    elif mode == "eb" and local is not None:
+        alpha_local = _local_posterior(_window_batch(m1_variants, local), theta)
+    else:
+        alpha_local = m1_variants["alpha_pass1"].to_numpy()
     id_rank = m1_variants["variant_id"].rank("ordinal").cast(pl.Int64).to_numpy()
     a = candidates.select(ANNOTATIONS).to_numpy()
     log_bf, z, v = (candidates[name].to_numpy() for name in ("log_bf", "z", "v"))
@@ -407,6 +587,99 @@ def integrate(
     )
 
 
+def _window_batch(m1_variants: pl.DataFrame, local: pl.DataFrame) -> LocusBatch:
+    """Every variant with its local annotations, in the order of ``m1_variants``."""
+    ends = [rows.stop for rows in locus_slices(m1_variants).values()]
+    return LocusBatch(
+        log_bf=m1_variants["log_bf"].to_numpy(),
+        a=with_local(m1_variants.select("variant_id"), local).select(LOCAL).to_numpy(),
+        offsets=np.array([0, *ends], dtype=np.int64),
+        names=LOCAL,
+    )
+
+
+def _estimate(
+    m1_variants: pl.DataFrame,
+    m1_loci: pl.DataFrame,
+    annot: pl.DataFrame,
+    local: pl.DataFrame,
+    theta_frozen: Theta,
+    cfg: PriorConfig,
+    seed: int,
+) -> EbOutcome:
+    """``estimate_eb`` on the tables of a run; ``annot`` is in the order of the candidates."""
+    window = _window_batch(m1_variants, local)
+    is_candidate = m1_variants["is_candidate"].to_numpy()
+    before = np.concatenate([[0], np.cumsum(is_candidate, dtype=np.int64)])
+    cand = LocusBatch(
+        log_bf=window.log_bf[is_candidate],
+        a=annot.select(ANNOTATIONS).to_numpy(),
+        offsets=before[window.offsets],
+        names=ANNOTATIONS,
+    )
+    chrom_of = dict(m1_loci.select("locus_id", "chrom").iter_rows())
+    chroms = [chrom_of[locus_id] for locus_id in locus_slices(m1_variants)]
+    return estimate_eb(cand, window, chroms, is_candidate, theta_frozen, cfg, seed)
+
+
+def _eb_json(outcome: EbOutcome, loci: pl.DataFrame, cfg: PriorConfig, seed: int) -> dict[str, Any]:
+    """What ``m5_theta.json`` records in mode "eb" beside the entries of every mode.
+
+    ``loci`` is the final ``M5_LOCI`` table, which the sensitivity summary counts.
+    """
+    fit, intervals = outcome.fit, outcome.theta.intervals
+    return {
+        "used": outcome.used,
+        "reason": outcome.reason,
+        "intervals": None if intervals is None else {k: list(v) for k, v in intervals.items()},
+        "constraints": {name: list(BOUNDS[name]) for name in ANNOTATIONS},
+        # The estimate itself, also when the frozen weights are used.
+        "fit": None
+        if fit is None
+        else {"theta": fit.theta, "objective": fit.objective, "converged": fit.converged},
+        "multiple_optima": None if fit is None else fit.multiple_optima,
+        "holdout": outcome.holdout,
+        "n_loci_est": outcome.n_loci_est,
+        "n_loci_holdout": loci.height - outcome.n_loci_est,
+        "frac_bound_over": outcome.frac_bound_over,
+        "eb_include_lookup": cfg.eb_include_lookup,
+        "ridge_lambda": cfg.ridge_lambda,
+        "n_boot": _N_BOOT if outcome.used == "eb" else 0,
+        "seed": seed,
+        # Loci whose top variant changes when the weights, or W, are multiplied by a factor.
+        "sensitivity": {
+            "n_loci": loci.height,
+            "theta": {
+                "factors": list(THETA_FACTORS),
+                "n_top_changed": int((~loci["theta_stable"]).sum()),
+            },
+            "w": {"factors": list(W_FACTORS), "n_top_changed": int((~loci["w_stable"]).sum())},
+        },
+    }
+
+
+def _eb_warnings(outcome: EbOutcome, cfg: PriorConfig) -> list[str]:
+    """What a user of mode "eb" must know; for the log and the stage record."""
+    warnings: list[str] = []
+    if outcome.reason is not None:
+        warnings.append(
+            f'prior.mode "eb": the frozen weights are used ({outcome.reason}): '
+            f"{_REASONS[outcome.reason]}"
+        )
+    if outcome.fit is None:
+        return warnings
+    if outcome.holdout is None:
+        warnings.append(
+            'prior.mode "eb": the estimate was not compared on held-out loci: no locus on '
+            + " or ".join(HOLDOUT_CHROMS)
+        )
+    if not outcome.fit.converged:
+        warnings.append('prior.mode "eb": the optimizer did not report convergence')
+    if cfg.eb_include_lookup:
+        warnings.append(EB_LOOKUP_NOTICE)
+    return warnings
+
+
 def _without_lookup(theta: Theta) -> Theta:
     """``theta`` with lookup weights of 0, as a run without a backend uses it."""
     return dataclasses.replace(
@@ -436,8 +709,6 @@ def run(ctx: RunContext) -> StageRecord:
     started = datetime.now(UTC)
     cfg = ctx.cfg
     mode, backend = cfg.prior.mode, cfg.sequence.backend
-    if mode == "eb":
-        raise NotImplementedError(_EB_MESSAGE)
     files = inputs(ctx)
     if "m2_variant" in files and not files["m2_variant"].is_file():
         raise FileNotFoundError(
@@ -447,16 +718,29 @@ def run(ctx: RunContext) -> StageRecord:
     input_hashes = {name: sha256_file(path) for name, path in files.items()}
     bundle = Bundle(cfg.reference.bundle)
     theta = uniform_theta() if mode == "uniform" else bundle.theta_frozen()
+    prior, seed = cfg.prior, cfg.runtime.seed
     m2_variant = None
     if backend == "none":
         theta = _without_lookup(theta)
+        # There is no lookup annotation that a weight could be estimated for.
+        prior = prior.model_copy(update={"eb_include_lookup": False})
     else:
         m2_variant = ctx.read("m2_variant.parquet", M2_VARIANT)
     m1_variants = ctx.read("m1_variants.parquet", M1_VARIANTS)
-    annot = assemble_annotations(m1_variants.filter("is_candidate"), read_local(ctx), m2_variant)
+    m1_loci, local = ctx.read("m1_loci.parquet", M1_LOCI), read_local(ctx)
+    annot = assemble_annotations(m1_variants.filter("is_candidate"), local, m2_variant)
+    outcome, warnings = None, list[str]()
+    if mode == "eb":
+        ctx.log.info("%s: estimating the prior weights from %d loci", STAGE, m1_loci.height)
+        outcome = _estimate(m1_variants, m1_loci, annot, local, theta, prior, seed)
+        theta, warnings = outcome.theta, _eb_warnings(outcome, prior)
+        if cfg.prior.eb_include_lookup and backend == "none":
+            warnings.append('prior.eb_include_lookup has no effect with sequence.backend "none"')
+        for warning in warnings:
+            ctx.log.warning("%s: %s", STAGE, warning)
     result = integrate(
         m1_variants,
-        ctx.read("m1_loci.parquet", M1_LOCI),
+        m1_loci,
         ctx.read("m0_variants.parquet", M0_VARIANTS),
         annot,
         theta,
@@ -464,12 +748,14 @@ def run(ctx: RunContext) -> StageRecord:
         resolve_w(cfg.finemap, cfg.input.trait_type),
         level=cfg.finemap.credible_level,
         threads=cfg.runtime.threads,
+        local=local,
     )
+    theta_json = result.theta_json | {"bundle_version": bundle.version, "backend": backend}
+    if outcome is not None:
+        theta_json |= _eb_json(outcome, result.loci, prior, seed)
     ctx.write(POSTERIOR_OUTPUT, result.posterior, M5_POSTERIOR)
     ctx.write(LOCI_OUTPUT, result.loci, M5_LOCI)
-    ctx.write_json(
-        THETA_OUTPUT, result.theta_json | {"bundle_version": bundle.version, "backend": backend}
-    )
+    ctx.write_json(THETA_OUTPUT, theta_json)
     return make_stage_record(
         STAGE,
         ctx.run_dir,
@@ -477,6 +763,6 @@ def run(ctx: RunContext) -> StageRecord:
         config_hash=config_hash(cfg, SECTIONS),
         outputs=[POSTERIOR_OUTPUT, LOCI_OUTPUT, THETA_OUTPUT],
         rows={POSTERIOR_OUTPUT: result.posterior.height, LOCI_OUTPUT: result.loci.height},
-        warnings=[],
+        warnings=warnings,
         started=started,
     )

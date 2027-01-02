@@ -84,6 +84,33 @@ def fake_cfg(offline_cfg: Config) -> Config:
     return with_patch(offline_cfg, sequence={"backend": "atlas"})
 
 
+def _ld_locus(chrom: str, pos: int, number: int) -> list[SynthLocus]:
+    """A lead variant at ``pos`` and three proxies with nearly its z, 3 to 9 kb away."""
+    sign = -1.0 if number % 2 else 1.0
+    proxies = [
+        SynthLocus(chrom, pos + shift, sign * z, n_variants=1)
+        for shift, z in ((-3_037, 6.6), (4_029, 6.8), (9_043, 6.5))
+    ]
+    return [SynthLocus(chrom, pos, sign * 7.0, n_variants=60, span=40_000), *proxies]
+
+
+@pytest.fixture
+def fake_cfg_60_loci(
+    tmp_path: Path, genome: RefGenome, genome_path: Path, mini: MiniBundle
+) -> Config:
+    """60 loci, 18 each on chr1 and chr2 and 12 each on chr8 and chr22, with a backend.
+
+    The leads lie 200 kb apart in cCREs of the synthetic bundle and their proxies between
+    cCREs, so that each locus has several candidates and ``ctx_active`` marks the lead.
+    The window is 50 kb, for 60 loci to fit into the synthetic genome.
+    """
+    counts = {"chr1": 18, "chr2": 18, "chr8": 12, "chr22": 12}
+    places = [(chrom, 201_101 + 200_000 * i) for chrom, count in counts.items() for i in range(count)]
+    loci = [part for i, (chrom, pos) in enumerate(places) for part in _ld_locus(chrom, pos, i)]
+    cfg = _offline(tmp_path, genome, genome_path, mini, loci)
+    return with_patch(cfg, sequence={"backend": "atlas"}, loci={"window_kb": 50})
+
+
 @pytest.fixture
 def with_fake(monkeypatch: pytest.MonkeyPatch) -> FakeBackend:
     """``lookup.make_backend`` gives one ``FakeBackend``, which this returns."""

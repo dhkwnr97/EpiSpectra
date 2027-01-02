@@ -212,8 +212,8 @@ def test_uniform_mode_bounds_the_uniform_mass():
 # --- checks ----------------------------------------------------------------------
 
 
-def test_eb_mode_is_not_there_yet(m5_inputs):
-    with pytest.raises(NotImplementedError, match="eb"):
+def test_eb_mode_needs_the_local_annotations(m5_inputs):
+    with pytest.raises(ValueError, match="local annotations"):
         integrate(**m5_inputs, theta=prespecified_theta(), mode="eb", w=0.04)
 
 
@@ -371,10 +371,17 @@ def test_run_with_a_backend(tmp_path, mini, synth_m0):
     assert loci["excluded_mass_bound"].equals(pl.read_parquet(ctx.path("m1_loci.parquet"))["excluded_mass_bound"])
 
 
-def test_run_refuses_the_eb_mode(tmp_path, mini, synth_m0):
-    ctx = _context(tmp_path, mini, synth_m0, prior={"mode": "eb"})
-    with pytest.raises(NotImplementedError, match="eb"):
-        run(ctx)
+def test_run_in_eb_mode_with_too_few_loci_is_the_fixed_run(tmp_path, mini, synth_m0):
+    tables = []
+    for mode in ("fixed", "eb"):
+        ctx = _context(tmp_path, mini, synth_m0, prior={"mode": mode})
+        record = run(ctx)
+        tables.append(_outputs(ctx))
+    (posterior, loci, theta), (eb_posterior, eb_loci, eb_theta) = tables
+    assert eb_posterior.equals(posterior) and eb_loci.equals(loci)
+    assert {**theta, "mode": "eb"}.items() <= eb_theta.items()
+    assert (eb_theta["used"], eb_theta["reason"]) == ("fixed", "too_few_loci")
+    assert len(record.warnings) == 1 and "too_few_loci" in record.warnings[0]
 
 
 def test_run_ignores_the_number_of_threads_in_the_hash(tmp_path, mini, synth_m0):
