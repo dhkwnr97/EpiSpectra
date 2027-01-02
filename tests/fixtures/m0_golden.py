@@ -1,10 +1,12 @@
 """Seeded random inputs of the M0 golden tests.
 
 The inputs are built from code, so only the outputs are stored (``m0_golden/``); the
-digest of each input file is stored with them. ``make_m0_goldens.py`` writes them.
+digest of each input is stored with them (see ``input_digest``). ``make_m0_goldens.py``
+writes them.
 """
 
 import gzip
+import hashlib
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -240,6 +242,18 @@ def write_input(case: Case, directory: Path, genome: RefGenome, lifter: Lifter) 
     path = directory / f"sumstats.{suffix}"
     path.write_bytes(data)
     return path
+
+
+def input_digest(path: Path) -> str:
+    """The SHA-256 of an input file; of the text inside it if it is gzip-compressed.
+
+    The compressed bytes are not the same everywhere: the gzip header names the operating
+    system, and the deflate stream is up to the zlib build.
+    """
+    data = path.read_bytes()
+    if path.suffix == ".gz":
+        data = gzip.decompress(data)
+    return hashlib.sha256(data).hexdigest()
 
 
 def make_reference(directory: Path) -> tuple[RefGenome, Lifter]:

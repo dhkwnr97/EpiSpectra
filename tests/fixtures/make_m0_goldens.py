@@ -4,7 +4,6 @@
 come from ``src/epispectra/m0/harmonize.py`` of commit 13f1b98, read with ``git show``.
 """
 
-import hashlib
 import json
 import subprocess
 import sys
@@ -17,6 +16,7 @@ from tests.fixtures.m0_golden import (
     CASES,
     GOLDEN_DIR,
     input_config,
+    input_digest,
     make_reference,
     missing_chromosome_error_genome,
     typed,
@@ -73,7 +73,7 @@ def main() -> None:
                     compression_level=22,
                 )
             meta[name] = {
-                "input_sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
+                "input_sha256": input_digest(path),
                 "counts": counts,
             }
             print(name, {kind: table.height for kind, table in tables.items()}, counts["out"])

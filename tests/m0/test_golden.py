@@ -4,7 +4,6 @@ Integers, strings, booleans and lists are exactly equal, floats to 1e-12 relativ
 with nulls and NaN in the same places. See ``tests/fixtures/make_m0_goldens.py``.
 """
 
-import hashlib
 import json
 import logging
 from pathlib import Path
@@ -26,6 +25,7 @@ from tests.fixtures.m0_golden import (
     CASES,
     GOLDEN_DIR,
     input_config,
+    input_digest,
     make_reference,
     missing_chromosome_error_genome,
     typed,
@@ -57,7 +57,7 @@ def assert_same(table: pl.DataFrame, golden: str) -> None:
 
 def _input(name: str, directory: Path, reference: Reference) -> tuple[InputConfig, Path]:
     path = write_input(CASES[name], directory, *reference)
-    digest = hashlib.sha256(path.read_bytes()).hexdigest()
+    digest = input_digest(path)
     assert digest == META[name]["input_sha256"], "the generator no longer makes the golden input"
     return input_config(CASES[name], path), path
 
