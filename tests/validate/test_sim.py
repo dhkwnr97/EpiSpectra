@@ -4,6 +4,8 @@
 # pyright: reportMissingParameterType=false, reportUnknownParameterType=false
 
 import math
+import weakref
+from collections.abc import Sequence
 from functools import partial
 from pathlib import Path
 
@@ -13,9 +15,10 @@ import pytest
 
 from epispectra.core.abf import approx_variance, log_abf
 from epispectra.core.posterior import log_posterior, prior_score
-from epispectra.core.theta import ANNOTATIONS, prespecified_theta
+from epispectra.core.theta import ANNOTATIONS, LOCAL, prespecified_theta
 from epispectra.validate import sim
 from epispectra.validate.metrics import calibration_table
+from epispectra.validate.report import InputLoader
 from epispectra.validate.sim import (
     choose_n,
     load_windows,
@@ -163,7 +166,7 @@ def test_load_windows_refuses_a_broken_file(tmp_path, change, message):
     arrays = {"g": g, "maf": maf} | ({} if change == "no_chrom" else {"chrom": np.array("chr1")})
     np.savez(tmp_path / "w.npz", **arrays)  # pyright: ignore[reportArgumentType]
     with pytest.raises(ValueError, match=message):
-        load_windows(tmp_path)
+        list(load_windows(tmp_path))  # a file is read when its window is asked for
 
 
 def test_load_windows_needs_files(tmp_path):
@@ -222,3 +225,67 @@ def test_a6_keeps_loci_without_a_confident_variant_in_the_bootstrap():
     expected = cluster_bootstrap(frame.with_columns(locus=pl.col("rep")), stat, "locus")
     result = sim.a6_verdict(frame)
     assert (result["difference"], result["ci_low"], result["ci_high"]) == pytest.approx(tuple(expected), abs=1e-12)
+
+
+def test_windows_are_read_one_at_a_time_and_not_kept(tmp_path, monkeypatch):
+    for i in range(6):
+        _write_npz(tmp_path / f"w{i}.npz", synthetic_genotypes(200, 30, seed=i))
+    matrices: list[weakref.ref[np.ndarray]] = []
+    real = sim._read_window  # pyright: ignore[reportPrivateUsage]
+
+    def watched(path, data):
+        assert not [r for r in matrices if r() is not None], "an earlier window is still alive"
+        window = real(path, data)
+        matrices.append(weakref.ref(window.x))
+        return window
+
+    monkeypatch.setattr(sim, "_read_window", watched)
+    windows = load_windows(tmp_path)
+    assert isinstance(windows, Sequence) and len(windows) == 6 and not matrices
+    theta = prespecified_theta()
+    res = run_condition("S1", windows, reps=2, n_gwas=100_000, theta=theta, w=0.0225, seed=1)
+    choose_n(windows, theta, 0.0225, 1, grid=(1_000, 100_000), min_top=5)
+    monkeypatch.setattr(sim, "MIN_TOP", 5)
+    monkeypatch.setattr(sim, "EB_N_BOOT", 3)
+    sim.run_v2(tmp_path, InputLoader(), theta)
+    assert len(matrices) > 30 and not [r for r in matrices if r() is not None]
+    # The same as with a plain list, in the sorted order of the file names.
+    monkeypatch.setattr(sim, "_read_window", real)
+    plain = list(windows)
+    assert [w.id for w in plain] == [f"w{i}" for i in range(6)]
+    assert [windows[-1].id, *(w.id for w in windows[1:3])] == ["w5", "w1", "w2"]
+    assert res.equals(run_condition("S1", plain, reps=2, n_gwas=100_000, theta=theta, w=0.0225, seed=1))
+
+
+def test_s2_local_weights_are_near_zero_and_those_of_s1_are_not():
+    windows = synthetic_windows(200, n=300, m=40, seed=12)
+    theta = prespecified_theta()
+    n_loci = len(windows) * sim.REPS
+    # With every causal variant known, the standard error of a weight at 0 is about
+    # 1 / sqrt(loci * variance of the annotation). Three of them are the tolerance:
+    # ctx_active is Uniform(0.5, 1) with probability 0.2, the other two are Bernoulli.
+    variance = np.array([0.2 * (0.75**2 + 0.25 / 12) - 0.15**2, 0.1 * 0.9, 0.01 * 0.99])
+    tolerance = 3 / np.sqrt(n_loci * variance)  # 0.31, 0.32, 0.95
+    tables = {
+        cond: sim.local_weights(
+            sim.simulated_loci(cond, windows, sim.REPS, 1_000_000, theta, 0.0225, seed=12)[1], theta
+        )
+        for cond in ("S1", "S2")
+    }
+    s2, s1 = tables["S2"], tables["S1"]
+    assert s2["annotation"].to_list() == list(LOCAL) and s2["n_loci"].to_list() == [n_loci] * 3
+    assert np.all(np.abs(s2["estimate"].to_numpy()) < tolerance)
+    ctx_s1, coding_s1 = s1["estimate"][0], s1["estimate"][2]
+    assert ctx_s1 > tolerance[0] and coding_s1 > tolerance[2]  # the test can tell them apart
+
+
+def test_simulated_loci_gives_the_batch_of_the_same_simulation():
+    windows = synthetic_windows(2, n=300, m=30, seed=5)
+    theta = prespecified_theta()
+    table, batch = sim.simulated_loci("S2", windows, 3, 50_000, theta, 0.0225, seed=9)
+    assert table.equals(run_condition("S2", windows, reps=3, n_gwas=50_000, theta=theta, w=0.0225, seed=9))
+    assert batch.names == LOCAL and batch.offsets.tolist() == list(range(0, 181, 30))
+    rng = np.random.default_rng(np.random.SeedSequence([9, 1, 1, 2]))
+    assert np.array_equal(batch.a[150:], synthetic_annotations(30, rng)[:, :3])
+    bf = log_abf(table["z"].to_numpy()[150:], approx_variance(50_000, windows[1].maf, "quantitative"), 0.0225)
+    assert np.array_equal(batch.log_bf[150:], bf)

@@ -6,19 +6,21 @@ analysed with the functions of the pipeline: ``approx_variance``, ``log_abf``,
 are random numbers, not AlphaGenome values.
 """
 
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Literal
+from typing import Literal, overload
 
 import numpy as np
 import polars as pl
 from numpy.typing import NDArray
 from scipy.stats import norm
 
+from epispectra.config import PriorConfig
 from epispectra.core.abf import approx_variance, default_w, log_abf
+from epispectra.core.eb import LocusBatch, bootstrap_theta, fit_theta, start_offsets
 from epispectra.core.posterior import log_posterior, prior_score
-from epispectra.core.theta import ANNOTATIONS, Theta
+from epispectra.core.theta import ANNOTATIONS, LOCAL, Theta
 from epispectra.validate.metrics import PIP_BINS, calibration_table, cluster_bootstrap
 from epispectra.validate.report import InputLoader, ItemResult
 
@@ -32,6 +34,7 @@ MIN_TOP = 200
 TOP_PIP = PIP_BINS[-2]  # 0.9
 A6_MARGIN = -0.05
 A6_MAX_DROPPED = 0.05
+EB_N_BOOT = 200  # refits of the local weights on the S2 loci, as in mode "eb"
 _SIGNIFICANT_Z = float(norm.isf(5e-8 / 2))  # |z| of p = 5e-8
 
 
@@ -60,24 +63,55 @@ def _read_window(path: Path, data: "np.lib.npyio.NpzFile") -> Window:
     return Window(id=path.stem, x=x, maf=maf)
 
 
-def read_windows(npz_dir: Path, loader: InputLoader) -> list[Window]:
+class LazyWindows(Sequence[Window]):
+    """The windows of ``.npz`` files, read anew at every access and not kept.
+
+    One window of a real panel is some tens of MB, all of them several GB. A caller that
+    keeps none holds one at a time.
+    """
+
+    def __init__(self, paths: Sequence[Path]) -> None:
+        self._paths = tuple(paths)
+
+    def __len__(self) -> int:
+        return len(self._paths)
+
+    @overload
+    def __getitem__(self, index: int) -> Window: ...
+    @overload
+    def __getitem__(self, index: slice) -> "LazyWindows": ...
+    def __getitem__(self, index: int | slice) -> "Window | LazyWindows":
+        if isinstance(index, slice):
+            return LazyWindows(self._paths[index])
+        path = self._paths[index]
+        with np.load(path, allow_pickle=False) as data:
+            return _read_window(path, data)
+
+    def __iter__(self) -> Iterator[Window]:
+        # Not the inherited one, which holds the last window while it reads the next.
+        for i in range(len(self)):
+            yield self[i]
+
+
+def read_windows(npz_dir: Path, loader: InputLoader) -> LazyWindows:
     """The windows of ``npz_dir`` that ``loader`` allows, in the order of their file names.
 
-    Only the ``chrom`` entry of a file is read before the loader has allowed it.
+    Only the ``chrom`` entry of a file is read before the loader has allowed it, and the
+    genotypes only when the window is asked for.
     """
-    windows: list[Window] = []
+    allowed: list[Path] = []
     for path in sorted(npz_dir.glob("*.npz")):
         with np.load(path, allow_pickle=False) as data:
             if "chrom" not in data.files:
                 raise ValueError(f"{path.name}: the entry chrom is missing")
             if loader.allows(str(data["chrom"])):
-                windows.append(_read_window(path, data))
-    if not windows:
+                allowed.append(path)
+    if not allowed:
         raise ValueError(f"no window to simulate on in {npz_dir.name}")
-    return windows
+    return LazyWindows(allowed)
 
 
-def load_windows(npz_dir: Path) -> list[Window]:
+def load_windows(npz_dir: Path) -> Sequence[Window]:
     """The windows of ``npz_dir``, without those of chr8 and chr22."""
     return read_windows(npz_dir, InputLoader())
 
@@ -123,9 +157,11 @@ def _simulate_locus(
     rng: np.random.Generator,
     bg_h2: float,
     n_causal_probs: tuple[float, ...],
-) -> dict[str, NDArray[np.generic]]:
+) -> tuple[dict[str, NDArray[np.generic]], NDArray[np.float64], NDArray[np.float64]]:
+    """The rows of one locus, its log Bayes factors and its local annotations."""
     m = window.maf.size
-    s = prior_score(synthetic_annotations(m, rng), theta.vector())
+    annotations = synthetic_annotations(m, rng)
+    s = prior_score(annotations, theta.vector())
     flat = np.zeros(m)
     prior = np.exp(log_posterior(flat, s)[0])  # no data: the prior itself
     prior /= prior.sum()
@@ -141,13 +177,14 @@ def _simulate_locus(
     log_bf = log_abf(z, approx_variance(n_gwas, window.maf, "quantitative"), w)
     is_causal = np.zeros(m, dtype=np.bool_)
     is_causal[causal] = True
-    return {
+    columns: dict[str, NDArray[np.generic]] = {
         "variant": np.arange(m),
         "causal": is_causal,
         "z": z,
         "pip_uniform": np.exp(log_posterior(log_bf, flat)[0]),
         "pip_prior": np.exp(log_posterior(log_bf, s)[0]),
     }
+    return columns, log_bf, annotations[:, [ANNOTATIONS.index(name) for name in LOCAL]]
 
 
 def run_condition(
@@ -168,30 +205,90 @@ def run_condition(
     polygenic background of total variance ``bg_h2`` per window. The generator of a locus
     follows from ``(seed, condition, window index, replicate)`` alone.
     """
+    return _simulate(cond, windows, reps, n_gwas, theta, w, seed, bg_h2, n_causal_probs, None)
+
+
+def _simulate(
+    cond: Condition,
+    windows: Sequence[Window],
+    reps: int,
+    n_gwas: int,
+    theta: Theta,
+    w: float,
+    seed: int,
+    bg_h2: float,
+    n_causal_probs: tuple[float, ...],
+    local: list[tuple[NDArray[np.float64], NDArray[np.float64]]] | None,
+) -> pl.DataFrame:
+    """``run_condition``; ``local`` collects ``(log_bf, annotations)`` of every locus."""
     index = CONDITIONS.index(cond)
-    tables: list[pl.DataFrame] = []
-    for i, window in enumerate(windows):
-        loci = [
-            _simulate_locus(
-                cond,
-                window,
-                n_gwas,
-                theta,
-                w,
-                np.random.default_rng(np.random.SeedSequence([seed, index, i, rep])),
-                bg_h2,
-                n_causal_probs,
+
+    def window_table(i: int, window: Window) -> pl.DataFrame:
+        # A function of its own, so that nothing keeps the window when the next is read.
+        loci: list[dict[str, NDArray[np.generic]]] = []
+        for rep in range(reps):
+            rng = np.random.default_rng(np.random.SeedSequence([seed, index, i, rep]))
+            columns, log_bf, annotations = _simulate_locus(
+                cond, window, n_gwas, theta, w, rng, bg_h2, n_causal_probs
             )
-            for rep in range(reps)
-        ]
-        columns = {name: np.concatenate([locus[name] for locus in loci]) for name in loci[0]}
-        table = pl.DataFrame({"rep": np.repeat(np.arange(reps), window.maf.size), **columns})
-        tables.append(
-            table.select(
-                pl.lit(cond).alias("condition"), pl.lit(window.id).alias("window"), pl.all()
-            )
+            loci.append(columns)
+            if local is not None:
+                local.append((log_bf, annotations))
+        merged = {name: np.concatenate([locus[name] for locus in loci]) for name in loci[0]}
+        table = pl.DataFrame({"rep": np.repeat(np.arange(reps), window.maf.size), **merged})
+        return table.select(
+            pl.lit(cond).alias("condition"), pl.lit(window.id).alias("window"), pl.all()
         )
-    return pl.concat(tables)
+
+    return pl.concat([window_table(i, windows[i]) for i in range(len(windows))])
+
+
+def simulated_loci(
+    cond: Condition,
+    windows: Sequence[Window],
+    reps: int,
+    n_gwas: int,
+    theta: Theta,
+    w: float,
+    seed: int,
+) -> tuple[pl.DataFrame, LocusBatch]:
+    """The table of ``run_condition`` and, of the same loci, the batch of the local weights."""
+    local: list[tuple[NDArray[np.float64], NDArray[np.float64]]] = []
+    table = _simulate(cond, windows, reps, n_gwas, theta, w, seed, 1e-4, (0.5, 0.3, 0.2), local)
+    batch = LocusBatch(
+        log_bf=np.concatenate([log_bf for log_bf, _ in local]),
+        a=np.concatenate([a for _, a in local]),
+        offsets=start_offsets(np.array([log_bf.size for log_bf, _ in local], dtype=np.int64)),
+        names=LOCAL,
+    )
+    return table, batch
+
+
+def local_weights(batch: LocusBatch, theta: Theta) -> pl.DataFrame:
+    """The local prior weights estimated from the loci, with their bootstrap intervals.
+
+    The functions, starting points, ridge penalty and number of refits are those of the
+    local step of mode "eb" (``m5/estimate.py``).
+    """
+    starts = (dict.fromkeys(LOCAL, 0.0), {name: theta.values[name] for name in LOCAL})
+    ridge = PriorConfig().ridge_lambda
+    fit = fit_theta(batch, LOCAL, {}, starts, ridge)
+    refits = bootstrap_theta(batch, LOCAL, {}, starts, ridge, EB_N_BOOT, SEED)
+    low, high = np.quantile(refits, (0.025, 0.975), axis=0)
+    estimate = [fit.theta[name] for name in LOCAL]
+    return pl.DataFrame(
+        {
+            "annotation": list(LOCAL),
+            "estimate": estimate,
+            "ci_low": low,
+            "ci_high": high,
+            "interval_contains_zero": (low <= 0) & (high >= 0),
+            "n_loci": [batch.n_loci] * len(LOCAL),
+            "n_boot": [EB_N_BOOT] * len(LOCAL),
+            "converged": [fit.converged] * len(LOCAL),
+            "multiple_optima": [fit.multiple_optima] * len(LOCAL),
+        }
+    )
 
 
 def _search_n(
@@ -321,13 +418,14 @@ def _a5_verdict(table: pl.DataFrame) -> dict[str, object]:
 
 
 def run_v2(windows_dir: Path, loader: InputLoader, theta: Theta) -> ItemResult:
-    """The three conditions at the chosen N, their calibration tables and A5 and A6."""
+    """The three conditions at the chosen N, their tables and A5 and A6."""
     windows = read_windows(windows_dir, loader)
     w = default_w("quantitative")
     n_gwas, counts, s1 = _search_n(windows, theta, w, SEED, N_GRID, MIN_TOP)
     n_loci = REPS * len(windows)
-    sizes = [window.maf.size for window in windows]
-    samples = sorted({window.x.shape[0] for window in windows})
+    shapes = [windows[i].x.shape for i in range(len(windows))]
+    sizes = [m for _, m in shapes]
+    samples = sorted({n for n, _ in shapes})
     settings = {
         "windows": len(windows),
         "loci per condition": f"{n_loci} ({REPS} per window)"
@@ -353,9 +451,18 @@ def run_v2(windows_dir: Path, loader: InputLoader, theta: Theta) -> ItemResult:
         }
     )
     for cond in CONDITIONS:
-        res = s1 if cond == "S1" else run_condition(cond, windows, REPS, n_gwas, theta, w, SEED)
+        weights = None
+        if cond == "S1":
+            res = s1
+        elif cond == "S2":
+            res, batch = simulated_loci(cond, windows, REPS, n_gwas, theta, w, SEED)
+            weights = local_weights(batch, theta)  # the prior is wrong here: back to 0?
+        else:
+            res = run_condition(cond, windows, REPS, n_gwas, theta, w, SEED)
         table = _calibration_tables(res)
         result.sections[f"v2_{cond}_calibration"] = table
+        if weights is not None:
+            result.sections["v2_S2_eb_local"] = weights
         if cond == "S1":
             result.acceptance["A5"] = _a5_verdict(table)
         if cond == "S3":

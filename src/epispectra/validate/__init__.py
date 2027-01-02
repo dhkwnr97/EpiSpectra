@@ -38,7 +38,7 @@ class _Section(BaseModel):
 
 
 class PreRegistrationSpec(_Section):
-    record: Path  # states the SHA-256 of the two files, each on the line that names it
+    record: Path  # its format is described in design/v2/validation/validate.yaml
     theta_frozen: Path
     ag_transform: Path
 
@@ -93,11 +93,14 @@ class PreRegistration:
 
 
 def _file_hash(path: Path) -> str | None:
-    return hashlib.sha256(path.read_bytes()).hexdigest() if path.is_file() else None
+    """SHA-256 of the file with CRLF as LF, so that a Windows checkout gives the same value."""
+    if not path.is_file():
+        return None
+    return hashlib.sha256(path.read_bytes().replace(b"\r\n", b"\n")).hexdigest()
 
 
 def _recorded_hash(text: str, name: str, record: Path) -> str | None:
-    """The SHA-256 that the record states on the lines that name the file."""
+    """The SHA-256 of the file in the record; its format is described in validate.yaml."""
     found = {
         value.lower() for line in text.splitlines() if name in line for value in _HASH.findall(line)
     }
@@ -161,13 +164,18 @@ def _items(which: str) -> list[str]:
 
 
 def _git_commit() -> str:
+    """The commit of the repository of the current directory, and whether it has changes."""
+
+    def git(*arguments: str) -> str:
+        done = subprocess.run(["git", *arguments], capture_output=True, check=True)
+        return done.stdout.decode("utf-8", "replace").strip()
+
     try:
-        done = subprocess.run(
-            ["git", "rev-parse", "HEAD"], capture_output=True, text=True, check=True
-        )
+        commit = git("rev-parse", "HEAD")
+        dirty = git("status", "--porcelain")
     except (OSError, subprocess.CalledProcessError):
-        return "unknown"
-    return done.stdout.strip()
+        return "not available"
+    return f"{commit} (uncommitted changes)" if dirty else commit
 
 
 def _theta(path: Path) -> Theta:
@@ -214,6 +222,7 @@ def run_validation(
         )
     theta = _theta(spec.pre_registration.theta_frozen)
     loader = InputLoader()
+    commit = _git_commit()  # before the hold-out log is written, which changes the tree
     used = "not read (chr8 and chr22 are dropped from every input)"
     # With a violation nothing of the hold-out is read or recorded: only the header is written.
     refused = holdout and registered.status == "violated"
@@ -235,7 +244,8 @@ def run_validation(
         used += f"; reason: {' '.join(reason.split())}" if reason else ""
 
     header = {
-        "git commit": _git_commit(),
+        "git commit": commit,
+        "hash rule": "SHA-256 of the file with line endings normalised to LF",
         "theta_frozen.json SHA-256": registered.theta_sha256 or "file not found",
         "ag_transform.json SHA-256": registered.transform_sha256 or "file not found",
         "pre-registered values": registered.describe(),

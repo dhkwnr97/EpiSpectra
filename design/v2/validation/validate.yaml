@@ -1,6 +1,9 @@
 # Inputs of `epispectra validate`. Relative paths are read from the directory the command runs in.
 pre_registration:  # the values fixed before the first validation (plan Task 22)
-  record: design/v2/measurements/decisions.md  # states each file's SHA-256 on a line that names the file
+  # Format of the record, a text or Markdown file: the hash of a file is the 64-digit hex value on a
+  # line that names the file (theta_frozen.json, ag_transform.json). One value per file: two
+  # different values are an error. It is the SHA-256 of the file with line endings normalised to LF.
+  record: design/v2/measurements/decisions.md  # the record of the two hashes, in the format above
   theta_frozen: design/v2/panel/theta_frozen.json  # prior weights; written by Task 22
   ag_transform: design/v2/bundle/ag_transform.json  # placeholder: the ag_transform.json of the bundle
 v2:  # calibration on simulated loci

@@ -5,6 +5,7 @@
 import hashlib
 import importlib
 import shutil
+import subprocess
 from pathlib import Path
 
 import numpy as np
@@ -232,3 +233,76 @@ def test_the_committed_spec_template_is_valid_and_commented():
     for line in text.splitlines():
         if ":" in line and not line.lstrip().startswith("#"):
             assert "#" in line, line
+
+
+def _header(key: str) -> str:
+    (line,) = [line for line in _report().splitlines() if line.startswith(f"- {key}: ")]
+    return line.removeprefix(f"- {key}: ")
+
+
+def test_line_endings_do_not_change_the_hash(work):
+    content = Path("theta_frozen.json").read_bytes()
+    assert b"\r" not in content and content.count(b"\n") > 1
+    lf = _sha("theta_frozen.json")
+    _record(theta=lf, transform=_sha("ag_transform.json"))
+    spec = ValidationSpec.model_validate(yaml.safe_load(Path("spec.yaml").read_text()))
+    Path("theta_frozen.json").write_bytes(content.replace(b"\n", b"\r\n"))
+    Path("ag_transform.json").write_bytes(Path("ag_transform.json").read_bytes().replace(b"\n", b"\r\n"))
+    checked = check_pre_registration(spec)
+    assert (checked.status, checked.theta_sha256) == ("matches", lf)
+    assert _validate().exit_code == 0
+    assert _header("hash rule") == "SHA-256 of the file with line endings normalised to LF"
+    assert _header("theta_frozen.json SHA-256") == lf
+
+
+def _git(*arguments: str) -> str:
+    identity = ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false"]
+    done = subprocess.run(["git", *identity, *arguments], capture_output=True, text=True, check=True)
+    return done.stdout.strip()
+
+
+def test_header_without_a_repository(work, monkeypatch):
+    monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(work.parent))
+    assert _validate().exit_code == 0
+    assert _header("git commit") == "not available"
+
+
+def test_header_without_git(work, monkeypatch):
+    def no_git(*a, **k):
+        raise FileNotFoundError("git")
+
+    monkeypatch.setattr(subprocess, "run", no_git)
+    assert _validate().exit_code == 0
+    assert _header("git commit") == "not available"
+
+
+def test_header_says_whether_the_tree_is_dirty(work):
+    _record(theta=_sha("theta_frozen.json"), transform=_sha("ag_transform.json"))
+    Path(".gitignore").write_text("out/\nwindows/\n", encoding="utf-8")
+    Path("design/v2/measurements/keep").write_text("", encoding="utf-8")
+    _git("init", "-q")
+    _git("add", "-A")
+    _git("commit", "-qm", "inputs")
+    commit = _git("rev-parse", "HEAD")
+    assert _validate().exit_code == 0
+    assert _header("git commit") == commit
+    # The log that this run writes does not make the code that ran dirty.
+    assert _validate("--holdout").exit_code == 0
+    assert _header("git commit") == commit
+    Path("spec.yaml").write_text(Path("spec.yaml").read_text() + "\n", encoding="utf-8")
+    assert _validate().exit_code == 0
+    assert _header("git commit") == f"{commit} (uncommitted changes)"
+
+
+def test_s2_local_weights_are_reported(work):
+    assert _validate().exit_code == 0
+    table = pl.read_csv("out/v2_S2_eb_local.tsv", separator="\t")
+    assert table["annotation"].to_list() == ["ctx_active", "e2g_linked", "coding_splice"]
+    assert table["n_loci"].to_list() == [600] * 3 and table["n_boot"].to_list() == [200] * 3
+    for row in table.iter_rows(named=True):
+        assert row["ci_low"] <= row["estimate"] <= row["ci_high"]
+        assert row["interval_contains_zero"] == (row["ci_low"] <= 0 <= row["ci_high"])
+    text = _report()
+    assert text.index("## v2_S2_calibration") < text.index("## v2_S2_eb_local") < text.index("## v2_S3_calibration")
+    acceptance = pl.read_csv("out/acceptance.tsv", separator="\t", infer_schema_length=0)
+    assert set(acceptance["criterion"]) == {"A5", "A6"}  # no verdict on the weights
