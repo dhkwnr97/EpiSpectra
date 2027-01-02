@@ -55,7 +55,8 @@ _ROWS_BESIDE_CONTEXT = 50  # rows a variant can have from the other rules, gener
 
 _BATCH = 500  # variants per cache read and per backend request
 _TOP = 20
-_STRONG = 0.99
+# TF-binding tracks of every biosample are stored from this absolute quantile.
+STRONG_STORE_QUANTILE = 0.99
 
 # The rules that store a track, in the order in which ``selected_by`` names them.
 _RULES = ("context", "tf_strong", "top20", "top_output")
@@ -265,7 +266,7 @@ def select_tracks(
     vs: VariantScores,
     tt: TrackTable,
     in_context: NDArray[np.bool_],
-    strong: float = _STRONG,
+    strong: float = STRONG_STORE_QUANTILE,
     *,
     store_context: bool = True,
 ) -> pl.DataFrame:
@@ -465,7 +466,7 @@ def run_lookup(
         )
     ids: list[str] = candidates["variant_id"].unique(maintain_order=True).to_list()
     position = {variant_id: i for i, variant_id in enumerate(ids)}
-    layout = _Layout(tracks, in_context, _STRONG, store_context)
+    layout = _Layout(tracks, in_context, STRONG_STORE_QUANTILE, store_context)
     kept = _Collected(len(ids), backend, layout, transform)
     misfits = _Misfits(layout, on_misfit)
     allowed = len(ids) * max_fail_frac
