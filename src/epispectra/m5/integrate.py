@@ -372,7 +372,8 @@ def _integrate_susie(
         in_cs=in_set[at],
         in_cs_uniform=in_cs_uniform[chosen[order]],
         close_competitor=competitor,
-        prior_dominated=prior_dominated(alpha, flat[main, at]),
+        # With no kept effect every PIP is 0, and there is no posterior to judge.
+        prior_dominated=prior_dominated(alpha, flat[main, at]) & bool(kept.size),
         residual=float(residual),
         cs_size_uniform=int(in_cs_uniform.sum()),
         top_uniform=window.first + int(uniform_order[0]),

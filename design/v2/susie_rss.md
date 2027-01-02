@@ -136,8 +136,12 @@ alpha under equal prior weights is `softmax(lbf)`:
 - `prior_changed_top`: for some effect with a signal, the variant with the largest alpha is
   not the one with the largest log Bayes factor.
 
-The card of a variant of such a locus shows no uniform-prior PIP and rank (`stat.pip_uniform`
-and `stat.rank_uniform` are null).
+Both are false on a locus where no effect has a signal.
+
+The card of a variant of a SuSiE locus shows no uniform-prior values: the four cells of that
+column read `not computed`, and `stat.pip_uniform`, `stat.rank_uniform`,
+`stat.in_cs95_uniform` and `stat.cs95_size_uniform` are null. The locus report keeps them and
+heads the column of its candidate table `Uniform PIP (single signal)`.
 
 The flag `close_competitor` compares variants of the same effect.
 

@@ -39,14 +39,14 @@ Rule of this class: {{ rules[card.mechanism_class] }} Thresholds: a strong effec
 | --- | --- | --- |
 | PIP | {{ stat.pip | pip }} | {{ 'not computed' if susie else (stat.pip_uniform | pip) }} |
 | Rank | {{ stat.rank | whole }} | {{ 'not computed' if susie else (stat.rank_uniform | whole) }} |
-| In the {{ stat.credible_level | percent }} credible set | {{ stat.in_cs95 | yes_no }} | {{ stat.in_cs95_uniform | yes_no }} |
-| Variants in the credible set | {{ stat.cs95_size | whole }} | {{ stat.cs95_size_uniform | whole }} |
+| In the {{ stat.credible_level | percent }} credible set | {{ stat.in_cs95 | yes_no }} | {{ 'not computed' if susie else (stat.in_cs95_uniform | yes_no) }} |
+| Variants in the credible set | {{ stat.cs95_size | whole }} | {{ 'not computed' if susie else (stat.cs95_size_uniform | whole) }} |
+
 {% if susie %}
-
 The uniform-prior values are single-signal values and are not shown for a locus fitted with several signals.
-{% endif %}
-
+{% else %}
 The values with the prior are computed among the candidates of the locus, the uniform ones among all variants of its window.
+{% endif %}
 {% if susie %}
 
 This locus was fitted with SuSiE for several signals: the PIP combines the effects, and the credible set is the union of their sets.

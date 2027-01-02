@@ -26,7 +26,7 @@ This locus was fitted with SuSiE for several signals. A PIP combines the effects
 
 ## Candidates
 
-| Rank | Variant | PIP | Uniform PIP | Log BF |{% for name in annotations %} {{ name }} |{% endfor %} Mechanism class | First gene |{% if susie %} Effect |{% endif %}
+| Rank | Variant | PIP | Uniform PIP{% if susie %} (single signal){% endif %} | Log BF |{% for name in annotations %} {{ name }} |{% endfor %} Mechanism class | First gene |{% if susie %} Effect |{% endif %}
 
 | --- | --- | --- | --- | --- |{% for name in annotations %} --- |{% endfor %} --- | --- |{% if susie %} --- |{% endif %}
 

@@ -21,7 +21,7 @@ from epispectra.m0.refseq import RefGenome
 from epispectra.m1.susie_path import AlignedLocus
 from epispectra.m2 import lookup
 from epispectra.m2.fake import FakeBackend, FakeLiveBackend
-from epispectra.m5.integrate import assemble_annotations, integrate
+from epispectra.m5.integrate import IntegrateOutputs, assemble_annotations, integrate
 from epispectra.m6.mechanism import FLAGS
 from epispectra.pipeline import RunContext, UsageError, dry_run_report, run_pipeline
 from epispectra.schemas import M5_EFFECTS, M5_LOCI, M5_LOCI_SUSIE, M5_POSTERIOR
@@ -208,6 +208,12 @@ def test_a_locus_without_an_ld_file(cfg: Config, abf_cfg: Config, standin: None,
     assert _OTHER not in _table(run_dir, "m5_effects")["locus_id"].to_list()
     report = (run_dir / "reports" / f"{_OTHER}.md").read_text(encoding="utf-8")
     assert "ld_missing: No LD matrix covered this locus, so a single signal was assumed." in report
+    assert "| Uniform PIP |" in report and "(single signal)" not in report
+    cards = list((run_dir / "cards" / _OTHER).glob("*.json"))
+    assert cards
+    for path in cards:
+        stat = json.loads(path.read_text(encoding="utf-8"))["stat"]
+        _assert_uniform_values_shown(stat, path.with_suffix(".md").read_text(encoding="utf-8"))
     record = json.loads((run_dir / "stages" / "m1_pass1.json").read_text(encoding="utf-8"))
     assert any(_OTHER in warning for warning in record["warnings"])
 
@@ -377,6 +383,9 @@ def test_the_report_tables_have_one_line_per_row(cfg: Config, abf_cfg: Config, s
         lines = (run_dir / "reports" / f"{_ONE}.md").read_text(encoding="utf-8").splitlines()
         header = next(i for i, line in enumerate(lines) if line.startswith("| Rank |"))
         columns = lines[header].count("|")
+        # U24: on a SuSiE locus the column names what it is.
+        several = (run_dir / "m5_effects.parquet").exists()
+        assert ("| Uniform PIP (single signal) |" if several else "| Uniform PIP |") in lines[header]
         table = lines[header : header + 2 + _locus(run_dir, "m5_posterior", _ONE).height]
         assert [line.count("|") for line in table] == [columns] * len(table)
 
@@ -387,6 +396,13 @@ _LINE = (
     "The uniform-prior values are single-signal values and are not shown for a locus fitted "
     "with several signals."
 )
+
+
+def _assert_uniform_values_shown(stat: dict[str, object], markdown: str) -> None:
+    for name in ("pip_uniform", "rank_uniform", "in_cs95_uniform", "cs95_size_uniform"):
+        assert stat[name] is not None, name
+    assert "not computed" not in markdown and _LINE not in markdown
+    assert "the uniform ones among all variants of its window." in markdown
 
 
 def test_a_second_signal_is_not_prior_dominated(cfg: Config, standin: None, backend: None):
@@ -400,9 +416,12 @@ def test_a_second_signal_is_not_prior_dominated(cfg: Config, standin: None, back
     assert _locus(run_dir, "m5_loci", _TWO)["prior_changed_top"].to_list() == [False]
 
 
-def test_a_variant_that_leads_its_effect_only_through_the_prior(
-    cfg: Config, monkeypatch: pytest.MonkeyPatch
-):
+def _integrate_with_a_prior_led_variant(
+    cfg: Config, monkeypatch: pytest.MonkeyPatch, lbf_of_two: tuple[float, float], kept: bool,
+    weight: float,
+) -> tuple[IntegrateOutputs, list[str]]:
+    """``integrate`` on one locus where only the second variant has a prior term and the
+    first effect has the log Bayes factors ``lbf_of_two`` at the first two variants."""
     offline = with_patch(cfg, sequence={"backend": "none"})
     run_dir = run_pipeline(offline, dry_run=True)
     variants = _locus(run_dir, "m1_variants", _ONE).with_columns(is_candidate=pl.lit(True))
@@ -414,14 +433,15 @@ def test_a_variant_that_leads_its_effect_only_through_the_prior(
         coding_splice=(pl.int_range(pl.len()) == 1).cast(pl.Float64),
     )
     theta = uniform_theta()
-    theta = dataclasses.replace(theta, values=theta.values | {"coding_splice": 5.0})
+    theta = dataclasses.replace(theta, values=theta.values | {"coding_splice": weight})
 
     def fit(z: np.ndarray, r: np.ndarray, n: int, weights: np.ndarray, effects: int, **more: bool):
         lbf = np.zeros((effects, size))
-        lbf[0, 0], lbf[0, 1] = 10.0, 6.0  # variant 1 leads only with its 5 nats of prior
+        lbf[0, 0], lbf[0, 1] = lbf_of_two
         log_alpha = lbf + np.log(weights)
         alpha = np.exp(log_alpha - np.asarray(logsumexp(log_alpha, axis=1, keepdims=True)))
-        return bridge.SusieFit(lbf, alpha, np.eye(effects)[0], True, None)
+        prior_var = np.eye(effects)[0] if kept else np.zeros(effects)
+        return bridge.SusieFit(lbf, alpha, prior_var, True, None)
 
     monkeypatch.setattr(bridge, "susie_rss", fit)
     aligned = AlignedLocus(
@@ -439,11 +459,30 @@ def test_a_variant_that_leads_its_effect_only_through_the_prior(
         local=local,
         susie=lambda locus_id, rows: aligned,
     )
+    return made, ids
+
+
+def test_a_variant_that_leads_its_effect_only_through_the_prior(
+    cfg: Config, monkeypatch: pytest.MonkeyPatch
+):
+    # Variant 1 leads only with its 5 nats of prior.
+    made, ids = _integrate_with_a_prior_led_variant(cfg, monkeypatch, (10.0, 6.0), True, 5.0)
     top = made.posterior.filter(pl.col("rank") == 1).row(0, named=True)
     assert top["variant_id"] == ids[1] and top["alpha"] >= 0.5
     assert "prior_dominated" in top["flags"]
     assert made.posterior.filter(pl.col("flags").list.contains("prior_dominated")).height == 1
     assert made.loci["prior_changed_top"].to_list() == [True]
+
+
+def test_a_locus_without_a_kept_effect_is_never_prior_dominated(
+    cfg: Config, monkeypatch: pytest.MonkeyPatch
+):
+    # As susieR leaves an effect without a signal: no Bayes factors, so alpha is the prior.
+    made, ids = _integrate_with_a_prior_led_variant(cfg, monkeypatch, (0.0, 0.0), False, 10.0)
+    top = made.posterior.filter(pl.col("rank") == 1).row(0, named=True)
+    assert top["variant_id"] == ids[1] and top["alpha"] >= 0.5 and top["pip"] == 0
+    assert not made.posterior.filter(pl.col("flags").list.contains("prior_dominated")).height
+    assert made.loci["prior_changed_top"].to_list() == [False]
 
 
 def test_the_card_of_a_susie_locus_shows_no_uniform_pip_and_rank(
@@ -453,17 +492,18 @@ def test_the_card_of_a_susie_locus_shows_no_uniform_pip_and_rank(
     run_dir = run_pipeline(cfg)
     card, text = _card(run_dir, _causal(run_dir, _TWO, 820_000)["variant_id"][0])
     stat = card["stat"]
-    assert stat["pip_uniform"] is None and stat["rank_uniform"] is None  # pyright: ignore[reportIndexIssue]
-    rows = {line.split("|")[1].strip(): line for line in text.splitlines() if line.startswith("| ")}
-    assert rows["PIP"].endswith("| not computed |") and rows["Rank"].endswith("| not computed |")
-    assert _LINE in text.splitlines()
+    for name in ("pip_uniform", "rank_uniform", "in_cs95_uniform", "cs95_size_uniform"):
+        assert stat[name] is None, name  # pyright: ignore[reportIndexIssue]
+    section = text.split("## 1. Statistical evidence")[1].split("## 2.")[0].splitlines()
+    table = [line for line in section if line.startswith("| ") and "---" not in line][1:]
+    assert len(table) == 4 and all(line.endswith("| not computed |") for line in table)
+    # No other sentence speaks of uniform values.
+    assert [line for line in section if "uniform" in line and not line.startswith("|")] == [_LINE]
 
     abf = run_pipeline(abf_cfg)
     for path in (abf / "cards").rglob("*.json"):
         stat = json.loads(path.read_text(encoding="utf-8"))["stat"]
-        assert stat["pip_uniform"] is not None and stat["rank_uniform"] is not None
-        markdown = path.with_suffix(".md").read_text(encoding="utf-8")
-        assert "not computed" not in markdown and _LINE not in markdown
+        _assert_uniform_values_shown(stat, path.with_suffix(".md").read_text(encoding="utf-8"))
 
 
 # ---- U19: a file with mixed strands ----

@@ -299,9 +299,9 @@ def _stat(
         "rank": own["rank"],
         "rank_uniform": None if several else own["rank_uniform"],
         "cs95_size": locus["cs95_size"],
-        "cs95_size_uniform": locus["cs95_size_uniform"],
+        "cs95_size_uniform": None if several else locus["cs95_size_uniform"],
         "in_cs95": own["in_cs95"],
-        "in_cs95_uniform": own["in_cs95_uniform"],
+        "in_cs95_uniform": None if several else own["in_cs95_uniform"],
     }
 
 
