@@ -25,10 +25,17 @@ def select_candidates(
     The set is the credible set of ``alpha_pass1`` at level ``coverage``, cut to the
     ``max_per_locus`` variants with the largest ``alpha_pass1`` (ties go to the lower
     index). With the cap in force the covered mass is below ``coverage``.
+
+    ``alpha_pass1`` may have one row for each of several effects of the locus,
+    ``(effects, n)``: the set is then the union of the credible sets of the rows, and the
+    cap keeps the variants with the largest ``alpha_pass1`` over the rows.
     """
-    mask = credible_set(alpha_pass1, coverage)
+    rows = np.atleast_2d(alpha_pass1)
+    mask = np.zeros(rows.shape[1], dtype=np.bool_)
+    for row in rows:
+        mask |= credible_set(row, coverage)
     if int(mask.sum()) > max_per_locus:
-        order = np.argsort(-alpha_pass1, kind="stable")
+        order = np.argsort(-rows.max(axis=0), kind="stable")
         mask[order[max_per_locus:]] = False
     return mask
 

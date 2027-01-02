@@ -37,11 +37,16 @@ import json
 import shutil
 import subprocess
 import tempfile
+from collections.abc import Sequence
+from dataclasses import dataclass
+from importlib import resources
 from pathlib import Path
+from typing import Any, cast
 
 import numpy as np
 import numpy.typing as npt
 import polars as pl
+from numpy.typing import NDArray
 
 from epispectra.susie.schema import FineMapResult
 from epispectra.util.logging import get_logger
@@ -289,3 +294,117 @@ def finemap_result_to_dataframe(result: FineMapResult) -> pl.DataFrame:
         "fallback_used": [result.fallback_used] * n,
     }
     return pl.DataFrame(cols)
+
+
+# The bridge of the v2 path ``finemap.method: susie_rss``. The classes above are v1 code.
+
+_R_SCRIPT = "fit_susie_rss.R"
+_NEEDS = (
+    "the susie_rss path needs R and its packages susieR and jsonlite "
+    '(in R: install.packages(c("susieR", "jsonlite")))'
+)
+_ERROR_TAIL = 2000  # characters of R's error output that an error shows
+_WRITE_ROWS = 1024  # rows of the LD matrix that are converted and written at a time
+
+
+class SusieError(RuntimeError):
+    """R or susieR is missing, or the fit failed."""
+
+
+@dataclass(frozen=True)
+class SusieFit:
+    """What ``susieR::susie_rss`` returns of one locus; L effects over m variants."""
+
+    lbf: NDArray[np.float64]  # (L, m), ``lbf_variable``
+    alpha: NDArray[np.float64]  # (L, m), as susieR gives it
+    prior_var: NDArray[np.float64]  # (L,), ``V``
+    converged: bool
+    ld_z_lambda: float | None  # ``estimate_s_rss``, the mismatch of the LD matrix and z
+    version: str | None = None  # of susieR
+
+
+def _r_command() -> list[str]:
+    """``Rscript --vanilla`` and the script of this package."""
+    rscript = shutil.which("Rscript")
+    if rscript is None:
+        raise SusieError(f"Rscript is not on the PATH: install R; {_NEEDS}")
+    # The package is installed as files, so this is the path of the script itself.
+    script = resources.files("epispectra.susie") / _R_SCRIPT
+    return [rscript, "--vanilla", str(script)]
+
+
+def susie_rss(
+    z: NDArray[Any],
+    r: NDArray[Any],
+    n: int,
+    prior_weights: NDArray[Any],
+    n_effects: int = 10,
+    *,
+    command: Sequence[str] | None = None,
+    timeout_s: float = 3600.0,
+) -> SusieFit:
+    """Run ``susieR::susie_rss(z, R, n, L, prior_weights)``; every other argument is default.
+
+    ``r`` is the m by m correlation matrix of the variants of ``z``; ``L`` is
+    ``n_effects``, but no more than m. ``command`` is what is run, ``Rscript`` with the
+    script of this package by default; it gets one further argument, a directory that holds
+    ``input.json`` and the matrix ``r.bin`` and in which it writes ``output.json``,
+    ``alpha.bin`` and ``lbf.bin``. Matrices are raw little-endian float64, row by row.
+
+    ``SusieError`` if R or a package is missing, if the program fails or if it takes longer
+    than ``timeout_s`` seconds.
+    """
+    m = z.size
+    if r.shape != (m, m) or prior_weights.shape != (m,):
+        raise ValueError(
+            f"z ({m}), r {r.shape} and prior_weights {prior_weights.shape} do not agree"
+        )
+    effects = min(n_effects, m)
+    argv = list(command) if command is not None else _r_command()
+    with tempfile.TemporaryDirectory(prefix="epispectra-susie-") as directory:
+        work = Path(directory)
+        request = {
+            "z": z.tolist(),
+            "prior_weights": prior_weights.tolist(),
+            "n": int(n),
+            "L": effects,
+            "m": m,
+        }
+        (work / "input.json").write_text(json.dumps(request, allow_nan=False), encoding="utf-8")
+        with (work / "r.bin").open("wb") as handle:
+            for start in range(0, m, _WRITE_ROWS):
+                handle.write(r[start : start + _WRITE_ROWS].astype("<f8").tobytes())
+        try:
+            done = subprocess.run(
+                [*argv, str(work)],
+                capture_output=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=timeout_s,
+                check=False,
+            )
+        except subprocess.TimeoutExpired as error:
+            raise SusieError(f"susie_rss did not finish within {timeout_s} s") from error
+        except OSError as error:
+            raise SusieError(f"cannot run {argv[0]}: {error}; {_NEEDS}") from error
+        tail = done.stderr[-_ERROR_TAIL:].strip()
+        if done.returncode != 0:
+            raise SusieError(f"susie_rss failed with exit code {done.returncode}:\n{tail}")
+        try:
+            output = json.loads((work / "output.json").read_text(encoding="utf-8"))
+            alpha, lbf = (
+                np.fromfile(work / name, dtype="<f8").astype(np.float64).reshape(effects, m)
+                for name in ("alpha.bin", "lbf.bin")
+            )
+            prior_var = np.asarray(output["V"], dtype=np.float64).reshape(effects)
+            mismatch = output["ld_z_lambda"]
+            return SusieFit(
+                lbf=lbf,
+                alpha=alpha,
+                prior_var=prior_var,
+                converged=bool(output["converged"]),
+                ld_z_lambda=None if mismatch is None else float(cast(float, mismatch)),
+                version=str(output["version"]),
+            )
+        except (OSError, ValueError, KeyError, TypeError) as error:
+            raise SusieError(f"susie_rss gave no result that can be read: {error}\n{tail}") from error

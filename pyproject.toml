@@ -98,4 +98,5 @@ markers = [
     "slow: tests that take > 10s",
     "live: tests that call external services; excluded in CI",
     "perf: performance and resource measurements; excluded in CI",
+    "susie: runs R with susieR and jsonlite; skipped without them; excluded in CI",
 ]

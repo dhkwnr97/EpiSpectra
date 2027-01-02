@@ -1,0 +1,80 @@
+"""A stand-in for ``susieR::susie_rss``, and a locus with two signals, for tests without R.
+
+``standin_susie_rss`` is a minimal iterative Bayesian stepwise selection on (z, R, n) with
+the signature of ``epispectra.susie.bridge.susie_rss``. It is not susieR: the prior variance
+of an effect comes from a grid, and an effect with too little evidence gets a prior
+variance of 0.
+"""
+
+import numpy as np
+from numpy.typing import NDArray
+from scipy.signal import lfilter
+from scipy.special import logsumexp
+
+from epispectra.susie.bridge import SusieFit
+
+_VARIANCES = np.logspace(-6, 0, 61)
+# The log Bayes factor of a whole effect, in nats, below which it has no signal.
+_MIN_EVIDENCE = 3.0
+_ITERATIONS = 100
+
+
+def standin_susie_rss(
+    z: NDArray[np.float64],
+    r: NDArray[np.float32],
+    n: int,
+    prior_weights: NDArray[np.float64],
+    n_effects: int = 10,
+) -> SusieFit:
+    m = z.size
+    effects = min(n_effects, m)
+    log_prior = np.log(prior_weights / prior_weights.sum())
+    z = z * np.sqrt((n - 1) / (z**2 + n - 2))
+    xty = np.sqrt(n - 1) * z
+    correlation = r.astype(np.float64)
+    s2 = 1.0 / (n - 1)
+    effect_means = np.zeros((effects, m))
+    lbf = np.zeros((effects, m))
+    alpha = np.zeros((effects, m))
+    variance = np.zeros(effects)
+    converged = False
+    for _ in range(_ITERATIONS):
+        before = alpha.copy()
+        for e in range(effects):
+            others = effect_means.sum(axis=0) - effect_means[e]
+            betahat = (xty - (n - 1) * (correlation @ others)) / (n - 1)
+            grid = -0.5 * np.log1p(_VARIANCES / s2)[:, None] + 0.5 * betahat**2 / s2 * (
+                _VARIANCES / (_VARIANCES + s2)
+            )[:, None]
+            evidence = np.asarray(logsumexp(grid + log_prior, axis=1), dtype=np.float64)
+            best = int(np.argmax(evidence))
+            found = evidence[best] >= _MIN_EVIDENCE
+            variance[e] = _VARIANCES[best] if found else 0.0
+            lbf[e] = grid[best] if found else 0.0
+            weighted = lbf[e] + log_prior
+            alpha[e] = np.exp(weighted - logsumexp(weighted))
+            effect_means[e] = alpha[e] * variance[e] / (variance[e] + s2) * betahat
+        if np.abs(alpha - before).max() < 1e-8:
+            converged = True
+            break
+    return SusieFit(lbf.copy(), alpha.copy(), variance.copy(), converged, 0.0)
+
+
+def two_signal_locus(
+    n: int, m: int, seed: int
+) -> tuple[NDArray[np.float64], NDArray[np.float64], NDArray[np.int64]]:
+    """``(x, z, causal)``: standardized variants, marginal z and two causal columns.
+
+    Neighbouring columns of ``x`` have a correlation near 0.5, and the two causal ones,
+    far apart, nearly none. Each explains about 1.5% of the variance of the trait.
+    """
+    rng = np.random.default_rng(seed)
+    noise = rng.standard_normal((n, m))
+    noise[:, 1:] *= np.sqrt(1.0 - 0.5**2)
+    x = np.asarray(lfilter([1.0], [1.0, -0.5], noise, axis=1))
+    x = (x - x.mean(axis=0)) / x.std(axis=0)
+    causal = np.array([m // 4, 3 * m // 4])
+    y = 0.125 * x[:, causal].sum(axis=1) + rng.standard_normal(n)
+    correlation = x.T @ (y - y.mean()) / (n * y.std())
+    z = correlation * np.sqrt((n - 2) / (1.0 - correlation**2))
+    return x, z, causal
