@@ -77,8 +77,18 @@ A locus takes the single-signal path, with the flags `ld_missing` and
 `single_signal_assumed`, when its file is missing, when its lead variant is not covered, or
 when more than 10% of the variants of its window are not covered. A variant is not covered
 if the file lacks it or if its effect direction is unknown (`ea_is_alt` null or the M0 flag
-`direction_unknown`). Variants with the M0 flag `direction_ambiguous` are used with the
-allele that M0 chose.
+`direction_unknown`).
+
+### Palindromic variants and mixed strands
+
+With an LD matrix the sign of z matters. M0 marks every palindromic variant (A/T, C/G)
+`direction_ambiguous`. They stay in the fit with the allele that M0 chose: leaving them out
+would remove about one variant in seven and send most loci to the single-signal path. M0
+cannot tell the strand of such a variant from its alleles. When any variant of the run matched
+the reference only on the other strand, the file may mix strands, and the run gives one
+warning in `m1_pass1` with that count: "The sign of palindromic variants can be wrong in a
+file with mixed strands; see ld_z_lambda." A wrong sign can produce a false signal, so
+check `ld_z_lambda`, or turn the file to one strand before the run.
 
 ## What the path does
 
@@ -116,10 +126,18 @@ the variant. For a locus fitted by SuSiE:
 `effect` is null on the single-signal path and where no effect has a signal. In the latter
 case `pip` is 0, and the other terms are those of the effect with the largest alpha.
 
-Columns derived from the uniform posterior (`top_variant_uniform`, `cs95_size_uniform`,
-`prior_changed_top`, the flag `prior_dominated`) assume one signal. On a locus with several
-signals a variant of a second signal can carry `prior_dominated`, and `prior_changed_top`
-can be true, although the prior changed nothing.
+The columns `alpha_uniform`, `in_cs95_uniform`, `cs95_size_uniform` and
+`top_variant_uniform` assume one signal. The comparison "without the prior" of a SuSiE
+locus does not use them. It is made inside an effect, with the fit held fixed, where the
+alpha under equal prior weights is `softmax(lbf)`:
+
+- `prior_dominated`: the variant has an alpha of at least 0.5 in its effect, and under
+  equal prior weights less than 0.05.
+- `prior_changed_top`: for some effect with a signal, the variant with the largest alpha is
+  not the one with the largest log Bayes factor.
+
+The card of a variant of such a locus shows no uniform-prior PIP and rank (`stat.pip_uniform`
+and `stat.rank_uniform` are null).
 
 The flag `close_competitor` compares variants of the same effect.
 
@@ -127,14 +145,15 @@ The flag `close_competitor` compares variants of the same effect.
 
 | Column | Value |
 | --- | --- |
-| `ld_z_lambda` | `susieR::estimate_s_rss`, the mismatch of the LD matrix and z; 0 is consistent |
+| `ld_z_lambda` | `susieR::estimate_s_rss`, the mismatch of the LD matrix and z, computed in the second fit; 0 is consistent |
 | `alpha_outside_max` | The largest share of an effect's alpha, in the second fit, outside the candidates |
 | `n_effects` | Effects with a signal |
 | `n_no_ld`, `n_no_direction` | Window variants that were not covered |
 | `alpha_max_abs_diff` | Largest difference between the alpha in the tables and susieR's |
 
 `excluded_mass_bound` of a SuSiE locus equals `alpha_outside_max`, and above 0.05 the locus
-has `coverage_low`. With no effect with a signal both are 0, which says nothing. `cs95_size`
+has `coverage_low`. With no effect with a signal both are null. (`m1_loci.parquet` keeps the
+bound of the single-signal rule that chose the candidates of such a locus.) `cs95_size`
 counts the candidates in the union of the credible sets. `w_stable` and `theta_stable` are
 null, and `w_sensitive` and `theta_sensitive` are not evaluated.
 

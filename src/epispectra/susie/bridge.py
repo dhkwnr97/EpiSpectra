@@ -319,7 +319,7 @@ class SusieFit:
     alpha: NDArray[np.float64]  # (L, m), as susieR gives it
     prior_var: NDArray[np.float64]  # (L,), ``V``
     converged: bool
-    ld_z_lambda: float | None  # ``estimate_s_rss``, the mismatch of the LD matrix and z
+    ld_z_lambda: float | None  # of ``estimate_s_rss``; None if not asked for
     version: str | None = None  # of susieR
 
 
@@ -340,13 +340,15 @@ def susie_rss(
     prior_weights: NDArray[Any],
     n_effects: int = 10,
     *,
+    mismatch: bool = False,
     command: Sequence[str] | None = None,
     timeout_s: float = 3600.0,
 ) -> SusieFit:
     """Run ``susieR::susie_rss(z, R, n, L, prior_weights)``; every other argument is default.
 
     ``r`` is the m by m correlation matrix of the variants of ``z``; ``L`` is
-    ``n_effects``, but no more than m. ``command`` is what is run, ``Rscript`` with the
+    ``n_effects``, but no more than m. With ``mismatch`` the script also computes
+    ``estimate_s_rss``, without which ``ld_z_lambda`` is None. ``command`` is what is run, ``Rscript`` with the
     script of this package by default; it gets one further argument, a directory that holds
     ``input.json`` and the matrix ``r.bin`` and in which it writes ``output.json``,
     ``alpha.bin`` and ``lbf.bin``. Matrices are raw little-endian float64, row by row.
@@ -369,6 +371,7 @@ def susie_rss(
             "n": int(n),
             "L": effects,
             "m": m,
+            "mismatch": mismatch,
         }
         (work / "input.json").write_text(json.dumps(request, allow_nan=False), encoding="utf-8")
         with (work / "r.bin").open("wb") as handle:
@@ -397,13 +400,13 @@ def susie_rss(
                 for name in ("alpha.bin", "lbf.bin")
             )
             prior_var = np.asarray(output["V"], dtype=np.float64).reshape(effects)
-            mismatch = output["ld_z_lambda"]
+            z_lambda = output["ld_z_lambda"]
             return SusieFit(
                 lbf=lbf,
                 alpha=alpha,
                 prior_var=prior_var,
                 converged=bool(output["converged"]),
-                ld_z_lambda=None if mismatch is None else float(cast(float, mismatch)),
+                ld_z_lambda=None if z_lambda is None else float(cast(float, z_lambda)),
                 version=str(output["version"]),
             )
         except (OSError, ValueError, KeyError, TypeError) as error:

@@ -157,7 +157,7 @@ def test_two_signals_in_low_ld(monkeypatch: pytest.MonkeyPatch):
 
 
 def _changed(change: float, version: str | None = None, constant: bool = False):
-    def fit(*args: object) -> SusieFit:
+    def fit(*args: object, **_: object) -> SusieFit:
         made = standin_susie_rss(*args)  # pyright: ignore[reportArgumentType]
         alpha = made.alpha
         if constant:  # as susieR releases after 0.12.35 compute it

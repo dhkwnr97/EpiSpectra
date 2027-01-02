@@ -24,6 +24,7 @@ from epispectra.core.abf import TraitType, default_w, log_abf
 from epispectra.core.candidates import coverage_for_budget, excluded_mass_bound, select_candidates
 from epispectra.core.posterior import log_posterior, prior_score
 from epispectra.core.theta import LOCAL, Theta
+from epispectra.m0.harmonize import count_strand_flipped
 from epispectra.m1.loci import LOCI_COLUMNS, assign_variants, define_loci
 from epispectra.m1.susie_path import (
     AlignedLocus,
@@ -344,6 +345,20 @@ def _check_sample_sizes(window: pl.DataFrame, slices: dict[str, slice], n_total:
             )
 
 
+def _warn_of_mixed_strands(ctx: RunContext, m0: pl.DataFrame, warnings: list[str]) -> None:
+    """With LD the sign of z matters, and M0 cannot check it for a palindromic variant."""
+    flipped = count_strand_flipped(m0)
+    if not flipped:
+        return
+    warning = (
+        f"{flipped} variants of the run matched the reference only on the other strand. "
+        "The sign of palindromic variants can be wrong in a file with mixed strands; "
+        "see ld_z_lambda."
+    )
+    ctx.log.warning("%s: %s", PASS1_STAGE, warning)
+    warnings.append(warning)
+
+
 def made_by_dry_run(ctx: RunContext) -> bool:
     """Whether the record of pass 1 says that a dry run of the susie_rss path made it."""
     path = ctx.path(f"stages/{PASS1_STAGE}.json")
@@ -394,7 +409,9 @@ def run_pass1(ctx: RunContext) -> StageRecord:
     warnings: list[str] = []
     susie, counts = None, dict[str, int]()
     if ctx.cfg.finemap.method == "susie_rss":
-        window = window_statistics(bf, ctx.read("m0_variants.parquet", M0_VARIANTS))
+        m0 = ctx.read("m0_variants.parquet", M0_VARIANTS)
+        _warn_of_mixed_strands(ctx, m0, warnings)
+        window = window_statistics(bf, m0)
         _check_sample_sizes(window, locus_slices(bf), ctx.cfg.input.n_total)
         if ctx.dry_run:
             counts["dry_run"] = 1

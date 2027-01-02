@@ -56,6 +56,7 @@ from epispectra.m1.finemap import (
 from epispectra.m1.susie_path import (
     AlignedLocus,
     effect_credible_sets,
+    effect_ledger,
     fit_locus,
     ld_inputs,
     pip_from_alpha,
@@ -189,11 +190,13 @@ class _LocusResult:
     residual: float  # the largest error of the ledger and of the sum of alpha
     cs_size_uniform: int
     top_uniform: int  # row of the window table
-    bound: float
+    bound: float | None  # None for a SuSiE locus without a kept effect
     uniform_outside: float
     w_stable: bool | None  # None for a locus fitted with SuSiE
     theta_stable: bool | None
     susie: "_SusieResult | None" = None
+    # None: whether the top variant of the locus differs from ``top_uniform``.
+    prior_changed_top: bool | None = None
 
 
 @dataclass(frozen=True)
@@ -290,7 +293,7 @@ def _integrate_susie(
             f"locus {locus_id}: {int((at < 0).sum())} candidates are not covered by the LD "
             "file, which has changed since pass 1: run m1_pass1 again"
         )
-    fit = fit_locus(aligned, score[aligned.rows], locus_id)
+    fit = fit_locus(aligned, score[aligned.rows], locus_id, mismatch=True)
     alphas = np.exp(fit.log_alpha)
     kept = np.flatnonzero(fit.keep)
     sets = effect_credible_sets(alphas[kept], aligned.r, level)
@@ -320,7 +323,12 @@ def _integrate_susie(
     uniform_order, in_cs_uniform = uniform_credible_set(window.alpha_uniform, window.id_rank, level)
     # Over the kept effects, what lies outside the candidates of the window.
     outside = ~window.is_candidate[aligned.rows]
-    m_out = float(max((alphas[e][outside].sum() for e in kept), default=0.0))
+    m_out = float(max(alphas[e][outside].sum() for e in kept)) if kept.size else None
+    # "Without the prior" is judged inside an effect, with the fit held fixed: under equal
+    # prior weights its alpha is the softmax of its log Bayes factors.
+    flat = np.exp(effect_ledger(fit.lbf, np.zeros(aligned.rows.size))[0])
+    ids = window.id_rank[aligned.rows]
+    changed = any(_by_rank(fit.log_alpha[e], ids)[0] != _by_rank(fit.lbf[e], ids)[0] for e in kept)
     identity = np.abs(log_bf + contrib.sum(axis=1) - log_z - log_alpha).max(initial=0.0)
     residual = np.maximum(identity, np.abs(alphas.sum(axis=1) - 1.0).max())
 
@@ -364,7 +372,7 @@ def _integrate_susie(
         in_cs=in_set[at],
         in_cs_uniform=in_cs_uniform[chosen[order]],
         close_competitor=competitor,
-        prior_dominated=prior_dominated(pip, window.alpha_uniform[chosen[order]]),
+        prior_dominated=prior_dominated(alpha, flat[main, at]),
         residual=float(residual),
         cs_size_uniform=int(in_cs_uniform.sum()),
         top_uniform=window.first + int(uniform_order[0]),
@@ -373,6 +381,7 @@ def _integrate_susie(
         w_stable=None,
         theta_stable=None,
         susie=_SusieResult(effect, pl.concat(parts), columns, fit.converged),
+        prior_changed_top=changed,
     )
 
 
@@ -512,7 +521,7 @@ def _posterior_table(
 def _locus_flags(result: _LocusResult, lowered: bool, susie_run: bool) -> list[str]:
     single = result.susie is None
     present = {
-        "coverage_low": result.bound > COVERAGE_LOW,
+        "coverage_low": result.bound is not None and result.bound > COVERAGE_LOW,
         "coverage_lowered": lowered,
         "ld_missing": susie_run and single,
         "single_signal_assumed": single,
@@ -544,7 +553,14 @@ def _loci_table(
         pl.Series("cs95_size_uniform", [r.cs_size_uniform for r in results], dtype=pl.UInt32),
         top.alias("top_variant"),
         top_uniform.alias("top_variant_uniform"),
-        (top != top_uniform).alias("prior_changed_top"),
+        pl.Series(
+            "prior_changed_top",
+            [
+                differs if r.prior_changed_top is None else r.prior_changed_top
+                for r, differs in zip(results, (top != top_uniform).to_list(), strict=True)
+            ],
+            dtype=pl.Boolean,
+        ),
         pl.Series("w_stable", [r.w_stable for r in results], dtype=pl.Boolean),
         pl.Series("theta_stable", [r.theta_stable for r in results], dtype=pl.Boolean),
         pl.Series(

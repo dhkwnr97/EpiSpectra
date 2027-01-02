@@ -4,6 +4,7 @@ R is not needed: ``standin_susie_rss`` takes the place of the bridge, and the te
 the LD files, as identity matrices, from the tables of a dry run.
 """
 
+import dataclasses
 import json
 import logging
 from pathlib import Path
@@ -12,11 +13,15 @@ from typing import NoReturn
 import numpy as np
 import polars as pl
 import pytest
+from scipy.special import logsumexp
 
 from epispectra.config import Config
+from epispectra.core.theta import uniform_theta
 from epispectra.m0.refseq import RefGenome
+from epispectra.m1.susie_path import AlignedLocus
 from epispectra.m2 import lookup
 from epispectra.m2.fake import FakeBackend, FakeLiveBackend
+from epispectra.m5.integrate import assemble_annotations, integrate
 from epispectra.m6.mechanism import FLAGS
 from epispectra.pipeline import RunContext, UsageError, dry_run_report, run_pipeline
 from epispectra.schemas import M5_EFFECTS, M5_LOCI, M5_LOCI_SUSIE, M5_POSTERIOR
@@ -227,7 +232,11 @@ def test_a_locus_where_no_effect_is_found(
     run_dir = run_pipeline(weak)
     locus = _table(run_dir, "m5_loci").row(0, named=True)
     assert locus["n_effects"] == 0 and locus["cs95_size"] == 0
-    assert locus["alpha_outside_max"] == 0.0 and locus["n_candidates"] > 0
+    # U21: with no effect there is no share outside the candidates to report.
+    assert locus["alpha_outside_max"] is None and locus["excluded_mass_bound"] is None
+    assert "coverage_low" not in locus["flags"] and locus["n_candidates"] > 0
+    report = (run_dir / "reports" / f"{locus['locus_id']}.md").read_text(encoding="utf-8")
+    assert "mass outside the candidates: No data." in report
     posterior = _table(run_dir, "m5_posterior")
     assert (posterior["pip"] == 0).all() and posterior["effect"].null_count() == posterior.height
     assert _identity(posterior) <= 1e-9
@@ -267,9 +276,9 @@ def test_the_sample_size_of_a_locus_is_the_median_else_n_total(
 ):
     seen: list[int] = []
 
-    def fit(z: np.ndarray, r: np.ndarray, n: int, weights: np.ndarray, effects: int):
+    def fit(z: np.ndarray, r: np.ndarray, n: int, weights: np.ndarray, effects: int, **more: bool):
         seen.append(n)
-        return standin_susie_rss(z, r, n, weights, effects)
+        return standin_susie_rss(z, r, n, weights, effects, **more)
 
     monkeypatch.setattr(bridge, "susie_rss", fit)
     table = pl.read_csv(cfg.input.sumstats, separator="\t")
@@ -326,9 +335,9 @@ def test_m5_refuses_the_candidates_of_a_dry_run(cfg: Config, standin: None):
 def test_resume_sees_a_changed_ld_file(cfg: Config, monkeypatch: pytest.MonkeyPatch, backend: None):
     calls: list[int] = []
 
-    def fit(z: np.ndarray, r: np.ndarray, n: int, weights: np.ndarray, effects: int):
+    def fit(z: np.ndarray, r: np.ndarray, n: int, weights: np.ndarray, effects: int, **more: bool):
         calls.append(z.size)
-        return standin_susie_rss(z, r, n, weights, effects)
+        return standin_susie_rss(z, r, n, weights, effects, **more)
 
     monkeypatch.setattr(bridge, "susie_rss", fit)
     _with_ld(cfg)
@@ -370,6 +379,148 @@ def test_the_report_tables_have_one_line_per_row(cfg: Config, abf_cfg: Config, s
         columns = lines[header].count("|")
         table = lines[header : header + 2 + _locus(run_dir, "m5_posterior", _ONE).height]
         assert [line.count("|") for line in table] == [columns] * len(table)
+
+
+# ---- U18: "without the prior" inside an effect ----
+
+_LINE = (
+    "The uniform-prior values are single-signal values and are not shown for a locus fitted "
+    "with several signals."
+)
+
+
+def test_a_second_signal_is_not_prior_dominated(cfg: Config, standin: None, backend: None):
+    flat = with_patch(cfg, prior={"mode": "uniform"})  # every prior term is 0
+    _with_ld(flat)
+    run_dir = run_pipeline(flat)
+    causal = _causal(run_dir, _TWO, 800_000, 820_000)
+    # One of the two has next to no uniform single-signal posterior.
+    assert causal["alpha_uniform"].min() < 0.05 and causal["alpha"].min() >= 0.5  # pyright: ignore[reportOperatorIssue]
+    assert not any("prior_dominated" in flags for flags in causal["flags"].to_list())
+    assert _locus(run_dir, "m5_loci", _TWO)["prior_changed_top"].to_list() == [False]
+
+
+def test_a_variant_that_leads_its_effect_only_through_the_prior(
+    cfg: Config, monkeypatch: pytest.MonkeyPatch
+):
+    offline = with_patch(cfg, sequence={"backend": "none"})
+    run_dir = run_pipeline(offline, dry_run=True)
+    variants = _locus(run_dir, "m1_variants", _ONE).with_columns(is_candidate=pl.lit(True))
+    ids = variants["variant_id"].to_list()
+    size = len(ids)
+    local = pl.DataFrame({"variant_id": ids}).with_columns(
+        ctx_active=pl.lit(0.0),
+        e2g_linked=pl.lit(0.0),
+        coding_splice=(pl.int_range(pl.len()) == 1).cast(pl.Float64),
+    )
+    theta = uniform_theta()
+    theta = dataclasses.replace(theta, values=theta.values | {"coding_splice": 5.0})
+
+    def fit(z: np.ndarray, r: np.ndarray, n: int, weights: np.ndarray, effects: int, **more: bool):
+        lbf = np.zeros((effects, size))
+        lbf[0, 0], lbf[0, 1] = 10.0, 6.0  # variant 1 leads only with its 5 nats of prior
+        log_alpha = lbf + np.log(weights)
+        alpha = np.exp(log_alpha - np.asarray(logsumexp(log_alpha, axis=1, keepdims=True)))
+        return bridge.SusieFit(lbf, alpha, np.eye(effects)[0], True, None)
+
+    monkeypatch.setattr(bridge, "susie_rss", fit)
+    aligned = AlignedLocus(
+        rows=np.arange(size), z=np.zeros(size), r=np.eye(size, dtype=np.float32), n=1000,
+        n_no_ld=0, n_no_direction=0,
+    )
+    made = integrate(
+        variants,
+        _locus(run_dir, "m1_loci", _ONE),
+        _table(run_dir, "m0_variants"),
+        assemble_annotations(variants, local, None),
+        theta,
+        "fixed",
+        0.04,
+        local=local,
+        susie=lambda locus_id, rows: aligned,
+    )
+    top = made.posterior.filter(pl.col("rank") == 1).row(0, named=True)
+    assert top["variant_id"] == ids[1] and top["alpha"] >= 0.5
+    assert "prior_dominated" in top["flags"]
+    assert made.posterior.filter(pl.col("flags").list.contains("prior_dominated")).height == 1
+    assert made.loci["prior_changed_top"].to_list() == [True]
+
+
+def test_the_card_of_a_susie_locus_shows_no_uniform_pip_and_rank(
+    cfg: Config, abf_cfg: Config, standin: None, backend: None
+):
+    _with_ld(cfg)
+    run_dir = run_pipeline(cfg)
+    card, text = _card(run_dir, _causal(run_dir, _TWO, 820_000)["variant_id"][0])
+    stat = card["stat"]
+    assert stat["pip_uniform"] is None and stat["rank_uniform"] is None  # pyright: ignore[reportIndexIssue]
+    rows = {line.split("|")[1].strip(): line for line in text.splitlines() if line.startswith("| ")}
+    assert rows["PIP"].endswith("| not computed |") and rows["Rank"].endswith("| not computed |")
+    assert _LINE in text.splitlines()
+
+    abf = run_pipeline(abf_cfg)
+    for path in (abf / "cards").rglob("*.json"):
+        stat = json.loads(path.read_text(encoding="utf-8"))["stat"]
+        assert stat["pip_uniform"] is not None and stat["rank_uniform"] is not None
+        markdown = path.with_suffix(".md").read_text(encoding="utf-8")
+        assert "not computed" not in markdown and _LINE not in markdown
+
+
+# ---- U19: a file with mixed strands ----
+
+_STRANDS = (
+    "The sign of palindromic variants can be wrong in a file with mixed strands; see ld_z_lambda."
+)
+
+
+def _stage_warnings(run_dir: Path) -> list[str]:
+    records = (run_dir / "stages").glob("m[15]*.json")
+    return [w for p in records for w in json.loads(p.read_text(encoding="utf-8"))["warnings"]]
+
+
+def test_other_strand_matches_give_one_warning(cfg: Config, standin: None, backend: None):
+    table = pl.read_csv(cfg.input.sumstats, separator="\t")
+    # Write three rows that are not palindromic on the other strand.
+    complement = {"A": "T", "C": "G", "G": "C", "T": "A"}
+    pairs = list(zip(table["effect_allele"], table["other_allele"], strict=True))
+    turned = [i for i, (a, b) in enumerate(pairs) if complement.get(a) not in (None, b)][:3]
+    assert len(turned) == 3
+    for column in ("effect_allele", "other_allele"):
+        values = table[column].to_list()
+        for i in turned:
+            values[i] = complement[values[i]]
+        table = table.with_columns(pl.Series(column, values))
+    table.write_csv(cfg.input.sumstats, separator="\t")
+    _with_ld(cfg)
+    run_dir = run_pipeline(cfg)
+    found = [w for w in _stage_warnings(run_dir) if _STRANDS in w]
+    assert len(found) == 1 and found[0].startswith("3 variants of the run ")
+
+
+def test_without_other_strand_matches_there_is_no_warning(
+    cfg: Config, standin: None, backend: None
+):
+    _with_ld(cfg)
+    assert not any(_STRANDS in w for w in _stage_warnings(run_pipeline(cfg)))
+
+
+# ---- U20: the mismatch of LD and z is computed in fit 2 only ----
+
+
+def test_only_fit_2_asks_for_the_mismatch(
+    cfg: Config, backend: None, monkeypatch: pytest.MonkeyPatch
+):
+    asked: list[bool] = []
+
+    def fit(z: np.ndarray, r: np.ndarray, n: int, weights: np.ndarray, effects: int, **more: bool):
+        asked.append(more.get("mismatch", False))
+        return standin_susie_rss(z, r, n, weights, effects, **more)
+
+    monkeypatch.setattr(bridge, "susie_rss", fit)
+    _with_ld(cfg)
+    run_dir = run_pipeline(cfg)
+    assert asked == [False] * 3 + [True] * 3
+    assert _table(run_dir, "m5_loci")["ld_z_lambda"].to_list() == [0.0] * 3
 
 
 # ---- edges ----

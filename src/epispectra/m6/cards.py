@@ -280,6 +280,9 @@ def _stat(
     m0: Mapping[str, Any], own: Mapping[str, Any], locus: Mapping[str, Any]
 ) -> dict[str, Any]:
     z = m0["z"]
+    # The uniform-prior values are those of one signal, which do not compare with the
+    # values of a locus fitted with several.
+    several = locus.get("n_effects") is not None
     log_p = math.log(2) + float(norm.logsf(abs(z)))  # p itself underflows for a large z
     # Without a beta the sign of z tells the same, unless M0 had a p value only.
     beta = m0["beta"] if m0["beta"] is not None else z
@@ -292,9 +295,9 @@ def _stat(
         "trait_increasing_allele": trait_increasing_allele(m0["ref"], m0["alt"], known, beta),
         "log_bf": own["log_bf"],
         "pip": own["pip"],
-        "pip_uniform": own["alpha_uniform"],
+        "pip_uniform": None if several else own["alpha_uniform"],
         "rank": own["rank"],
-        "rank_uniform": own["rank_uniform"],
+        "rank_uniform": None if several else own["rank_uniform"],
         "cs95_size": locus["cs95_size"],
         "cs95_size_uniform": locus["cs95_size_uniform"],
         "in_cs95": own["in_cs95"],

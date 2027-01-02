@@ -2,7 +2,7 @@
 #
 #   Rscript --vanilla fit_susie_rss.R <directory>
 #
-# The directory holds input.json (z, prior_weights, n, L, m) and r.bin, the m by m LD
+# The directory holds input.json (z, prior_weights, n, L, m, mismatch) and r.bin, the m by m LD
 # matrix as little-endian float64. This script writes output.json (V, converged,
 # ld_z_lambda, version) and alpha.bin and lbf.bin, both L by m, row by row, as
 # little-endian float64. Every argument of susie_rss that is not named here keeps its
@@ -35,14 +35,17 @@ if (!identical(dim(fit$alpha), dim(fit$lbf_variable)) || ncol(fit$alpha) != m ||
   stop("susie_rss returned arrays of another shape than L by m")
 }
 
-# A diagnostic only: without it the fit still stands.
-lambda <- tryCatch(
-  as.numeric(susieR::estimate_s_rss(z = z, R = R, n = request$n)),
-  error = function(e) {
-    message("estimate_s_rss failed: ", conditionMessage(e))
-    NA_real_
-  }
-)
+# A diagnostic only, computed when asked for: without it the fit still stands.
+lambda <- NA_real_
+if (isTRUE(request$mismatch)) {
+  lambda <- tryCatch(
+    as.numeric(susieR::estimate_s_rss(z = z, R = R, n = request$n)),
+    error = function(e) {
+      message("estimate_s_rss failed: ", conditionMessage(e))
+      NA_real_
+    }
+  )
+}
 
 writeBin(as.numeric(t(fit$alpha)), file.path(here, "alpha.bin"), size = 8, endian = "little")
 writeBin(as.numeric(t(fit$lbf_variable)), file.path(here, "lbf.bin"), size = 8, endian = "little")

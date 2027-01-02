@@ -53,6 +53,6 @@ def test_uneven_prior_weights_give_the_alpha_of_the_installed_version():
         rows=np.arange(200), z=z, r=np.corrcoef(x.T).astype(np.float32), n=5000,
         n_no_ld=0, n_no_direction=0,
     )
-    fitted = fit_locus(locus, score, "two_signals")
+    fitted = fit_locus(locus, score, "two_signals", mismatch=True)
     assert fitted.keep.sum() >= 2 and fitted.ld_z_lambda is not None and fitted.ld_z_lambda < 0.05
     assert (pip_from_alpha(np.exp(fitted.log_alpha), fitted.keep)[causal] > 0.5).all()

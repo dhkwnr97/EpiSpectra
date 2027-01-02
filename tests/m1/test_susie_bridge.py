@@ -47,7 +47,7 @@ def test_the_files_of_the_exchange(tmp_path: Path):
     fit = susie_rss(z, r, 1234, weights, n_effects=2, command=_command(tmp_path, _PROGRAM))
 
     sent = json.loads((tmp_path / "input.json").read_text(encoding="utf-8"))
-    assert sent == {"z": z.tolist(), "prior_weights": weights.tolist(), "n": 1234, "L": 2, "m": 3}
+    assert sent == {"z": z.tolist(), "prior_weights": weights.tolist(), "n": 1234, "L": 2, "m": 3, "mismatch": False}
     # Raw little-endian float64, not JSON text.
     assert (tmp_path / "r.bin").read_bytes() == r.astype("<f8").tobytes()
     assert isinstance(fit, SusieFit)
@@ -56,6 +56,14 @@ def test_the_files_of_the_exchange(tmp_path: Path):
     assert fit.prior_var.tolist() == [0.5, 0.5] and fit.converged and fit.ld_z_lambda is None
     assert fit.version == "2.0.0"
     assert not Path((tmp_path / "workdir.txt").read_text(encoding="utf-8")).exists()
+
+
+def test_the_mismatch_is_asked_for(tmp_path: Path):
+    susie_rss(
+        np.zeros(2), np.eye(2), 100, np.full(2, 0.5), command=_command(tmp_path, _PROGRAM),
+        mismatch=True,
+    )
+    assert json.loads((tmp_path / "input.json").read_text(encoding="utf-8"))["mismatch"] is True
 
 
 def test_no_more_effects_than_variants(tmp_path: Path):

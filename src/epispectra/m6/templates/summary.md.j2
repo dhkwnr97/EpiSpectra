@@ -70,7 +70,7 @@ These are the weights that the posterior was computed with. A weight is added to
 Largest bound on the posterior mass outside the candidates of a locus: {{ diagnostics.max_bound | pip }}
 {% if susie_run %}
 
-{{ diagnostics.n_loci - diagnostics.n_single_signal }} of the loci {{ 'was' if diagnostics.n_loci - diagnostics.n_single_signal == 1 else 'were' }} fitted with SuSiE for several signals. The checks of W and of the prior weights are defined for a single signal and are made on the other loci only. For a SuSiE locus the bound is the largest share of an effect's posterior outside the candidates. Comparisons with the uniform prior assume a single signal on that side, so on a locus with several signals they also differ where the prior did nothing.
+{{ diagnostics.n_loci - diagnostics.n_single_signal }} of the loci {{ 'was' if diagnostics.n_loci - diagnostics.n_single_signal == 1 else 'were' }} fitted with SuSiE for several signals. The checks of W and of the prior weights are defined for a single signal and are made on the other loci only. For a SuSiE locus the bound is the largest share of an effect's posterior outside the candidates. Whether the prior dominates a variant of such a locus, or changes its top variant, is judged inside each effect, with the fit held fixed. A locus where no effect is found has no such bound. The uniform-prior credible set and top variant remain single-signal values.
 {% endif %}
 
 ## Flags of the cards

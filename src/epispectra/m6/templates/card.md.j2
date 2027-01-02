@@ -37,15 +37,19 @@ Rule of this class: {{ rules[card.mechanism_class] }} Thresholds: a strong effec
 
 | Measure | With the prior | Uniform prior |
 | --- | --- | --- |
-| PIP | {{ stat.pip | pip }} | {{ stat.pip_uniform | pip }} |
-| Rank | {{ stat.rank | whole }} | {{ stat.rank_uniform | whole }} |
+| PIP | {{ stat.pip | pip }} | {{ 'not computed' if susie else (stat.pip_uniform | pip) }} |
+| Rank | {{ stat.rank | whole }} | {{ 'not computed' if susie else (stat.rank_uniform | whole) }} |
 | In the {{ stat.credible_level | percent }} credible set | {{ stat.in_cs95 | yes_no }} | {{ stat.in_cs95_uniform | yes_no }} |
 | Variants in the credible set | {{ stat.cs95_size | whole }} | {{ stat.cs95_size_uniform | whole }} |
+{% if susie %}
+
+The uniform-prior values are single-signal values and are not shown for a locus fitted with several signals.
+{% endif %}
 
 The values with the prior are computed among the candidates of the locus, the uniform ones among all variants of its window.
 {% if susie %}
 
-This locus was fitted with SuSiE for several signals: the PIP combines the effects, and the credible set is the union of their sets. The uniform-prior values assume a single signal.
+This locus was fitted with SuSiE for several signals: the PIP combines the effects, and the credible set is the union of their sets.
 {% if card.ledger.effect is not given %}
 No effect with a signal was found at this locus, so every PIP is 0.
 {% endif %}

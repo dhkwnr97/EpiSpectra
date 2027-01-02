@@ -25,6 +25,8 @@ def standin_susie_rss(
     n: int,
     prior_weights: NDArray[np.float64],
     n_effects: int = 10,
+    *,
+    mismatch: bool = False,
 ) -> SusieFit:
     m = z.size
     effects = min(n_effects, m)
@@ -57,7 +59,7 @@ def standin_susie_rss(
         if np.abs(alpha - before).max() < 1e-8:
             converged = True
             break
-    return SusieFit(lbf.copy(), alpha.copy(), variance.copy(), converged, 0.0)
+    return SusieFit(lbf.copy(), alpha.copy(), variance.copy(), converged, 0.0 if mismatch else None)
 
 
 def two_signal_locus(

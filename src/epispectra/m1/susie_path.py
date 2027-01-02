@@ -265,14 +265,20 @@ def _adds_constant(version: str | None) -> bool:
     return parts > _LAST_EXACT_VERSION
 
 
-def fit_locus(locus: AlignedLocus, score: _Floats, locus_id: str) -> LocusFit:
+def fit_locus(
+    locus: AlignedLocus, score: _Floats, locus_id: str, *, mismatch: bool = False
+) -> LocusFit:
     """SuSiE on an aligned locus with prior weights proportional to ``exp(score)``.
+
+    ``ld_z_lambda`` is computed with ``mismatch`` only.
 
     ``RuntimeError`` if the posterior computed here from susieR's Bayes factors is not the
     one that susieR reports, by more than ``ALPHA_TOLERANCE``.
     """
     weights = np.exp(score - np.asarray(logsumexp(score), dtype=np.float64))
-    fit = bridge.susie_rss(locus.z, locus.r, locus.n, weights, N_EFFECTS)
+    fit = bridge.susie_rss(
+        locus.z, locus.r, locus.n, weights, N_EFFECTS, mismatch=mismatch
+    )
     log_alpha, log_z = effect_ledger(fit.lbf, score)
     as_susier = log_alpha
     if _adds_constant(fit.version):
