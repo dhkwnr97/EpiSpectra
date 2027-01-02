@@ -15,6 +15,7 @@ from epispectra.core.abf import log_abf
 from epispectra.core.candidates import select_candidates
 from epispectra.core.posterior import log_posterior
 from epispectra.m1.susie_path import (
+    ALPHA_TOLERANCE,
     AlignedLocus,
     LdCoverageError,
     align_to_ld,
@@ -27,7 +28,12 @@ from epispectra.m1.susie_path import (
 from epispectra.susie import bridge
 from epispectra.susie.bridge import SusieFit
 from tests.conftest import frame
-from tests.fixtures.susie_standin import standin_susie_rss, two_signal_locus
+from tests.fixtures.susie_standin import (
+    formula_gap,
+    standin_susie_rss,
+    two_signal_locus,
+    uneven_prior_locus,
+)
 
 
 def test_effect_ledger_identity():
@@ -195,6 +201,51 @@ def test_the_alpha_check_uses_the_formula_of_the_version(monkeypatch: pytest.Mon
     monkeypatch.setattr(bridge, "susie_rss", _changed(0.0, "0.12.35", constant=True))
     with pytest.raises(RuntimeError, match=r"0\.12\.35"):
         fit_locus(locus, score, "locus")
+
+
+def test_the_inputs_of_the_r_test_tell_the_formulas_apart(monkeypatch: pytest.MonkeyPatch):
+    x, z, causal, score = uneven_prior_locus()
+    locus = AlignedLocus(
+        rows=np.arange(200), z=z, r=np.corrcoef(x.T).astype(np.float32), n=5000,
+        n_no_ld=0, n_no_direction=0,
+    )
+    weights = np.exp(score - np.log(np.exp(score).sum()))
+    made = standin_susie_rss(z, locus.r, locus.n, weights)
+    assert formula_gap(made.lbf, score) > 100 * ALPHA_TOLERANCE
+    # Each formula, taken for the other one, is refused; taken for its own it passes.
+    for version, constant in (("0.12.35", True), ("2.0.0", False)):
+        monkeypatch.setattr(bridge, "susie_rss", _changed(0.0, version, constant))
+        with pytest.raises(RuntimeError, match="alpha of susieR"):
+            fit_locus(locus, score, "locus")
+    for version, constant in (("0.12.35", False), ("2.0.0", True)):
+        monkeypatch.setattr(bridge, "susie_rss", _changed(0.0, version, constant))
+        fitted = fit_locus(locus, score, "locus")
+        assert fitted.keep.sum() >= 2
+        assert (pip_from_alpha(np.exp(fitted.log_alpha), fitted.keep)[causal] > 0.5).all()
+
+
+def test_the_alpha_error_names_the_way_out(monkeypatch: pytest.MonkeyPatch):
+    locus, _, score = _two_signals()
+    monkeypatch.setattr(bridge, "susie_rss", _changed(1e-5, "2.0.0", constant=True))
+    with pytest.raises(RuntimeError) as raised:
+        fit_locus(locus, score, "locus_7")
+    for part in ("locus_7", "susieR 2.0.0", "finemap.method: abf"):
+        assert part in str(raised.value)
+
+
+def test_load_ld_refuses_an_npy_array_under_the_name(tmp_path: Path):
+    with (tmp_path / "chr1_5.npz").open("wb") as handle:
+        np.save(handle, np.eye(2, dtype=np.float32))
+    with pytest.raises(ValueError, match=r"chr1_5\.npz: it is not an npz archive"):
+        load_ld(tmp_path, "chr1_5")
+
+
+@pytest.mark.parametrize("value", [7.0, -1.001])
+def test_load_ld_refuses_a_correlation_beyond_one(tmp_path: Path, value: float):
+    r = np.array([[1, value], [value, 1]], dtype=np.float32)
+    _ld(tmp_path / "chr1_5.npz", variant_id=np.array(["a", "b"]), r=r)
+    with pytest.raises(ValueError, match=r"chr1_5\.npz.*above 1"):
+        load_ld(tmp_path, "chr1_5")
 
 
 def test_candidates_of_several_effects():

@@ -146,10 +146,10 @@ def test_readme_headings_are_in_order_and_the_file_is_short() -> None:
     assert "v1-final" in _readme() and "08f8a6d" in _readme()
 
 
-def _readme_commands() -> list[list[str]]:
-    """The arguments of every ``epispectra`` line in the fenced blocks of the README."""
+def _fenced_commands(text: str) -> list[list[str]]:
+    """The arguments of every ``epispectra`` line in the fenced blocks of a Markdown text."""
     found: list[list[str]] = []
-    for block in re.findall(r"^```[a-z]*\n(.*?)^```", _readme(), re.M | re.S):
+    for block in re.findall(r"^ *```[a-z]*\n(.*?)^ *```", text, re.M | re.S):
         for line in block.replace("\\\n", " ").splitlines():
             match = re.match(r"(?:uv run (?:--extra \S+ )*)?epispectra(?:\s|$)(.*)", line.strip())
             if match:
@@ -157,19 +157,40 @@ def _readme_commands() -> list[list[str]]:
     return found
 
 
+def _check_command(args: list[str]) -> None:
+    """The command path is registered and every ``--flag`` is an option of the command."""
+    command, rest = _root_command(), list(args)
+    while rest and rest[0] in getattr(command, "commands", {}):
+        command = command.commands[rest.pop(0)]
+    assert not hasattr(command, "commands") or not rest or rest[0].startswith("--"), args
+    assert command is not _root_command() or all(a.startswith("--") for a in rest), args
+    options = {o for p in command.params for o in (*p.opts, *p.secondary_opts)}
+    for arg in rest:
+        if arg.startswith("--"):
+            assert arg.split("=")[0] in options | {"--help"}, args
+
+
 def test_readme_commands_exist() -> None:
-    commands = _readme_commands()
+    commands = _fenced_commands(_readme())
     assert len(commands) >= 5
     for args in commands:
-        command, rest = _root_command(), list(args)
-        while rest and rest[0] in getattr(command, "commands", {}):
-            command = command.commands[rest.pop(0)]
-        assert not hasattr(command, "commands") or not rest or rest[0].startswith("--"), args
-        assert command is not _root_command() or all(a.startswith("--") for a in rest), args
-        options = {o for p in command.params for o in (*p.opts, *p.secondary_opts)}
-        for arg in rest:
-            if arg.startswith("--"):
-                assert arg.split("=")[0] in options | {"--help"}, args
+        _check_command(args)
+
+
+def test_susie_guide_commands_run_as_written() -> None:
+    guide = (ROOT / "design/v2/susie_rss.md").read_text(encoding="utf-8")
+    section = _section("## Optional: several-signal fine-mapping")
+    fenced = _fenced_commands(guide)
+    assert len(fenced) >= 3  # the dry run, the run and the resumed run
+    inline = [
+        shlex.split(found)
+        for text in (guide, section)
+        for found in re.findall(r"`epispectra ([^`\n]+)`", text)
+    ]
+    for args in (*fenced, *inline, *_fenced_commands(section)):
+        _check_command(args)
+        if args[0] == "run":  # CONFIG is a positional argument
+            assert args[1] == "config.yaml", args
 
 
 def _plain(value: object) -> object:

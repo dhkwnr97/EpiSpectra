@@ -11,9 +11,20 @@ import subprocess
 import numpy as np
 import pytest
 
-from epispectra.m1.susie_path import AlignedLocus, effect_ledger, fit_locus, pip_from_alpha
+from epispectra.m1.susie_path import (
+    ALPHA_TOLERANCE,
+    AlignedLocus,
+    effect_ledger,
+    fit_locus,
+    pip_from_alpha,
+)
 from epispectra.susie.bridge import susie_rss
-from tests.fixtures.susie_standin import two_signal_locus
+from tests.fixtures.susie_standin import (
+    formula_gap,
+    standin_susie_rss,
+    two_signal_locus,
+    uneven_prior_locus,
+)
 
 
 def _has_susier() -> bool:
@@ -44,15 +55,17 @@ def test_two_signals_with_real_susier():
 def test_uneven_prior_weights_give_the_alpha_of_the_installed_version():
     """``fit_locus`` raises if the formula for the version of susieR is wrong.
 
-    The weights span several orders of magnitude, so that the constant which later releases
-    add to them moves alpha by more than the tolerance in one of the two formulas.
+    At the causal variants and their copies the prior weights are near the constant which
+    later releases add to them, so that the two formulas give different alphas.
     """
-    x, z, causal = two_signal_locus(n=5000, m=200, seed=0)
-    score = np.linspace(-8.0, 8.0, 200)
+    x, z, causal, score = uneven_prior_locus()
     locus = AlignedLocus(
         rows=np.arange(200), z=z, r=np.corrcoef(x.T).astype(np.float32), n=5000,
         n_no_ld=0, n_no_direction=0,
     )
+    # Needs no R: with the Bayes factors of the stand-in the formulas are far apart.
+    lbf = standin_susie_rss(z, locus.r, locus.n, np.full(200, 1 / 200)).lbf
+    assert formula_gap(lbf, score) > 100 * ALPHA_TOLERANCE
     fitted = fit_locus(locus, score, "two_signals", mismatch=True)
     assert fitted.keep.sum() >= 2 and fitted.ld_z_lambda is not None and fitted.ld_z_lambda < 0.05
     assert (pip_from_alpha(np.exp(fitted.log_alpha), fitted.keep)[causal] > 0.5).all()

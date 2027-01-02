@@ -30,6 +30,7 @@ from epispectra.m1.susie_path import (
     AlignedLocus,
     LdCoverageError,
     fit_locus,
+    hash_inputs,
     ld_inputs,
     load_aligned,
     locus_sample_size,
@@ -403,7 +404,7 @@ def run_pass1(ctx: RunContext) -> StageRecord:
     The weights are the frozen ones of the bundle, whatever ``prior.mode`` is.
     """
     started = datetime.now(UTC)
-    input_hashes = {name: sha256_file(path) for name, path in pass1_inputs(ctx).items()}
+    input_hashes = hash_inputs(pass1_inputs(ctx))
     bf = ctx.read(BF_OUTPUT, BF_COLUMNS)
     definitions = ctx.read(LOCI_OUTPUT, LOCI_COLUMNS)
     warnings: list[str] = []

@@ -80,3 +80,30 @@ def two_signal_locus(
     correlation = x.T @ (y - y.mean()) / (n * y.std())
     z = correlation * np.sqrt((n - 2) / (1.0 - correlation**2))
     return x, z, causal
+
+
+def uneven_prior_locus(
+    n: int = 5000, m: int = 200, seed: int = 0
+) -> tuple[NDArray[np.float64], NDArray[np.float64], NDArray[np.int64], NDArray[np.float64]]:
+    """``(x, z, causal, score)``: ``two_signal_locus`` with a copy of each causal column next
+    to it, and prior scores that give the pair weights near sqrt(double epsilon).
+
+    The two columns of a pair cannot be told apart by the data, so their share of the effect
+    is the ratio of their weights, which the constant of the later releases of susieR changes.
+    """
+    x, z, causal = two_signal_locus(n, m, seed)
+    score = np.zeros(m)
+    for column in causal:
+        x[:, column + 1], z[column + 1] = x[:, column], z[column]
+        score[column], score[column + 1] = -12.0, -14.0
+    return x, z, causal, score
+
+
+def formula_gap(lbf: NDArray[np.float64], score: NDArray[np.float64]) -> float:
+    """The largest difference between the alpha of the two prior formulas of susieR."""
+    weights = np.exp(score - np.asarray(logsumexp(score), dtype=np.float64))
+    alphas = []
+    for prior in (weights, weights + np.sqrt(np.finfo(np.float64).eps)):
+        weighted = lbf + np.log(prior)
+        alphas.append(np.exp(weighted - np.asarray(logsumexp(weighted, axis=1))[:, None]))
+    return float(np.abs(alphas[0] - alphas[1]).max())

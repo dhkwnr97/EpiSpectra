@@ -21,6 +21,7 @@ from numpy.typing import NDArray
 from scipy.special import logsumexp
 
 from epispectra.core.posterior import credible_set
+from epispectra.provenance import sha256_file
 from epispectra.susie import bridge
 
 N_EFFECTS = 10
@@ -58,21 +59,34 @@ def load_ld(ld_dir: Path, locus_id: str) -> tuple[list[str], NDArray[np.float32]
     ``variant_id`` is a string array and ``r`` a float32 matrix of the signed correlations
     of the ALT allele counts, in the same order. ``LdCoverageError`` if there is no file;
     ``ValueError`` naming the file if it is not of this form. Pickled data is not read.
+
+    Messages name the file without its directory: they go into the records of the run, which
+    hold no absolute path.
     """
     path = ld_path(ld_dir, locus_id)
     if not path.is_file():
-        raise LdCoverageError(f"there is no LD file {path.as_posix()}")
+        raise LdCoverageError(f"there is no LD file {path.name}")
     try:
-        with np.load(path, allow_pickle=False) as data:
+        data = np.load(path, allow_pickle=False)
+        if not isinstance(data, np.lib.npyio.NpzFile):  # an .npy array under this name
+            raise ValueError("it is not an npz archive")
+        with data:
             arrays = {name: data[name] for name in ("variant_id", "r") if name in data.files}
     # ValueError: pickled data, which numpy refuses, and what is no npz file at all.
     except (OSError, EOFError, ValueError, zipfile.BadZipFile) as error:
-        raise ValueError(f"LD file {path.as_posix()}: it cannot be read: {error}") from error
+        # The text of an OSError holds the whole path, and so would the traceback of it.
+        reason = type(error).__name__ if isinstance(error, OSError) else error
+        raise ValueError(f"LD file {path.name}: {_unread(reason)}") from None
     problem = next(_ld_problems(arrays), None)
     if problem is not None:
-        raise ValueError(f"LD file {path.as_posix()}: {problem}")
+        raise ValueError(f"LD file {path.name}: {problem}")
     names: list[str] = arrays["variant_id"].tolist()
     return names, arrays["r"]
+
+
+def _unread(reason: object) -> str:
+    text = str(reason)
+    return text if text == "it is not an npz archive" else f"it cannot be read: {text}"
 
 
 def _ld_problems(arrays: Mapping[str, NDArray[Any]]) -> Iterator[str]:
@@ -97,6 +111,8 @@ def _ld_problems(arrays: Mapping[str, NDArray[Any]]) -> Iterator[str]:
         rows = r[start : start + _BLOCK]
         if not np.isfinite(rows).all():
             yield "r holds NaN or an infinity"
+        if np.abs(rows).max() > 1.0 + _LD_TOLERANCE:
+            yield "r holds a value above 1 in absolute value"
         if np.abs(rows - r[:, start : start + _BLOCK].T).max() > _LD_TOLERANCE:
             yield "r is not symmetric"
     if ids.size and np.abs(np.diagonal(r) - 1.0).max() > _LD_TOLERANCE:
@@ -202,6 +218,21 @@ def ld_inputs(ld_dir: Path, locus_ids: Sequence[str]) -> dict[str, Path]:
     return {f"ld/{locus_id}": path for locus_id, path in paths.items() if path.is_file()}
 
 
+def hash_inputs(files: Mapping[str, Path]) -> dict[str, str]:
+    """``sha256_file`` of each input of a stage. An LD file that cannot be read is named
+    without its directory, as by ``load_ld``."""
+    hashes: dict[str, str] = {}
+    for name, path in files.items():
+        try:
+            hashes[name] = sha256_file(path)
+        except OSError as error:
+            if not name.startswith("ld/"):
+                raise
+            reason = type(error).__name__
+            raise ValueError(f"LD file {path.name}: it cannot be read: {reason}") from None
+    return hashes
+
+
 @dataclass(frozen=True)
 class AlignedLocus:
     """One locus as susieR sees it, in the order of its LD file."""
@@ -288,7 +319,8 @@ def fit_locus(
         raise RuntimeError(
             f"locus {locus_id}: the alpha of susieR {fit.version or '(no version)'} differs by "
             f"{error:.3e} from the one computed from its Bayes factors and the prior weights, "
-            f"allowed {ALPHA_TOLERANCE:.0e}"
+            f"allowed {ALPHA_TOLERANCE:.0e}. finemap.method: abf does not use susieR and "
+            "avoids this path"
         )
     keep = fit.prior_var > MIN_PRIOR_VAR
     difference = np.abs(np.exp(log_alpha[keep]) - fit.alpha[keep])

@@ -230,7 +230,7 @@ lists them.
 
 `finemap.method: susie_rss` (Linux and WSL2, with R and susieR) needs one LD file per locus,
 `<finemap.ld_dir>/<locus_id>.npz`, with `variant_id` (a string array) and `r` (`float32`, the
-signed correlations of the ALT allele counts in the same order). `epispectra run --dry-run`
+signed correlations of the ALT allele counts in the same order). `epispectra run config.yaml --dry-run`
 lists the loci. See [design/v2/susie_rss.md](design/v2/susie_rss.md).
 
 ## Running notes

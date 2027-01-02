@@ -13,16 +13,19 @@ from typing import NoReturn
 import numpy as np
 import polars as pl
 import pytest
+from polars.testing import assert_frame_equal
 from scipy.special import logsumexp
 
-from epispectra.config import Config
+from epispectra.config import Config, Thresholds
 from epispectra.core.theta import uniform_theta
 from epispectra.m0.refseq import RefGenome
 from epispectra.m1.susie_path import AlignedLocus
 from epispectra.m2 import lookup
 from epispectra.m2.fake import FakeBackend, FakeLiveBackend
 from epispectra.m5.integrate import IntegrateOutputs, assemble_annotations, integrate
+from epispectra.m6.cards import build_card, load_run_tables, select_card_variants
 from epispectra.m6.mechanism import FLAGS
+from epispectra.m6.render import render_card_md
 from epispectra.pipeline import RunContext, UsageError, dry_run_report, run_pipeline
 from epispectra.schemas import M5_EFFECTS, M5_LOCI, M5_LOCI_SUSIE, M5_POSTERIOR
 from epispectra.susie import bridge
@@ -72,17 +75,28 @@ def cfg(tmp_path: Path, abf_cfg: Config) -> Config:
     return with_patch(abf_cfg, finemap={"method": "susie_rss", "ld_dir": tmp_path / "ld"})
 
 
-def _write_ld(cfg: Config, run_dir: Path, drop: dict[str, list[str]] | None = None) -> None:
-    """An identity matrix over the window variants of every locus of ``run_dir``."""
+def _write_ld(
+    cfg: Config,
+    run_dir: Path,
+    drop: dict[str, list[str]] | None = None,
+    rho: float = 0.0,
+    shuffle: bool = False,
+) -> None:
+    """A matrix over the window variants of every locus of ``run_dir``: the correlation of
+    two variants is ``rho`` to the power of their distance in the window, so the identity by
+    default. With ``shuffle`` the file holds the variants in another order."""
     ld_dir = cfg.finemap.ld_dir
     assert ld_dir is not None
     ld_dir.mkdir(exist_ok=True)
     window = pl.read_parquet(run_dir / "m1_variants.parquet")
     for (locus_id,), rows in window.group_by("locus_id"):
         left_out = (drop or {}).get(str(locus_id), [])
-        ids = [v for v in rows["variant_id"].to_list() if v not in left_out]
-        np.savez(ld_dir / f"{locus_id}.npz", variant_id=np.array(ids),
-                 r=np.eye(len(ids), dtype=np.float32))
+        ids = np.array([v for v in rows["variant_id"].to_list() if v not in left_out])
+        at = np.arange(ids.size)
+        r = rho ** np.abs(at[:, None] - at[None, :])
+        order = np.random.default_rng(0).permutation(ids.size) if shuffle else at
+        np.savez(ld_dir / f"{locus_id}.npz", variant_id=ids[order],
+                 r=r[np.ix_(order, order)].astype(np.float32))
 
 
 def _with_ld(cfg: Config, **drop: list[str]) -> None:
@@ -561,6 +575,135 @@ def test_only_fit_2_asks_for_the_mismatch(
     run_dir = run_pipeline(cfg)
     assert asked == [False] * 3 + [True] * 3
     assert _table(run_dir, "m5_loci")["ld_z_lambda"].to_list() == [0.0] * 3
+
+
+# ---- U28: the comparison inside an effect ----
+
+
+def test_the_card_compares_with_the_other_variants_of_its_effect(
+    cfg: Config, standin: None, backend: None
+):
+    _with_ld(cfg)
+    run_dir = run_pipeline(cfg)
+    effects = _locus(run_dir, "m5_effects", _TWO)
+    posterior = _locus(run_dir, "m5_posterior", _TWO)
+    causal = _causal(run_dir, _TWO, 800_000, 820_000)
+    for own in causal.iter_rows(named=True):
+        card, text = _card(run_dir, own["variant_id"])
+        of_effect = effects.filter(pl.col("effect") == own["effect"]).sort(
+            ["alpha", "variant_id"], descending=[True, False]
+        )
+        others = of_effect.filter(pl.col("variant_id") != own["variant_id"])
+        # The other causal variant has its own main effect, yet is a row of this one.
+        assert others.height >= 1
+        ledger = card["ledger"]
+        listed = ledger["effect_variants"]  # pyright: ignore[reportIndexIssue]
+        assert [v["variant_id"] for v in listed] == others["variant_id"].to_list()  # pyright: ignore
+        assert [v["alpha"] for v in listed] == others["alpha"].to_list()  # pyright: ignore
+        compared = ledger["next_variant"]  # pyright: ignore[reportIndexIssue]
+        other = others.row(0, named=True)
+        assert compared["variant_id"] == other["variant_id"]  # pyright: ignore
+        mine = of_effect.filter(pl.col("variant_id") == own["variant_id"]).row(0, named=True)
+        assert compared["log_bf_diff"] == pytest.approx(mine["lbf"] - other["lbf"])  # pyright: ignore
+        assert compared["log_posterior_diff"] == pytest.approx(  # pyright: ignore
+            mine["log_alpha"] - other["log_alpha"]
+        )
+        scores = dict(posterior.select("variant_id", "prior_score").iter_rows())
+        if other["variant_id"] in scores and posterior.filter(
+            pl.col("variant_id") == other["variant_id"]
+        )["effect"].item() == own["effect"]:
+            assert compared["prior_diff"] == pytest.approx(  # pyright: ignore
+                own["prior_score"] - scores[other["variant_id"]]
+            )
+        assert "only candidate" not in text
+        assert all(f"| {v} |" in text for v in others["variant_id"].to_list())
+        assert "m5_effects.parquet" in ledger["source"]  # pyright: ignore
+
+
+def test_an_effect_with_one_row_says_so(cfg: Config, standin: None, backend: None):
+    _with_ld(cfg)
+    run_dir = run_pipeline(cfg)
+    tables = load_run_tables(run_dir, Thresholds())
+    own = _causal(run_dir, _TWO, 800_000).row(0, named=True)
+    alone = dataclasses.replace(
+        tables, effects=tables.effects.filter(pl.col("variant_id") == own["variant_id"])
+    )
+    alone = dataclasses.replace(alone, selected=select_card_variants(alone.posterior))
+    card = build_card(own["variant_id"], alone)
+    assert card["ledger"]["next_variant"] is None and card["ledger"]["effect_variants"] == []
+    assert "This variant is the only candidate of the effect." in render_card_md(card)
+
+
+# ---- U29: no path of an LD file in the run ----
+
+
+def _run_texts(run_dir: Path) -> str:
+    files = [
+        *run_dir.glob("stages/*.json"),
+        *run_dir.glob("manifest.json"),
+        *run_dir.glob("logs/run.log"),
+        *run_dir.glob("reports/*.md"),
+    ]
+    return "\n".join(path.read_text(encoding="utf-8") for path in files)
+
+
+def test_a_missing_ld_file_leaves_no_path(cfg: Config, standin: None, backend: None):
+    assert cfg.finemap.ld_dir is not None and cfg.finemap.ld_dir.is_absolute()
+    _with_ld(cfg)
+    (cfg.finemap.ld_dir / f"{_OTHER}.npz").unlink()
+    text = _run_texts(run_pipeline(cfg))
+    assert f"there is no LD file {_OTHER}.npz" in text
+    assert str(cfg.finemap.ld_dir) not in text
+
+
+@pytest.mark.parametrize("content", ["text", "npy", "cannot_be_hashed"])
+def test_a_bad_ld_file_leaves_no_path(
+    cfg: Config, backend: None, standin: None, monkeypatch: pytest.MonkeyPatch, content: str
+):
+    assert cfg.finemap.ld_dir is not None
+    first = run_pipeline(cfg, dry_run=True)
+    _write_ld(cfg, first)
+    bad = cfg.finemap.ld_dir / f"{_OTHER}.npz"
+    if content == "text":
+        bad.write_text("not an archive", encoding="utf-8")
+    elif content == "npy":
+        with bad.open("wb") as handle:
+            np.save(handle, np.eye(2))
+    else:
+        opened = Path.open
+
+        def refuse(path: Path, *args: object, **kwargs: object) -> object:
+            if path == bad:
+                raise PermissionError(13, "Permission denied", str(path))
+            return opened(path, *args, **kwargs)  # pyright: ignore
+
+        monkeypatch.setattr(Path, "open", refuse)
+    with pytest.raises(ValueError, match=rf"LD file {_OTHER}\.npz") as raised:
+        run_pipeline(cfg, resume=True)
+    assert str(cfg.finemap.ld_dir) not in str(raised.value)
+    text = _run_texts(first)
+    assert f"LD file {_OTHER}.npz" in text and str(cfg.finemap.ld_dir) not in text
+
+
+# ---- U32: correlated variants, in another order in the file ----
+
+
+def test_the_order_of_the_ld_file_does_not_matter(cfg: Config, standin: None, backend: None):
+    first = run_pipeline(cfg, dry_run=True)
+    names = ("m1_variants", "m1_loci", "m5_posterior", "m5_loci", "m5_effects")
+    _write_ld(cfg, first, rho=0.5)
+    in_order = {name: _table(run_pipeline(cfg), name) for name in names}
+    _write_ld(cfg, first, rho=0.5, shuffle=True)
+    assert cfg.finemap.ld_dir is not None
+    with np.load(cfg.finemap.ld_dir / f"{_TWO}.npz") as data:
+        ids, r = data["variant_id"].tolist(), data["r"]
+    window = _locus(first, "m1_variants", _TWO)["variant_id"].to_list()
+    assert ids != window and sorted(ids) == sorted(window)
+    assert (np.abs(r - np.eye(len(ids))) > 0.4).any()
+    run_dir = run_pipeline(cfg)
+    for name in names:
+        assert_frame_equal(_table(run_dir, name), in_order[name], rel_tol=1e-9, abs_tol=1e-12)
+    assert in_order["m5_effects"].height > 0
 
 
 # ---- edges ----

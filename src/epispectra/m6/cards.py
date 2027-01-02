@@ -35,6 +35,7 @@ from epispectra.schemas import (
     M2_VARIANT,
     M3_CONTEXT,
     M4_LINKS,
+    M5_EFFECTS,
     M5_LOCI,
     M5_POSTERIOR,
     validate_columns,
@@ -79,6 +80,8 @@ _FILES = {
     "m5_loci": "m5_loci.parquet",
     "m5_theta": "m5_theta.json",
 }
+# Of a finemap.method "susie_rss" run only.
+_EFFECTS_FILE = "m5_effects.parquet"
 _M4_VARIANT = ("variant_id", "in_cds", "near_splice", "link_fallback")
 _ENRICHMENT = ("group", "enrichment", "ci_low", "ci_high", "select_low", "n_loci")
 # Where single values come from that are not in a file named by the ``source`` of their part.
@@ -188,6 +191,7 @@ class RunTables:
     credible_level: float = 0.95
     # Whether the motif scan is known to have covered every variant in ``selected``.
     motifs_scanned: bool = True
+    effects: pl.DataFrame = field(default_factory=pl.DataFrame)  # m5_effects; empty without SuSiE
 
 
 def _scan(run_dir: Path, name: str, required: Sequence[str]) -> pl.LazyFrame:
@@ -236,10 +240,16 @@ def load_run_tables(
         return table.join(ids, on="variant_id", how="semi").collect()
 
     chosen = pl.col("variant_id").is_in(selected["variant_id"].to_list())
+    loci = _scan(run_dir, "m5_loci", M5_LOCI).collect()
+    effects = pl.DataFrame()
+    if "n_effects" in loci.columns:  # a run with SuSiE
+        effects = pl.read_parquet(run_dir / _EFFECTS_FILE)
+        validate_columns(effects, M5_EFFECTS, _EFFECTS_FILE)
     return RunTables(
         m0=of_candidates("m0_variants", M0_VARIANTS),
         posterior=posterior,
-        loci=_scan(run_dir, "m5_loci", M5_LOCI).collect(),
+        loci=loci,
+        effects=effects,
         m2_variant=_scan(run_dir, "m2_variant", M2_VARIANT).collect(),
         tracks=_scan(run_dir, "m2_tracks", (*M2_TRACKS, "target")).filter(chosen).collect(),
         motifs=_scan(run_dir, "m2_motifs", M2_MOTIFS).collect(),
@@ -305,11 +315,61 @@ def _stat(
     }
 
 
-def _ledger(own: Mapping[str, Any], posterior: pl.DataFrame, susie: bool) -> dict[str, Any]:
+def _comparison(
+    own: Mapping[str, Any], other: Mapping[str, Any], rank: int | None
+) -> dict[str, Any]:
+    """The differences between a variant and another, from their posterior terms."""
+    difference = own["log_alpha"] - other["log_alpha"]
+    return {
+        "variant_id": other["variant_id"],
+        "rank": rank,  # None: the other variant is no candidate
+        "log_bf_diff": own["log_bf"] - other["log_bf"],
+        "prior_diff": own["prior_score"] - other["prior_score"],
+        "log_posterior_diff": difference,
+        # Null beyond the range of a float.
+        "posterior_ratio": math.exp(difference) if abs(difference) < 700 else None,
+    }
+
+
+def _within_effect(
+    own: Mapping[str, Any], of_locus: pl.DataFrame, effects: pl.DataFrame
+) -> tuple[dict[str, Any] | None, list[dict[str, Any]]]:
+    """The comparison of a variant with its neighbour in its main effect, and the other
+    variants of that effect: its rows of ``m5_effects``, by falling alpha, whatever their
+    own main effect is."""
+    rows = effects.filter(
+        pl.col("locus_id") == own["locus_id"], pl.col("effect") == own["effect"]
+    ).sort(["alpha", "variant_id"], descending=[True, False])
+    names: list[str] = rows["variant_id"].to_list()
+    place = names.index(own["variant_id"])
+    ranks = dict(of_locus.select("variant_id", "rank").iter_rows())
+    others = [
+        {
+            "variant_id": row["variant_id"],
+            "alpha": row["alpha"],
+            "in_cs": row["in_cs"],
+            "rank": ranks.get(row["variant_id"]),
+        }
+        for row in rows.filter(pl.col("variant_id") != own["variant_id"]).iter_rows(named=True)
+    ]
+    if not others:
+        return None, others
+    neighbour = rows.row(1 if place == 0 else place - 1, named=True)
+    # log_alpha = lbf + prior score - log_z, in every row.
+    terms = neighbour | {
+        "log_bf": neighbour["lbf"],
+        "prior_score": neighbour["log_alpha"] - neighbour["lbf"] + neighbour["log_z"],
+    }
+    return _comparison(own, terms, ranks.get(neighbour["variant_id"])), others
+
+
+def _ledger(
+    own: Mapping[str, Any], posterior: pl.DataFrame, susie: bool, effects: pl.DataFrame
+) -> dict[str, Any]:
     """The terms of a variant's log posterior and the comparison with its neighbour.
 
     For a locus fitted with SuSiE (``susie``) the terms are those of the variant's main
-    effect, and the neighbour is one of the same effect.
+    effect, and the comparison is made inside that effect (``effects``: ``m5_effects``).
     """
     terms: list[tuple[str, float | None, float]] = [
         ("log_bf", None, own["log_bf"]),
@@ -317,32 +377,22 @@ def _ledger(own: Mapping[str, Any], posterior: pl.DataFrame, susie: bool) -> dic
         ("locus_normalizer", None, -own["log_z_locus"]),
         ("total", None, own["log_alpha"]),
     ]
-    # The next variant by rank; for a variant that is not the first, the one above it.
     of_locus = posterior.filter(pl.col("locus_id") == own["locus_id"])
-    if susie:  # by alpha within the effect: the terms of two effects do not compare
-        peers = of_locus.filter(pl.col("effect").eq_missing(pl.lit(own["effect"], pl.UInt32))).sort(
-            ["alpha", "variant_id"], descending=[True, False]
-        )
-        place = peers["variant_id"].to_list().index(own["variant_id"])
-        others = peers.slice(1 if place == 0 else place - 1, 1)
+    head: dict[str, Any] = {"effect": own["effect"]} if susie else {}
+    sources = ["m5_posterior.parquet"]
+    if susie and own["effect"] is not None:
+        compared, head["effect_variants"] = _within_effect(own, of_locus, effects)
+        sources.append(_EFFECTS_FILE)
     else:
+        # The next variant by rank; for one that is not the first, the one above it. With
+        # SuSiE and no effect, all alphas are those of the prior alone.
         other_rank = 2 if own["rank"] == 1 else own["rank"] - 1
         others = of_locus.filter(pl.col("rank") == other_rank)
-    compared = None
-    if others.height:
-        other = others.row(0, named=True)
-        difference = own["log_alpha"] - other["log_alpha"]
-        compared = {
-            "variant_id": other["variant_id"],
-            "rank": other["rank"],
-            "log_bf_diff": own["log_bf"] - other["log_bf"],
-            "prior_diff": own["prior_score"] - other["prior_score"],
-            "log_posterior_diff": difference,
-            # Null beyond the range of a float.
-            "posterior_ratio": math.exp(difference) if abs(difference) < 700 else None,
-        }
-    return ({"effect": own["effect"]} if susie else {}) | {
-        "source": ["m5_posterior.parquet"],
+        compared = (
+            _comparison(own, others.row(0, named=True), other_rank) if others.height else None
+        )
+    return head | {
+        "source": sources,
         "terms": [
             {"name": name, "value": value, "nat": nat, "log10": nat / math.log(10)}
             for name, value, nat in terms
@@ -495,7 +545,7 @@ def build_card(variant_id: str, t: RunTables) -> dict[str, Any]:
         "thresholds": {"strong": thr.strong, "impact": thr.impact, "active": thr.active},
         "other_sources": _OTHER_SOURCES,
         "stat": stat,
-        "ledger": _ledger(own, t.posterior, locus.get("n_effects") is not None),
+        "ledger": _ledger(own, t.posterior, locus.get("n_effects") is not None, t.effects),
         "molecular": {
             "source": ["m2_variant.parquet", "m2_tracks.parquet"],
             **_top_tracks(tracks, flip),
@@ -553,6 +603,8 @@ def inputs(ctx: RunContext) -> dict[str, Path]:
     """The files that the stage reads, among them the records of the stages before it."""
     files = {name: ctx.path(file) for name, file in _FILES.items()}
     records = {f"record_{name}": ctx.path(f"stages/{name}.json") for name in _STAGES_BEFORE}
+    if ctx.cfg.finemap.method == "susie_rss":
+        files["m5_effects"] = ctx.path(_EFFECTS_FILE)
     return files | records
 
 

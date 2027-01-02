@@ -19,14 +19,33 @@ finemap:
   ld_dir: ld          # directory of the LD files
 ```
 
-1. Do a dry run: `epispectra run --config config.yaml --dry-run`. It needs neither LD files
-   nor R. Its report lists, under `ld_files`, each locus with its ID, its interval (BED:
+1. Do a dry run. It needs neither LD files nor R:
+
+   ```bash
+   epispectra run config.yaml --dry-run
+   ```
+
+   Its report lists, under `ld_files`, each locus with its ID, its interval (BED:
    0-based start, end excluded), the path of the LD file that will be looked for and whether
    that file exists.
 2. Make the LD files. The variants of each locus are the rows of `m1_variants.parquet` of the
    dry run with that `locus_id`.
-3. Run: `epispectra run --config config.yaml`, or add `--resume` to continue in the directory
-   of the dry run.
+3. Run, in a new directory or, with `--resume`, in the one of the dry run:
+
+   ```bash
+   epispectra run config.yaml
+   epispectra run config.yaml --resume
+   ```
+
+### R libraries
+
+EpiSpectra starts `Rscript --vanilla`, which reads no `.Renviron` and no `.Rprofile`. A
+library of R packages that is named only there is not found, and susieR then seems not to be
+installed. Set the environment variable `R_LIBS` for the run, for example:
+
+```bash
+R_LIBS="$HOME/R/library" uv run epispectra run config.yaml
+```
 
 The candidate numbers of a dry run are estimates by the single-signal rule. The real run
 chooses the candidates again.
@@ -145,6 +164,10 @@ heads the column of its candidate table `Uniform PIP (single signal)`.
 
 The flag `close_competitor` compares variants of the same effect.
 
+The card of a variant compares it inside its main effect: `ledger.effect_variants` lists the
+other rows of that effect in `m5_effects`, by their alpha in it, whatever their own main
+effect is.
+
 `m5_loci.parquet` has more columns, null for a single-signal locus:
 
 | Column | Value |
@@ -168,8 +191,10 @@ statistics, and then the effects can be false.
 
 The tables use `alpha = softmax(lbf + prior_score)`. susieR releases after 0.12.35 add
 `sqrt(.Machine$double.eps)` to each prior weight before the log. EpiSpectra recomputes
-susieR's alpha with the formula of the installed version and stops if they differ by more
-than 1e-6. The releases between 0.12.35 and 0.14.2 were not read; EpiSpectra assumes that
+susieR's alpha with the formula of the installed version. If they differ by more than 1e-6,
+because the alpha that susieR reports is not the softmax of its log Bayes factors and prior
+weights, the run stops with an error that names the locus and the susieR version.
+`finemap.method: abf` does not use susieR and avoids this path. The releases between 0.12.35 and 0.14.2 were not read; EpiSpectra assumes that
 they add the constant.
 
 ## Resume

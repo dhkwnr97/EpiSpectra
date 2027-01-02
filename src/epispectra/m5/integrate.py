@@ -58,6 +58,7 @@ from epispectra.m1.susie_path import (
     effect_credible_sets,
     effect_ledger,
     fit_locus,
+    hash_inputs,
     ld_inputs,
     pip_from_alpha,
 )
@@ -69,7 +70,7 @@ from epispectra.m5.estimate import (
     window_batch,
 )
 from epispectra.pipeline import RunContext
-from epispectra.provenance import StageRecord, make_stage_record, sha256_file
+from epispectra.provenance import StageRecord, make_stage_record
 from epispectra.schemas import (
     M0_VARIANTS,
     M1_LOCI,
@@ -811,7 +812,7 @@ def run(ctx: RunContext) -> StageRecord:
             f'm2_variant.parquet is missing: with sequence.backend "{backend}" the lookup '
             "stage must run before m5"
         )
-    input_hashes = {name: sha256_file(path) for name, path in files.items()}
+    input_hashes = hash_inputs(files)
     bundle = Bundle(cfg.reference.bundle)
     theta = uniform_theta() if mode == "uniform" else bundle.theta_frozen()
     prior, seed = cfg.prior, cfg.runtime.seed

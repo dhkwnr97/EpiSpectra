@@ -88,9 +88,19 @@ This variant has no AlphaGenome score of its own. The annotation values of ag_im
 
 {% if card.ledger.next_variant is given %}
 {% set other = card.ledger.next_variant %}
-Compared with {{ other.variant_id }} (rank {{ other.rank | whole }}): the log Bayes factor differs by {{ other.log_bf_diff | two }} nats and the prior terms by {{ other.prior_diff | two }} nats. The posterior ratio of this variant to that one is {{ other.log_posterior_diff | ratio }}.
+Compared with {{ other.variant_id }} ({{ 'rank ' ~ (other.rank | whole) if other.rank is given else 'not a candidate' }}): the log Bayes factor differs by {{ other.log_bf_diff | two }} nats and the prior terms by {{ other.prior_diff | two }} nats. The posterior ratio of this variant to that one is {{ other.log_posterior_diff | ratio }}.
 {% else %}
-Compared with the next variant: No data. This variant is the only candidate of the {{ 'effect' if susie else 'locus' }}.
+Compared with the next variant: No data. This variant is the only candidate of the {{ 'effect' if susie and card.ledger.effect is given else 'locus' }}.
+{% endif %}
+{% if susie and card.ledger.effect is given and card.ledger.effect_variants %}
+
+The other variants of effect {{ card.ledger.effect }}, by their alpha in it. A variant that is not a candidate is a member of its credible set.
+
+| Variant | Alpha in effect {{ card.ledger.effect }} | In its credible set | Rank |
+| --- | --- | --- | --- |
+{% for v in card.ledger.effect_variants %}
+| {{ v.variant_id }} | {{ v.alpha | pip }} | {{ v.in_cs | yes_no }} | {{ v.rank | whole if v.rank is given else 'not a candidate' }} |
+{% endfor %}
 {% endif %}
 
 ## 3. Molecular effect
