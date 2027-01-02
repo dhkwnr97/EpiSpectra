@@ -228,6 +228,45 @@ def test_unrecorded_cache_hits_do_not_pass_the_time(
     assert _verdict(_report(main, run_dir, tmp_path), "A3") == "not evaluable"
 
 
+def _set_total(run_dir: Path, seconds: float) -> None:
+    def change(manifest: dict[str, Any]) -> None:
+        for record in manifest["stages"].values():
+            record["seconds"] = 0.0
+        manifest["stages"]["m0"]["seconds"] = seconds
+
+    _edit(run_dir, change)
+
+
+def _a3_line(text: str) -> str:
+    (line,) = [line for line in text.splitlines() if line.startswith("- A3:")]
+    return line
+
+
+def test_exactly_24_hours_of_a_cold_run_pass(main: Main, run_dir: Path, tmp_path: Path) -> None:
+    _set_total(run_dir, 86_400.0)
+    text = _report(main, run_dir, tmp_path)
+    assert _verdict(text, "A3") == "pass" and "lower bound" not in _a3_line(text)
+
+
+def test_over_24_hours_with_cache_hits_fails(main: Main, run_dir: Path, tmp_path: Path) -> None:
+    _edit(run_dir, lambda m: m["backend"].update(cache_hits=7))
+    _set_total(run_dir, 86_401.0)
+    text = _report(main, run_dir, tmp_path)
+    assert _verdict(text, "A3") == "fail"
+    assert "lower bound" in _a3_line(text) and "7 results came from the cache" in _a3_line(text)
+
+
+def test_over_24_hours_with_repeated_starts_fails(
+    main: Main, run_dir: Path, tmp_path: Path
+) -> None:
+    with (run_dir / "logs" / "run.log").open("a", encoding="utf-8") as log:
+        log.write("2027-01-02 00:00:00,000 UTC INFO m5: started\n")
+    _set_total(run_dir, 86_401.0)
+    text = _report(main, run_dir, tmp_path)
+    assert _verdict(text, "A3") == "fail"
+    assert "lower bound" in _a3_line(text) and "started more than once" in _a3_line(text)
+
+
 def test_a_directory_that_is_no_run_is_refused(main: Main, tmp_path: Path) -> None:
     out = tmp_path / "r.md"
     assert main([str(tmp_path), "--out", str(out)]) == 2 and not out.exists()

@@ -184,7 +184,9 @@ def report(run_dir: Path, gpu: str | None = None) -> str:
         f"- A2: {_a2(residual, finished)} (largest ledger residual at most {MAX_RESIDUAL:g}; "
         f"computed by this script from `{_POSTERIOR}`)",
         f"- A3: {_a3(total, finished, len(timed) == len(STAGES), starts, cache_hits)} "
-        "(total time at most 24 h)" + _cache_note(cache_hits, lookups),
+        "(total time at most 24 h)"
+        + _cache_note(cache_hits, lookups)
+        + _lower_bound_note(total, cache_hits, starts),
         f"- A10: {_a10(peak, finished and complete_peaks, starts, gpu)} "
         f"(peak memory at most 24 GB = {MAX_RSS_MB} MB and no GPU; {_gpu_note(gpu)})"
         + _attempts_note(starts),
@@ -212,12 +214,31 @@ def _a3(
     starts: tuple[bool, list[str]] | None,
     cache_hits: int | None,
 ) -> str:
+    if total is not None and total > MAX_SECONDS:
+        return "fail"  # a cold run, or one with every attempt recorded, takes no less
     if cache_hits != 0:  # A3 measures a run with an empty cache
         return "not evaluable"
-    if total is not None and total > MAX_SECONDS:
-        return "fail"  # what was not recorded could only add to it
     complete = finished and all_timed and _started_once(starts)
     return "pass" if total is not None and complete else "not evaluable"
+
+
+def _lower_bound_note(
+    total: float | None, cache_hits: int | None, starts: tuple[bool, list[str]] | None
+) -> str:
+    """Why a total above the limit fails although it is not that of a cold, single run."""
+    if total is None or total <= MAX_SECONDS:
+        return ""
+    reasons = []
+    if cache_hits:
+        reasons.append("results from the cache saved time")
+    if starts is not None and starts[1]:
+        reasons.append("the time of the earlier attempts of stages started more than once is lost")
+    if not reasons:
+        return ""
+    return (
+        ". The recorded total is a lower bound of the time of a cold, uninterrupted run: "
+        f"{' and '.join(reasons)}"
+    )
 
 
 def _a10(
