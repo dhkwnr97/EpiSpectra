@@ -705,13 +705,21 @@ def _without_backend(
     return LookupResult(variant, pl.DataFrame(schema=_TRACK_SCHEMA), stats), block
 
 
-def _transform(frozen: AgTransform, source: Literal["avi", "context_max"]) -> AgTransform:
+def run_transform(
+    frozen: AgTransform, source: Literal["avi", "context_max"], variants: int
+) -> AgTransform:
     """The bundle's transform for the raw score that the config names.
 
     ``context_max`` is a quantile of tracks, whatever scale the bundle states for the
     AVI score. A transform made for ``context_max`` states no scale for an AVI score,
-    so the stage refuses that pair before it comes here with a candidate.
+    so that pair is a ``ValueError`` when there are ``variants`` to score.
     """
+    if source == "avi" and frozen.source == "context_max" and variants:
+        raise ValueError(
+            'prior.ag_source "avi": the transform of the bundle (ag_transform.json) was made '
+            "for context_max and states no scale for an AVI score. Set prior.ag_source: "
+            "context_max."
+        )
     scale = "quantile" if source == "context_max" else frozen.input_scale
     return dataclasses.replace(frozen, source=source, input_scale=scale)
 
@@ -740,13 +748,7 @@ def _look_up(
     groups: list[str] = ctx.read_json("m3_groups.json")["groups"]
     frozen = load_ag_transform(bundle)
     variants = candidates["variant_id"].n_unique()
-    if cfg.prior.ag_source == "avi" and frozen.source == "context_max" and variants:
-        raise ValueError(
-            'prior.ag_source "avi": the transform of the bundle (ag_transform.json) was made '
-            "for context_max and states no scale for an AVI score. Set prior.ag_source: "
-            "context_max."
-        )
-    transform = _transform(frozen, cfg.prior.ag_source)
+    transform = run_transform(frozen, cfg.prior.ag_source, variants)
     tracks = backend.track_table()
     in_context = track_in_context(tracks, bundle, groups)
     if transform.source == "context_max" and variants and not in_context.any():

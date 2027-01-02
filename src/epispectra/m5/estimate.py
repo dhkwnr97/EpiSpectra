@@ -135,6 +135,21 @@ def window_batch(m1_variants: pl.DataFrame, local: pl.DataFrame) -> LocusBatch:
     )
 
 
+def candidate_batch(
+    window: LocusBatch, is_candidate: NDArray[np.bool_], annot: pl.DataFrame
+) -> LocusBatch:
+    """The candidates among the rows of ``window`` with all ``ANNOTATIONS``.
+
+    ``annot`` is the output of ``assemble_annotations``, in the order of the candidates.
+    """
+    return LocusBatch(
+        log_bf=window.log_bf[is_candidate],
+        a=annot.select(ANNOTATIONS).to_numpy(),
+        offsets=start_offsets(is_candidate)[window.offsets],
+        names=ANNOTATIONS,
+    )
+
+
 def local_posterior(window: LocusBatch, theta: Theta) -> _Floats:
     """The posterior of every variant under the ``LOCAL`` weights, as pass 1 computes it."""
     weights = theta.vector(LOCAL)
@@ -372,12 +387,7 @@ def estimate_from_tables(
     """``estimate_eb`` on the tables of a run; ``annot`` is in the order of the candidates."""
     window = window_batch(m1_variants, local)
     is_candidate = m1_variants["is_candidate"].to_numpy()
-    cand = LocusBatch(
-        log_bf=window.log_bf[is_candidate],
-        a=annot.select(ANNOTATIONS).to_numpy(),
-        offsets=start_offsets(is_candidate)[window.offsets],
-        names=ANNOTATIONS,
-    )
+    cand = candidate_batch(window, is_candidate, annot)
     chrom_of = dict(m1_loci.select("locus_id", "chrom").iter_rows())
     chroms = [chrom_of[locus_id] for locus_id in locus_slices(m1_variants)]
     return estimate_eb(cand, window, chroms, is_candidate, theta_frozen, cfg, seed)

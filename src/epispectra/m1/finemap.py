@@ -132,6 +132,12 @@ def read_local(ctx: RunContext) -> pl.DataFrame:
     """``variant_id`` and the ``LOCAL`` annotations, from the M3 and M4 tables of the run."""
     context = ctx.read("m3_context.parquet", ("variant_id", "ctx_active"))
     links = ctx.read("m4_variant.parquet", ("variant_id", "e2g_linked", "coding_splice"))
+    return join_local(context, links)
+
+
+def join_local(context: pl.DataFrame, links: pl.DataFrame) -> pl.DataFrame:
+    """``variant_id`` and the ``LOCAL`` annotations of the ``m3_context`` and ``m4_variant``
+    tables, in the order of ``context``."""
     return context.select("variant_id", "ctx_active").join(
         links.select("variant_id", "e2g_linked", "coding_splice"),
         on="variant_id",
