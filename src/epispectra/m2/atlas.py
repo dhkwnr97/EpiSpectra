@@ -16,7 +16,7 @@ import os
 import threading
 import time
 from collections import Counter
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from functools import cached_property
 from typing import Any, Literal, NamedTuple, Protocol, cast
@@ -46,7 +46,7 @@ RULE_VERSION = 1
 
 # Requests submitted and not yet given out, per worker. Only these are lost at an
 # interrupt, and one waiting for each running one keeps the workers busy.
-_AHEAD = 2
+AHEAD = 2
 
 _TRACK_SCHEMA: dict[str, type[pl.DataType]] = {
     "scorer": pl.String,
@@ -87,14 +87,14 @@ class _DeferredClient:
     def _client(self) -> _Client:
         with self._lock:
             if self._made is None:
-                key = _read_key(self.env)
+                key = read_key(self.env)
                 failure = None
                 try:
                     from alphagenome.atlas import atlas
 
                     self._made = cast(_Client, atlas.create(key, timeout=self.timeout))
                 except Exception as error:
-                    failure = _describe(error)
+                    failure = describe_error(error)
                 del key  # not for a traceback that shows local variables
                 # Raised out here, so that the client's exception is not chained to it.
                 if failure is not None:
@@ -109,7 +109,7 @@ class _DeferredClient:
         return self._client().query_variant(variant, requested_scorers=requested_scorers)
 
 
-class _Scorers(NamedTuple):
+class Scorers(NamedTuple):
     """What is requested of the service, from its scorer metadata."""
 
     table: TrackTable
@@ -171,7 +171,7 @@ class AtlasBackend:
         ``timeout`` is how long the first request waits for the connection, in
         seconds; None waits for ever. Raises ``BackendAuthError`` without a key.
         """
-        _read_key(env)
+        read_key(env)
         return cls(_DeferredClient(env, timeout), max_workers, avi_scorer=avi_scorer)
 
     def __getattr__(self, name: str) -> str | bool:
@@ -192,7 +192,7 @@ class AtlasBackend:
         return self._scorers.table
 
     @cached_property
-    def _scorers(self) -> _Scorers:
+    def _scorers(self) -> Scorers:
         metadata = self._metadata()
         if self._wanted is None:
             wanted = [name for name in SCORER_OUTPUT_TYPE if name in metadata]
@@ -212,9 +212,9 @@ class AtlasBackend:
             if not len(frame):
                 continue
             sizes[scorer] = len(frame)
-            rows.extend(_track_rows(scorer, frame))
+            rows.extend(track_rows(scorer, frame))
             if "name" in frame.columns and "strand" in frame.columns:
-                labels[scorer] = _labels(frame)
+                labels[scorer] = track_labels(frame)
         if not sizes:
             raise AtlasError(
                 "the Atlas service has tracks for none of the scorers that are used: "
@@ -222,7 +222,7 @@ class AtlasBackend:
             )
         table = TrackTable(pl.DataFrame(rows, schema=_TRACK_SCHEMA))
         avi = self._avi_scorer if self._avi_scorer in metadata else None
-        return _Scorers(table, sizes, labels, avi)
+        return Scorers(table, sizes, labels, avi)
 
     def _metadata(self) -> Mapping[str, Any]:
         try:
@@ -230,7 +230,7 @@ class AtlasBackend:
         except (BackendAuthError, AtlasError):  # ours already
             raise
         except Exception as error:
-            kind, failure = classify_error(error), _describe(error)
+            kind, failure = classify_error(error), describe_error(error)
         what = f"the request for the scorer metadata of the Atlas service failed ({failure})"
         if kind == "auth":
             raise BackendAuthError(f"the Atlas service refused the credentials: {what}")
@@ -244,54 +244,74 @@ class AtlasBackend:
         from alphagenome.data import genome
 
         requested = [*scorers.sizes, *([scorers.avi] if scorers.avi else [])]
-        waiting = iter(variant_ids)
-        pool = ThreadPoolExecutor(max_workers=self.max_workers, thread_name_prefix="atlas")
-        pending: set[Future[VariantScores]] = set()
-        try:
-            while True:
-                for variant_id in waiting:
-                    pending.add(
-                        pool.submit(self._score, variant_id, genome.Variant, requested, scorers)
-                    )
-                    if len(pending) >= _AHEAD * self.max_workers:
-                        break
-                if not pending:
-                    return
-                done, pending = wait(pending, return_when=FIRST_COMPLETED)
-                # The results first: a refused key must not drop one that arrived.
-                for future in sorted(done, key=lambda f: f.exception() is not None):
-                    yield future.result()
-        finally:
-            # After an interrupt or a refused key, what has not started is not sent.
-            pool.shutdown(wait=False, cancel_futures=True)
+        yield from run_bounded(
+            variant_ids,
+            lambda variant_id: self._score(variant_id, genome.Variant, requested, scorers),
+            self.max_workers,
+            "atlas",
+        )
 
     def _score(
         self,
         variant_id: str,
         make_variant: Any,
         requested: Sequence[str],
-        scorers: _Scorers,
+        scorers: Scorers,
     ) -> VariantScores:
         """The result of one variant; only a refused key raises."""
         try:
             chrom, pos, ref, alt = parse_variant_id(variant_id)
             variant = make_variant(chrom, pos, ref, alt)
         except ValueError:
-            return _error(variant_id, "not a variant that the client accepts (ValueError)")
+            return error_result(variant_id, "not a variant that the client accepts (ValueError)")
         try:
             response = self.client.query_variant(variant, requested_scorers=list(requested))
         except Exception as error:
-            kind, failure = _kind_of_failure(error), _describe(error)
+            kind, failure = _kind_of_failure(error), describe_error(error)
         else:
             try:
-                return _result(variant_id, response, scorers)
-            except _ResponseError as error:
-                return _error(variant_id, str(error))
+                return result_from_response(variant_id, response, scorers)
+            except ResponseError as error:
+                return error_result(variant_id, str(error))
             except Exception as error:  # a response of another form than expected
-                return _error(variant_id, f"the response cannot be read ({_describe(error)})")
+                return error_result(
+                    variant_id, f"the response cannot be read ({describe_error(error)})"
+                )
         if kind == "auth":
             raise BackendAuthError(f"the Atlas service refused the credentials ({failure})")
         return _failure(variant_id, kind, failure, substitution=len(ref) == 1 and len(alt) == 1)
+
+
+def run_bounded(
+    variant_ids: Sequence[str],
+    score_one: Callable[[str], VariantScores],
+    max_workers: int,
+    thread_prefix: str,
+) -> Iterator[VariantScores]:
+    """Run ``score_one`` on a thread pool and yield each result as soon as it is there.
+
+    At most ``AHEAD * max_workers`` requests are submitted and not yet given out. A
+    ``score_one`` that raises (a refused key) does so after the results that arrived
+    with it have been given out; what has not started is then not sent.
+    """
+    waiting = iter(variant_ids)
+    pool = ThreadPoolExecutor(max_workers=max_workers, thread_name_prefix=thread_prefix)
+    pending: set[Future[VariantScores]] = set()
+    try:
+        while True:
+            for variant_id in waiting:
+                pending.add(pool.submit(score_one, variant_id))
+                if len(pending) >= AHEAD * max_workers:
+                    break
+            if not pending:
+                return
+            done, pending = wait(pending, return_when=FIRST_COMPLETED)
+            # The results first: a refused key must not drop one that arrived.
+            for future in sorted(done, key=lambda f: f.exception() is not None):
+                yield future.result()
+    finally:
+        # After an interrupt or a refused key, what has not started is not sent.
+        pool.shutdown(wait=False, cancel_futures=True)
 
 
 def parse_variant_id(variant_id: str) -> tuple[str, int, str, str]:
@@ -390,12 +410,12 @@ def _failure(
 ) -> VariantScores:
     """The result of a lookup that the client ended with an exception."""
     if kind == "error":
-        return _error(variant_id, f"the Atlas request failed ({failure})")
+        return error_result(variant_id, f"the Atlas request failed ({failure})")
     # INVALID_ARGUMENT looks like NOT_FOUND here, and a substitution is never absent:
     # taking a faulty request for absence would end a run as ok and keep "not in the
     # Atlas" in the cache for every later one.
     if substitution:
-        return _error(
+        return error_result(
             variant_id,
             f"the Atlas refused a single-base substitution, which it holds ({failure})",
         )
@@ -418,11 +438,13 @@ def _other_strand(data: Any, shape: tuple[int, ...]) -> NDArray[np.bool_] | None
     return ((gene_column == "+") & (track_row == "-")) | ((gene_column == "-") & (track_row == "+"))
 
 
-class _ResponseError(ValueError):
+class ResponseError(ValueError):
     """A response that cannot be a result; the message is this package's own."""
 
 
-def _result(variant_id: str, response: Mapping[str, Any], scorers: _Scorers) -> VariantScores:
+def result_from_response(
+    variant_id: str, response: Mapping[str, Any], scorers: Scorers
+) -> VariantScores:
     """A response as a result: one block for each scorer, of NaN where it says nothing."""
     blocks: list[ScorerBlock] = []
     for scorer, size in scorers.sizes.items():
@@ -432,25 +454,32 @@ def _result(variant_id: str, response: Mapping[str, Any], scorers: _Scorers) -> 
             blocks.append(ScorerBlock(scorer, missing, missing.copy()))
             continue
         block = anndata_to_block(scorer, data, size)
-        # Values are stored by position, so another order would go unnoticed.
-        expected = scorers.labels.get(scorer)
-        if (
-            expected
-            and {"name", "strand"} <= set(data.var.columns)
-            and _labels(data.var) != expected
-        ):
-            raise _ResponseError(
-                f"the tracks of scorer {scorer!r} are not in the order of the scorer metadata"
-            )
+        check_track_order(scorer, data, scorers.labels.get(scorer))
         blocks.append(block)
     # A service that answers without scores, or with other scorers than asked for, must
     # not give a result that is cached as found.
-    if not any(_has_value(block) for block in blocks):
-        raise _ResponseError("the response holds no score of the requested scorers")
+    if not any(has_value(block) for block in blocks):
+        raise ResponseError("the response holds no score of the requested scorers")
     return VariantScores(variant_id, "ok", tuple(blocks), avi=_avi(response, scorers.avi))
 
 
-def _has_value(block: ScorerBlock) -> bool:
+def check_track_order(scorer: str, data: Any, expected: list[tuple[str, str]] | None) -> None:
+    """Raise ``ResponseError`` if the tracks of ``data`` are not those of the metadata.
+
+    Values are stored by position, so another order would go unnoticed. Nothing is
+    checked without expected labels or if the response has no name and strand.
+    """
+    if (
+        expected
+        and {"name", "strand"} <= set(data.var.columns)
+        and track_labels(data.var) != expected
+    ):
+        raise ResponseError(
+            f"the tracks of scorer {scorer!r} are not in the order of the scorer metadata"
+        )
+
+
+def has_value(block: ScorerBlock) -> bool:
     found = bool(np.isfinite(block.raw).any())
     return found or (block.quantile is not None and bool(np.isfinite(block.quantile).any()))
 
@@ -469,14 +498,14 @@ def _avi(response: Mapping[str, Any], scorer: str | None) -> float | None:
     return None if math.isnan(value) else value
 
 
-def _labels(frame: Any) -> list[tuple[str, str]]:
+def track_labels(frame: Any) -> list[tuple[str, str]]:
     return [
         (str(name), str(strand))
         for name, strand in zip(frame["name"], frame["strand"], strict=True)
     ]
 
 
-def _track_rows(scorer: str, frame: Any) -> Iterator[dict[str, object]]:
+def track_rows(scorer: str, frame: Any) -> Iterator[dict[str, object]]:
     """The track table rows of one scorer, in the order of its metadata."""
     import pandas
 
@@ -501,7 +530,7 @@ def _track_rows(scorer: str, frame: Any) -> Iterator[dict[str, object]]:
         }
 
 
-def _read_key(env: str) -> str:
+def read_key(env: str) -> str:
     key = os.environ.get(env)
     if not key:
         raise BackendAuthError(f"the environment variable {env} is not set")
@@ -520,7 +549,7 @@ def _status(error: BaseException | None) -> str | None:
     return name if isinstance(name, str) else None
 
 
-def _describe(error: BaseException) -> str:
+def describe_error(error: BaseException) -> str:
     """The class of an error and its gRPC status code, never its text.
 
     The client raises a converted error from the gRPC error, which has the code.
@@ -535,5 +564,5 @@ def _describe(error: BaseException) -> str:
     return name
 
 
-def _error(variant_id: str, message: str) -> VariantScores:
+def error_result(variant_id: str, message: str) -> VariantScores:
     return VariantScores(variant_id, "error", error=message)
