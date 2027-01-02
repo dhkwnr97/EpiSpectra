@@ -1,0 +1,7 @@
+# Inputs of `epispectra validate`. Relative paths are read from the directory the command runs in.
+pre_registration:  # the values fixed before the first validation (plan Task 22)
+  record: design/v2/measurements/decisions.md  # states each file's SHA-256 on a line that names the file
+  theta_frozen: design/v2/panel/theta_frozen.json  # prior weights; written by Task 22
+  ag_transform: design/v2/bundle/ag_transform.json  # placeholder: the ag_transform.json of the bundle
+v2:  # calibration on simulated loci
+  windows: epispectra_data/sim_windows/windows  # placeholder: output of scripts/v2/make_sim_windows.py

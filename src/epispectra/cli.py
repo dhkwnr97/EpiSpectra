@@ -165,6 +165,43 @@ def report(
     typer.echo(_printable(run_dir / "reports" / "summary.md"))
 
 
+@app.command()
+def validate(
+    which: Annotated[
+        str,
+        typer.Option(metavar="LIST", help="Validation items, separated by commas: v1 to v6."),
+    ],
+    spec: Annotated[
+        Path,
+        typer.Option(metavar="FILE", help="YAML file that names the inputs of the validation."),
+    ],
+    out: Annotated[Path, typer.Option(metavar="DIR", help="Output directory.")],
+    holdout: Annotated[
+        bool,
+        typer.Option(
+            "--holdout", help="Also read chr8 and chr22. Each use is recorded in the repository."
+        ),
+    ] = False,
+    reason: Annotated[
+        str | None,
+        typer.Option(metavar="TEXT", help="With --holdout: why they are read again."),
+    ] = None,
+) -> None:
+    """Validate the method (needs the `dev` extra). The last line of the output is the report."""
+    # Imported here so that the other commands do not load the validation.
+    from epispectra.validate import VIOLATED, run_validation
+
+    try:
+        outcome = run_validation(which, spec, out, holdout=holdout, reason=reason)
+    except UsageError as error:
+        _fail(str(error), 2)
+    except Exception as error:  # typer would print a traceback with local variables
+        _fail(f"{type(error).__name__}: {error}", 1)
+    typer.echo(_printable(outcome.report))
+    if outcome.violated:
+        _fail(f"{VIOLATED}; see the report", 1)
+
+
 # The core dependencies, and the parts of the client that the Atlas backend loads.
 _CORE_MODULES = (
     "numpy",

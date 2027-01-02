@@ -1,0 +1,234 @@
+"""``epispectra validate``: exit codes, the pre-registration record and the report."""
+# pyright: reportMissingParameterType=false, reportUnknownParameterType=false
+# pyright: reportUnknownLambdaType=false
+
+import hashlib
+import importlib
+import shutil
+from pathlib import Path
+
+import numpy as np
+import polars as pl
+import pytest
+import yaml
+from click.testing import Result
+from typer.testing import CliRunner
+
+from epispectra.cli import app
+from epispectra.core.theta import prespecified_theta, save_theta_frozen
+from epispectra.validate import ValidationSpec, check_pre_registration
+from tests.fixtures.genotypes import synthetic_genotypes
+
+LOG = Path("design/v2/measurements/holdout_log.tsv")
+
+
+@pytest.fixture(scope="module")
+def window_dir(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """Enough loci for more than 200 confident variants in S1; one window is on chr8."""
+    directory = tmp_path_factory.mktemp("windows")
+    for i in range(121):
+        g = synthetic_genotypes(200, 30, seed=i)
+        frequency = g.mean(axis=0) / 2
+        chrom = "chr8" if i == 120 else "chr2"
+        np.savez(directory / f"w{i:03d}.npz", g=g, maf=np.minimum(frequency, 1 - frequency), chrom=np.array(chrom))
+    return directory
+
+
+@pytest.fixture
+def work(tmp_path: Path, window_dir: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """A working directory with a spec, the two frozen files and no record."""
+    monkeypatch.chdir(tmp_path)
+    shutil.copytree(window_dir, "windows")
+    LOG.parent.mkdir(parents=True)
+    save_theta_frozen(prespecified_theta(), Path("theta_frozen.json"), estimation=None)
+    Path("ag_transform.json").write_bytes(b'{"schema": 1}\n')
+    _spec()
+    return tmp_path
+
+
+def _spec(**extra: object) -> None:
+    spec: dict[str, object] = {
+        "pre_registration": {"record": "decisions.md", "theta_frozen": "theta_frozen.json", "ag_transform": "ag_transform.json"},
+        "v2": {"windows": "windows"},
+    }
+    spec.update(extra)
+    Path("spec.yaml").write_text(yaml.safe_dump({k: v for k, v in spec.items() if v is not None}), encoding="utf-8")
+
+
+def _sha(name: str) -> str:
+    return hashlib.sha256(Path(name).read_bytes()).hexdigest()
+
+
+def _record(**hashes: str) -> None:
+    names = {"theta": "theta_frozen.json", "transform": "ag_transform.json"}
+    lines = [f"| `{names[key]}` SHA-256 | `{value}` |" for key, value in hashes.items()]
+    Path("decisions.md").write_text("\n".join(["# Decisions", *lines, ""]), encoding="utf-8")
+
+
+def _validate(*extra: str, which: str = "v2", spec: str = "spec.yaml", out: str = "out") -> Result:
+    return CliRunner().invoke(app, ["validate", "--which", which, "--spec", spec, "--out", out, *extra])
+
+
+def _report() -> str:
+    return Path("out/validation_report.md").read_text(encoding="utf-8")
+
+
+def test_provisional_run_writes_the_report_and_the_tables(work):
+    result = _validate()
+    assert result.exit_code == 0, result.stderr
+    text = _report()
+    assert "- pre-registered values: not recorded yet (provisional run)" in text
+    assert f"- theta_frozen.json SHA-256: {_sha('theta_frozen.json')}" in text
+    assert f"- ag_transform.json SHA-256: {_sha('ag_transform.json')}" in text
+    assert "- git commit: " in text and str(work) not in text
+    acceptance = pl.read_csv("out/acceptance.tsv", separator="\t", infer_schema_length=0)
+    verdicts = dict(acceptance.filter(pl.col("key") == "verdict").select("criterion", "value").rows())
+    assert set(verdicts) == {"A5", "A6"} and set(verdicts.values()) <= {"pass", "fail", "not evaluable"}
+    for name in ("S1", "S2", "S3"):
+        table = pl.read_csv(f"out/v2_{name}_calibration.tsv", separator="\t")
+        assert table.height == 20 and set(table["loci"]) == {"all", "significant"} and set(table["method"]) == {"prior", "uniform"}
+        # the window on chr8 is not among the loci
+        assert table.filter((pl.col("loci") == "all") & (pl.col("method") == "prior"))["n"].sum() == 120 * 5 * 30
+    search = pl.read_csv("out/v2_n_search.tsv", separator="\t")
+    chosen = search.filter(pl.col("chosen"))
+    assert chosen.height == 1 and chosen["n_confident"][0] > 200
+    assert (search.filter(~pl.col("chosen"))["n_confident"] <= 200).all()
+    assert not LOG.exists()
+
+
+def test_matching_record(work):
+    _record(theta=_sha("theta_frozen.json"), transform=_sha("ag_transform.json"))
+    assert _validate().exit_code == 0
+    assert "- pre-registered values: match the record" in _report()
+
+
+def test_a_changed_file_violates_the_pre_registration(work):
+    _record(theta=_sha("theta_frozen.json"), transform="0" * 64)
+    result = _validate()
+    assert result.exit_code == 1 and "pre-registration violated" in result.stderr
+    text = _report()
+    assert "- pre-registered values: pre-registration violated" in text and "ag_transform.json" in text
+    assert Path("out/v2_S1_calibration.tsv").exists()
+
+
+def test_record_rules(work):
+    spec = ValidationSpec.model_validate(yaml.safe_load(Path("spec.yaml").read_text()))
+    assert check_pre_registration(spec).status == "not_recorded"
+    _record(theta=_sha("theta_frozen.json"))
+    assert check_pre_registration(spec).status == "not_recorded"  # one of the two values
+    _record(theta="1" * 64)
+    assert check_pre_registration(spec).status == "violated"  # a recorded value that differs
+    _record(theta=_sha("theta_frozen.json").upper(), transform=_sha("ag_transform.json"))
+    assert check_pre_registration(spec).status == "matches"
+    Path("ag_transform.json").unlink()
+    assert check_pre_registration(spec).status == "violated"
+    Path("decisions.md").write_text(f"theta_frozen.json {'1' * 64}\ntheta_frozen.json {'2' * 64}\n", encoding="utf-8")
+    result = _validate()
+    assert result.exit_code == 2 and "two different SHA-256" in result.stderr
+
+
+@pytest.mark.parametrize("state", ["absent", "half"])
+def test_holdout_is_refused_without_a_record_before_anything_is_read(work, state, monkeypatch):
+    if state == "half":
+        _record(theta=_sha("theta_frozen.json"))
+    monkeypatch.setattr(np, "load", lambda *a, **k: pytest.fail("an input was read"))
+    result = _validate("--holdout")
+    assert result.exit_code == 2 and "not recorded" in result.stderr
+    assert not LOG.exists() and not Path("out/validation_report.md").exists()
+
+
+def test_holdout_with_a_violated_record_reads_and_records_nothing(work, monkeypatch):
+    _record(theta="0" * 64, transform=_sha("ag_transform.json"))
+    monkeypatch.setattr(np, "load", lambda *a, **k: pytest.fail("an input was read"))
+    Path("out").mkdir()
+    Path("out/acceptance.tsv").write_text("verdicts of an earlier run\n", encoding="utf-8")
+    result = _validate("--holdout")
+    assert result.exit_code == 1 and not LOG.exists()
+    assert "pre-registration violated" in _report()
+    assert not Path("out/acceptance.tsv").exists()
+
+
+def test_holdout_is_recorded_and_the_second_use_needs_a_reason(work):
+    _record(theta=_sha("theta_frozen.json"), transform=_sha("ag_transform.json"))
+    assert _validate("--holdout").exit_code == 0
+    assert "hold-out: chr8 and chr22 were read; use number 1" in _report()
+    table = pl.read_csv("out/v2_S1_calibration.tsv", separator="\t")
+    assert table.filter((pl.col("loci") == "all") & (pl.col("method") == "prior"))["n"].sum() == 121 * 5 * 30
+    assert LOG.read_text().splitlines()[1].split("\t")[1:] == ["v2", _sha("theta_frozen.json"), ""]
+    result = _validate("--holdout")
+    assert result.exit_code == 2 and "--reason" in result.stderr
+    assert _validate("--holdout", "--reason", "a second look").exit_code == 0
+    assert len(LOG.read_text().splitlines()) == 3
+
+
+def test_holdout_log_is_not_started_outside_the_repository_root(work):
+    _record(theta=_sha("theta_frozen.json"), transform=_sha("ag_transform.json"))
+    shutil.rmtree("design")
+    result = _validate("--holdout")
+    assert result.exit_code == 2 and "repository root" in result.stderr and not Path("design").exists()
+
+
+@pytest.mark.parametrize(
+    ("arguments", "message"),
+    [
+        ({"which": "v1"}, "not available in this version"),
+        ({"which": "v2,v6"}, "not available in this version"),
+        ({"which": "v7"}, "unknown"),
+        ({"which": ""}, "--which"),
+        ({"spec": "none.yaml"}, "none.yaml"),
+    ],
+)
+def test_usage_errors(work, arguments, message):
+    result = _validate(**arguments)
+    assert result.exit_code == 2 and message in result.stderr
+    assert not Path("out/validation_report.md").exists()
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "v2: [",
+        "- a list",
+        "v2: {windows: windows}",
+        "pre_registration: {record: a, theta_frozen: b, ag_transform: c}\nunknown: 1",
+        "pre_registration: {record: a, theta_frozen: b, ag_transform: c}\nv2: {windows: windows, seed: 1}",
+    ],
+)
+def test_a_malformed_spec_is_a_usage_error(work, text):
+    Path("spec.yaml").write_text(text, encoding="utf-8")
+    result = _validate()
+    assert result.exit_code == 2 and "spec.yaml" in result.stderr
+
+
+@pytest.mark.parametrize("v2", [None, {"windows": "nowhere"}])
+def test_missing_inputs_of_an_item_are_usage_errors(work, v2):
+    _spec(v2=v2)
+    result = _validate()
+    assert result.exit_code == 2 and "v2" in result.stderr
+
+
+def test_reason_without_holdout_is_a_usage_error(work):
+    result = _validate("--reason", "x")
+    assert result.exit_code == 2 and "--holdout" in result.stderr
+
+
+def test_missing_dev_extra(work, monkeypatch):
+    real = importlib.import_module
+
+    def without_sklearn(name: str, package: str | None = None):
+        if name.startswith("sklearn"):
+            raise ModuleNotFoundError(f"No module named {name!r}", name=name)
+        return real(name, package)
+
+    monkeypatch.setattr(importlib, "import_module", without_sklearn)
+    result = _validate()
+    assert result.exit_code == 2 and "epispectra[dev]" in result.stderr
+
+
+def test_the_committed_spec_template_is_valid_and_commented():
+    path = Path(__file__).resolve().parents[2] / "design" / "v2" / "validation" / "validate.yaml"
+    text = path.read_text(encoding="utf-8")
+    ValidationSpec.model_validate(yaml.safe_load(text))
+    for line in text.splitlines():
+        if ":" in line and not line.lstrip().startswith("#"):
+            assert "#" in line, line
