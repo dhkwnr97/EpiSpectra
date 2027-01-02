@@ -10,6 +10,7 @@ optional, is therefore a second step with that bias, and its result is approxima
 """
 
 import dataclasses
+import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from itertools import pairwise
@@ -18,6 +19,7 @@ from typing import Any, Literal
 import numpy as np
 import polars as pl
 from numpy.typing import NDArray
+from scipy.special import stdtr
 
 from epispectra.config import PriorConfig
 from epispectra.core.candidates import excluded_mass_bound
@@ -25,7 +27,7 @@ from epispectra.core.eb import (
     FitResult,
     LocusBatch,
     fit_theta,
-    mean_log_marginal,
+    log_marginals,
     resample_counts,
 )
 from epispectra.core.posterior import log_posterior, prior_score
@@ -35,7 +37,8 @@ from epispectra.panel.traits import HOLDOUT_CHROMS
 
 MIN_EB_LOCI = 30
 _MAX_BOUND_OVER = 0.10  # share of loci whose excluded_mass_bound is above COVERAGE_LOW
-_TOLERANCE = 1e-9  # of a held-out score, for rounding
+HOLDOUT_ALPHA = 0.05  # level of the one-sided test on the held-out loci
+_TOLERANCE = 1e-9  # of a mean difference without a standard error, for rounding
 _N_BOOT = 200
 _QUANTILES = (0.025, 0.975)
 EB_LOOKUP_NOTICE = (
@@ -46,7 +49,7 @@ _HELD_OUT = " and ".join(HOLDOUT_CHROMS)
 _REASONS = {
     "too_few_loci": f"fewer than {MIN_EB_LOCI} loci outside {_HELD_OUT}",
     "holdout_worse_than_uniform": "the estimate is worse than a uniform prior on the loci of "
-    f"{_HELD_OUT}",
+    f"{_HELD_OUT} (one-sided paired t-test, p < {HOLDOUT_ALPHA})",
     "coverage_bound": f"excluded_mass_bound is above {COVERAGE_LOW} in more than "
     f"{_MAX_BOUND_OVER:.0%} of the loci",
 }
@@ -56,6 +59,28 @@ _CANDIDATE_BASIS = "candidates only, all annotations"
 
 _Floats = NDArray[np.float64]
 _Used = Literal["eb", "fixed"]
+
+
+@dataclass(frozen=True)
+class HoldoutTest:
+    """One-sided paired t-test that an estimate is worse than weights of 0.
+
+    It is over the held-out loci, on the log marginal likelihood of each. ``t`` and ``p``
+    are None when every locus has the same difference.
+    """
+
+    n_loci: int
+    mean_diff: float  # estimate minus weights of 0
+    se: float
+    t: float | None
+    df: int
+    p: float | None  # lower tail
+
+    @property
+    def worse(self) -> bool:
+        if self.p is None:
+            return self.mean_diff < -_TOLERANCE
+        return self.p < HOLDOUT_ALPHA
 
 
 @dataclass(frozen=True)
@@ -70,6 +95,7 @@ class LookupOutcome:
     # Mean log marginal likelihood per held-out locus on the candidates, with the estimated
     # local weights and the lookup weights none (0), fixed (frozen) and eb.
     holdout: dict[str, float] | None
+    holdout_test: HoldoutTest | None  # eb against none; None with fewer than two such loci
 
 
 @dataclass(frozen=True)
@@ -85,6 +111,8 @@ class EbOutcome:
     # Mean log marginal likelihood per held-out locus, on the window with the local
     # annotations: uniform, fixed, eb. None without an estimate or a held-out locus.
     holdout: dict[str, float] | None
+    # eb against uniform. None without an estimate or with fewer than two held-out loci.
+    holdout_test: HoldoutTest | None
     n_loci_est: int
     # Share of all loci whose bound under the estimate is above COVERAGE_LOW.
     frac_bound_over: float | None
@@ -163,12 +191,34 @@ def _fit(
     return fit_theta(batch, free, fixed, starts, ridge_lambda, weights)
 
 
-def _scores(batch: LocusBatch, compared: Mapping[str, Mapping[str, float]]) -> dict[str, float]:
-    """The mean log marginal likelihood per locus under each set of weights."""
-    return {
-        name: mean_log_marginal(np.array([values[a] for a in batch.names]), batch)
+def _compare(
+    batch: LocusBatch, baseline: str, compared: Mapping[str, Mapping[str, float]]
+) -> tuple[dict[str, float] | None, HoldoutTest | None]:
+    """The mean score per held-out locus of each set of weights, and "eb" against ``baseline``.
+
+    The score of a locus is its log marginal likelihood without the penalty.
+    """
+    n = batch.n_loci
+    if n == 0:
+        return None, None
+    scores = {
+        name: log_marginals(np.array([values[a] for a in batch.names]), batch)
         for name, values in compared.items()
     }
+    means = {name: float(values.mean()) for name, values in scores.items()}
+    return means, _paired_test(scores["eb"] - scores[baseline])
+
+
+def _paired_test(d: _Floats) -> HoldoutTest | None:
+    """The test that the mean of ``d`` is below 0; None for fewer than two values."""
+    n = d.size
+    if n < 2:
+        return None
+    if np.ptp(d) == 0:  # the computed deviation of equal values can be off by rounding
+        return HoldoutTest(n, float(d[0]), 0.0, None, n - 1, None)
+    mean, se = float(d.mean()), float(d.std(ddof=1)) / math.sqrt(n)
+    t = mean / se
+    return HoldoutTest(n, mean, se, t, n - 1, float(stdtr(n - 1, t)))
 
 
 def _estimate_lookup(
@@ -180,17 +230,15 @@ def _estimate_lookup(
 ) -> LookupOutcome:
     """The second step, with the local weights held at ``local``, and its held-out check."""
     fit = _fit(_take_loci(cand, ~held_out), LOOKUP, local, theta_frozen, ridge_lambda)
-    holdout = None
-    if held_out.any():
-        compared = {
-            "none": {**local, **dict.fromkeys(LOOKUP, 0.0)},
-            "fixed": {**theta_frozen.values, **local},
-            "eb": fit.theta,
-        }
-        holdout = _scores(_take_loci(cand, held_out), compared)
-        if holdout["none"] - holdout["eb"] > _TOLERANCE:
-            return LookupOutcome("fixed", "holdout_worse_than_none", fit, holdout)
-    return LookupOutcome("eb", None, fit, holdout)
+    compared = {
+        "none": {**local, **dict.fromkeys(LOOKUP, 0.0)},
+        "fixed": {**theta_frozen.values, **local},
+        "eb": fit.theta,
+    }
+    holdout, test = _compare(_take_loci(cand, held_out), "none", compared)
+    if test is not None and test.worse:
+        return LookupOutcome("fixed", "holdout_worse_than_none", fit, holdout, test)
+    return LookupOutcome("eb", None, fit, holdout, test)
 
 
 def _intervals(
@@ -244,6 +292,10 @@ def estimate_eb(
     approximate. They are dropped for the frozen ones, and the local estimate is kept,
     when they are worse than lookup weights of 0 on the held-out loci.
 
+    "Worse" is the result of a ``HoldoutTest`` at the level ``HOLDOUT_ALPHA``, so that an
+    estimate that is as good as weights of 0 within noise is kept. With fewer than two
+    held-out loci there is no test and the estimate is kept.
+
     ``theta_frozen`` is given back when there are fewer than ``MIN_EB_LOCI`` loci to
     estimate from, when the local estimate is worse than the uniform prior on the held-out
     loci, or when ``excluded_mass_bound``, computed anew with the weights of both steps, is
@@ -256,20 +308,18 @@ def estimate_eb(
     held_out = np.array([chrom in HOLDOUT_CHROMS for chrom in locus_chroms], dtype=np.bool_)
     n_est = int((~held_out).sum())
     if n_est < MIN_EB_LOCI:
-        return EbOutcome(theta_frozen, "fixed", "too_few_loci", None, None, n_est, None)
+        return EbOutcome(theta_frozen, "fixed", "too_few_loci", None, None, None, n_est, None)
 
     ridge = cfg.ridge_lambda
     window = _take_loci(window_local, ~held_out)
     fit = _fit(window, LOCAL, {}, theta_frozen, ridge)
-    holdout = None
-    if held_out.any():
-        compared = {
-            "uniform": dict.fromkeys(LOCAL, 0.0),
-            "fixed": theta_frozen.values,
-            "eb": fit.theta,
-        }
-        holdout = _scores(_take_loci(window_local, held_out), compared)
-    worse = holdout is not None and holdout["uniform"] - holdout["eb"] > _TOLERANCE
+    compared = {
+        "uniform": dict.fromkeys(LOCAL, 0.0),
+        "fixed": theta_frozen.values,
+        "eb": fit.theta,
+    }
+    holdout, test = _compare(_take_loci(window_local, held_out), "uniform", compared)
+    worse = test is not None and test.worse
 
     values = {**theta_frozen.values, **fit.theta}
     source = {**theta_frozen.source, "local": "eb"}
@@ -284,18 +334,18 @@ def estimate_eb(
 
     if worse:
         reason = "holdout_worse_than_uniform"
-        return EbOutcome(theta_frozen, "fixed", reason, fit, holdout, n_est, over)
+        return EbOutcome(theta_frozen, "fixed", reason, fit, holdout, test, n_est, over)
     if over > _MAX_BOUND_OVER:
         reason = "coverage_bound"
         if lookup is not None and lookup.used == "eb":
             lookup = dataclasses.replace(lookup, used="fixed", reason=reason)
-        return EbOutcome(theta_frozen, "fixed", reason, fit, holdout, n_est, over, lookup)
+        return EbOutcome(theta_frozen, "fixed", reason, fit, holdout, test, n_est, over, lookup)
 
     both = lookup is not None and lookup.used == "eb"
     est_cand = _take_loci(cand, ~held_out) if both else None
     intervals = _intervals(window, est_cand, theta_frozen, ridge, seed)
     estimate = dataclasses.replace(estimate, intervals=intervals)
-    return EbOutcome(estimate, "eb", None, fit, holdout, n_est, over, lookup)
+    return EbOutcome(estimate, "eb", None, fit, holdout, test, n_est, over, lookup)
 
 
 def estimate_from_tables(
@@ -330,6 +380,10 @@ def _fit_json(fit: FitResult, names: Sequence[str]) -> dict[str, Any]:
     }
 
 
+def _test_json(test: HoldoutTest | None) -> dict[str, Any] | None:
+    return None if test is None else {**dataclasses.asdict(test), "alpha": HOLDOUT_ALPHA}
+
+
 def outcome_json(outcome: EbOutcome, n_loci: int, cfg: PriorConfig, seed: int) -> dict[str, Any]:
     """What ``m5_theta.json`` records in mode "eb" beside the entries of every mode."""
     fit, lookup = outcome.fit, outcome.lookup
@@ -341,6 +395,7 @@ def outcome_json(outcome: EbOutcome, n_loci: int, cfg: PriorConfig, seed: int) -
         "fit_basis": _WINDOW_BASIS,
         "multiple_optima": None if fit is None else fit.multiple_optima,
         "holdout": outcome.holdout,
+        "holdout_test": _test_json(outcome.holdout_test),
         "holdout_basis": _WINDOW_BASIS,
         "n_loci_est": outcome.n_loci_est,
         "n_loci_holdout": n_loci - outcome.n_loci_est,
@@ -354,6 +409,7 @@ def outcome_json(outcome: EbOutcome, n_loci: int, cfg: PriorConfig, seed: int) -
             "fit_basis": _CANDIDATE_BASIS,
             "multiple_optima": lookup.fit.multiple_optima,
             "holdout": lookup.holdout,
+            "holdout_test": _test_json(lookup.holdout_test),
             "holdout_basis": _CANDIDATE_BASIS,
             "approximate": True,
         },
@@ -375,10 +431,10 @@ def outcome_warnings(outcome: EbOutcome) -> list[str]:
         )
     if fit is None:
         return warnings
-    if outcome.holdout is None:
+    if outcome.holdout_test is None:
         warnings.append(
-            'prior.mode "eb": the estimate was not compared on held-out loci: no locus on '
-            + " or ".join(HOLDOUT_CHROMS)
+            'prior.mode "eb": the estimate was not tested on held-out loci: fewer than two '
+            f"held-out loci ({' or '.join(HOLDOUT_CHROMS)}) were available"
         )
     if not fit.converged or (lookup is not None and not lookup.fit.converged):
         warnings.append('prior.mode "eb": the optimizer did not report convergence')
@@ -386,7 +442,8 @@ def outcome_warnings(outcome: EbOutcome) -> list[str]:
         if lookup.reason == "holdout_worse_than_none":
             warnings.append(
                 'prior.mode "eb": the frozen lookup weights are used (holdout_worse_than_none): '
-                f"the estimated ones are worse than weights of 0 on the loci of {_HELD_OUT}"
+                f"the estimated ones are worse than weights of 0 on the loci of {_HELD_OUT} "
+                f"(one-sided paired t-test, p < {HOLDOUT_ALPHA})"
             )
         warnings.append(EB_LOOKUP_NOTICE)
     return warnings

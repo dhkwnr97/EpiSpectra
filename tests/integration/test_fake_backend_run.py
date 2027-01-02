@@ -69,6 +69,7 @@ def test_eb_run_uses_and_records_the_estimate(fake_cfg_60_loci, with_fake):
     assert t["theta"] == PRESPECIFIED | t["fit"]["theta"] and t["fit"]["converged"] is True
     assert t["lookup"] is None and "window" in t["holdout_basis"]
     assert set(t["intervals"]) == set(LOCAL) and set(t["holdout"]) == {"uniform", "fixed", "eb"}
+    assert t["holdout_test"]["n_loci"] == 24 and t["holdout_test"]["alpha"] == 0.05
     assert t["constraints"] == {name: list(BOUNDS[name]) for name in ANNOTATIONS}
     assert t["multiple_optima"] is False and t["bundle_version"] == "2.0.0-mini"
     assert t["source"] == {"local": "eb", "lookup": "prespecified"}
@@ -187,7 +188,7 @@ def test_eb_run_without_a_held_out_locus(fake_cfg_60_loci, with_fake):
     t = _json(rd / "m5_theta.json")
     assert (t["used"], t["holdout"], t["n_loci_holdout"], t["n_loci_est"]) == ("eb", None, 0, 36)
     (warning,) = _warnings(rd)
-    assert "not compared on held-out loci" in warning
+    assert "fewer than two held-out loci" in warning and t["holdout_test"] is None
 
 
 def test_eb_run_without_a_locus(offline_cfg_null):

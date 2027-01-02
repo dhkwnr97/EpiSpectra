@@ -6,11 +6,13 @@
 """Mode "eb": the estimate, its checks and the fallbacks, and what the stage records."""
 
 import dataclasses
+import json
 import math
 
 import numpy as np
 import pytest
 from scipy.optimize import brentq
+from scipy.stats import ttest_1samp
 
 import epispectra.m5.estimate as m5
 from epispectra.config import PriorConfig
@@ -98,6 +100,15 @@ def _assert_best(objective, found, value, names):
         assert objective(point) <= value + 1e-10
 
 
+def _assert_paired_t_test(test, differences):
+    expected = ttest_1samp(differences, 0.0, alternative="less")
+    n = len(differences)
+    assert (test.n_loci, test.df) == (n, n - 1)
+    assert test.mean_diff == pytest.approx(np.mean(differences), rel=1e-9)
+    assert test.se == pytest.approx(np.std(differences, ddof=1) / math.sqrt(n), rel=1e-9)
+    assert (test.t, test.p) == pytest.approx(tuple(expected), rel=1e-9)
+
+
 @pytest.mark.parametrize("include_lookup", [False, True])
 def test_every_number_agrees_with_a_second_route(monkeypatch, include_lookup):
     # Three loci to estimate from and two held out, of twelve variants each.
@@ -125,6 +136,8 @@ def test_every_number_agrees_with_a_second_route(monkeypatch, include_lookup):
     for name, weights in (("uniform", np.zeros(3)), ("fixed", frozen[:3]), ("eb", theta)):
         mean = np.mean([_log_marginal(*window[i], weights) for i in unseen])
         assert out.holdout[name] == pytest.approx(mean, rel=1e-12)
+    d = [_log_marginal(*window[i], theta) - _log_marginal(*window[i], np.zeros(3)) for i in unseen]
+    _assert_paired_t_test(out.holdout_test, d)
 
     used = frozen[3:]
     if include_lookup:
@@ -142,6 +155,12 @@ def test_every_number_agrees_with_a_second_route(monkeypatch, include_lookup):
             full = np.concatenate([theta, weights])
             mean = np.mean([_log_marginal(*cand[i], full) for i in unseen])
             assert lookup.holdout[name] == pytest.approx(mean, rel=1e-12)
+        d = [
+            _log_marginal(*cand[i], np.concatenate([theta, found]))
+            - _log_marginal(*cand[i], np.concatenate([theta, np.zeros(2)]))
+            for i in unseen
+        ]
+        _assert_paired_t_test(lookup.holdout_test, d)
         assert lookup.used == "eb"
         used = found
     else:
@@ -296,13 +315,110 @@ def test_the_coverage_bound_rejects_both_steps(eb_inputs_tight_candidates):
     assert len(warnings) == 2 and "coverage_bound" in warnings[0] and warnings[1] == EB_LOOKUP_NOTICE
 
 
-@pytest.mark.parametrize(("lower_by", "used"), [(0.0, "eb"), (4e-15, "eb"), (1e-6, "fixed")])
-def test_only_rounding_is_forgiven_in_the_second_step(eb_inputs, monkeypatch, lower_by, used):
-    # uniform, fixed, eb of the first step; none, fixed, eb of the second one
-    values = iter([26.0, 26.0, 26.0, 26.0, 27.0, 26.0 - lower_by])
-    monkeypatch.setattr(m5, "mean_log_marginal", lambda *_: next(values))
+# --- the test on the held-out loci -------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("n_held", "used"), [((3, 0), "eb"), ((2, 1), "eb"), ((1, 2), "eb"), ((0, 3), "fixed")]
+)
+def test_three_held_out_loci_by_hand(n_held, used):
+    out = estimate_eb(**two_variant_loci((24, 6), n_held), cfg=EB_LOOKUP, seed=1)
+    weight = out.lookup.fit.theta["ag_impact"]
+    s = 1 / (1 + math.exp(-weight))
+    d = [math.log(2 * s)] * n_held[0] + [math.log(2 * (1 - s))] * n_held[1]
+    test, mean = out.lookup.holdout_test, sum(d) / 3
+    assert (test.n_loci, test.df, test.mean_diff) == (3, 2, pytest.approx(mean, rel=1e-9))
+    if 0 in n_held:
+        # The same difference in every locus: the sign of the mean decides.
+        assert (test.se, test.t, test.p) == (0.0, None, None)
+    else:
+        se = math.sqrt(sum((x - mean) ** 2 for x in d) / 2 / 3)
+        t = mean / se
+        p = 0.5 + t / (2 * math.sqrt(2 + t * t))  # Student's t with 2 degrees of freedom
+        assert (test.se, test.t, test.p) == pytest.approx((se, t, p), rel=1e-9)
+    # With one locus for it and two against it the mean is negative, but within noise.
+    assert (mean < 0) == (n_held[1] >= 2)
+    assert out.lookup.used == used
+
+
+def _with_differences(monkeypatch, d, step):
+    """Let the held-out scores of the estimate differ by ``d`` from the baseline in ``step``."""
+    d = np.array(d)
+    flat = [np.full(d.size, 26.0)] * 3  # uniform or none, fixed, eb
+    worse = [flat[0], flat[1], flat[0] + d]
+    values = iter([*worse, *flat] if step == 1 else [*flat, *worse])
+    monkeypatch.setattr(m5, "log_marginals", lambda *_: next(values))
+
+
+@pytest.mark.parametrize("step", [1, 2])
+@pytest.mark.parametrize(
+    ("d", "p", "used"),
+    [
+        # se = 1 / sqrt(3), and p = 1/2 + t / (2 sqrt(2 + t^2)) with t = mean / se
+        ([-0.65, -1.65, -2.65], 0.0518, "eb"),
+        ([-0.72, -1.72, -2.72], 0.0484, "fixed"),
+        ([1.0, 2.0, 3.0], 0.9629, "eb"),
+        # se = 0
+        ([-(2.0**-31)] * 3, None, "eb"),  # 4.7e-10
+        ([-(2.0**-29)] * 3, None, "fixed"),  # 1.9e-9
+        ([0.0] * 3, None, "eb"),
+        # no test
+        ([-5.0], None, "eb"),
+    ],
+)
+def test_the_decision_on_the_held_out_loci(eb_inputs, monkeypatch, step, d, p, used):
+    _with_differences(monkeypatch, d, step)
     out = estimate_eb(**eb_inputs, cfg=EB_LOOKUP, seed=1)
-    assert (out.used, out.lookup.used) == ("eb", used)
+    result = out if step == 1 else out.lookup
+    reason = "holdout_worse_than_uniform" if step == 1 else "holdout_worse_than_none"
+    assert (result.used, result.reason) == (used, None if used == "eb" else reason)
+    if len(d) < 2:
+        assert result.holdout_test is None and result.holdout["eb"] == 21.0
+    else:
+        assert result.holdout_test.p == (None if p is None else pytest.approx(p, abs=1e-4))
+
+
+def test_loci_without_a_choice_give_exactly_no_difference():
+    # One candidate per held-out locus: any weights give the same score, and rounding must
+    # not look like a small but consistent loss.
+    args = simulated_loci((1.10, 0.41, 2.30), n_est=100, n_held=40, seed=0)
+    cand, chosen = args["cand"], args["pass1_candidate"].copy()
+    rows = np.concatenate([np.arange(cand.offsets[100]), cand.offsets[100:-1]])
+    first = np.flatnonzero(chosen)[rows]
+    chosen[:] = False
+    chosen[first] = True
+    sizes = np.concatenate([np.diff(cand.offsets)[:100], np.ones(40, dtype=np.int64)])
+    a = cand.a[rows]
+    a[-40:, 3] = np.random.default_rng(1).random(40)
+    args["cand"] = LocusBatch(cand.log_bf[rows], a, np.cumsum([0, *sizes]), ANNOTATIONS)
+    args["pass1_candidate"] = chosen
+    lookup = estimate_eb(**args, cfg=EB_LOOKUP, seed=1).lookup
+    assert lookup.holdout_test.mean_diff == lookup.holdout_test.se == 0.0
+    assert lookup.reason != "holdout_worse_than_none"
+
+
+@pytest.mark.parametrize("n_held", [0, 1])
+def test_fewer_than_two_held_out_loci_are_a_warning(n_held):
+    out = estimate_eb(**eb_case(["chr1"] * 30 + ["chr8"] * n_held), cfg=EB_LOOKUP, seed=1)
+    assert (out.holdout is None) == (n_held == 0)
+    assert out.used == out.lookup.used == "eb"
+    assert out.holdout_test is out.lookup.holdout_test is None
+    (warning,) = [w for w in outcome_warnings(out) if w != EB_LOOKUP_NOTICE]
+    assert "fewer than two held-out loci" in warning
+    t = outcome_json(out, 30 + n_held, EB_LOOKUP, 1)
+    assert t["holdout_test"] is None and t["lookup"]["holdout_test"] is None
+
+
+def test_the_record_has_the_test_and_only_finite_numbers():
+    out = estimate_eb(**two_variant_loci((24, 6), (3, 5)), cfg=EB_LOOKUP, seed=1)
+    t = outcome_json(out, 38, EB_LOOKUP, 1)
+    keys = ["n_loci", "mean_diff", "se", "t", "df", "p", "alpha"]
+    for block in (t["holdout_test"], t["lookup"]["holdout_test"]):
+        assert list(block) == keys and (block["n_loci"], block["df"], block["alpha"]) == (8, 7, 0.05)
+    # No local annotation tells the variants apart, so that the first step has se = 0.
+    assert (t["holdout_test"]["se"], t["holdout_test"]["t"], t["holdout_test"]["p"]) == (0.0, None, None)
+    assert t["lookup"]["holdout_test"]["p"] == out.lookup.holdout_test.p < 1
+    json.dumps(t, allow_nan=False)
 
 
 def test_the_record_says_what_the_numbers_are_computed_on(eb_inputs):
@@ -355,14 +471,6 @@ def test_more_than_ten_percent_of_all_loci_must_be_over(eb_inputs, monkeypatch, 
     monkeypatch.setattr(m5, "_bounds", lambda *_: bounds)
     out = estimate_eb(**eb_inputs, cfg=EB, seed=1)
     assert (out.used, out.frac_bound_over) == (used, n_over / 60)
-
-
-@pytest.mark.parametrize(("lower_by", "used"), [(0.0, "eb"), (4e-15, "eb"), (1e-6, "fixed")])
-def test_only_rounding_is_forgiven_on_the_held_out_loci(eb_inputs, monkeypatch, lower_by, used):
-    # Loci with one candidate have the same value under any weights, apart from rounding.
-    values = iter([26.0, 26.0, 26.0 - lower_by])  # uniform, fixed, eb
-    monkeypatch.setattr(m5, "mean_log_marginal", lambda *_: next(values))
-    assert estimate_eb(**eb_inputs, cfg=EB, seed=1).used == used
 
 
 def test_the_bound_uses_the_estimate_and_not_the_frozen_weights(eb_inputs, monkeypatch):

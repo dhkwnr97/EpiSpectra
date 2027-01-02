@@ -6,7 +6,14 @@ import numpy as np
 import pytest
 from scipy.special import logsumexp
 
-from epispectra.core.eb import bootstrap_theta, fit_theta, loglik_and_grad, mean_log_marginal
+from epispectra.core.eb import (
+    LocusBatch,
+    bootstrap_theta,
+    fit_theta,
+    log_marginals,
+    loglik_and_grad,
+    mean_log_marginal,
+)
 from epispectra.core.theta import BOUNDS, LOCAL, LOOKUP, PRESPECIFIED
 from tests.fixtures.simulate import simulate_batch
 
@@ -53,3 +60,20 @@ def test_marginal_at_zero_theta():
     b = simulate_batch(10, 25, {"ctx_active": 0.0}, seed=9)
     expect = np.mean([logsumexp(b.log_bf[i:j]) - math.log(j - i) for i, j in zip(b.offsets[:-1], b.offsets[1:])])  # noqa: B905  # pyright: ignore[reportOperatorIssue]
     assert math.isclose(mean_log_marginal(np.zeros(1), b), expect, rel_tol=1e-12)
+
+
+def test_log_marginals_per_locus():
+    rng = np.random.default_rng(0)
+    sizes = [1, 4, 30, 3]
+    a = rng.random((sum(sizes), 2))
+    a[35:] = a[35]  # the variants of the last locus have the same annotations
+    b = LocusBatch(rng.normal(300, 200, len(a)), a, np.cumsum([0, *sizes]), ("ctx_active", "e2g_linked"))
+    theta = np.array([2.0, -1.5])
+    found = log_marginals(theta, b)
+    assert found.shape == (4,) and found.mean() == pytest.approx(mean_log_marginal(theta, b), rel=1e-12)
+    for i in range(4):
+        one = LocusBatch(b.log_bf[b.offsets[i] : b.offsets[i + 1]], a[b.offsets[i] : b.offsets[i + 1]], np.array([0, sizes[i]]), b.names)
+        assert found[i] == pytest.approx(loglik_and_grad(theta, one)[0], rel=1e-12)
+    # Weights that cannot tell the variants of a locus apart change nothing, to the last bit.
+    uniform = log_marginals(np.zeros(2), b)
+    assert found[0] == uniform[0] == b.log_bf[0] and found[3] == uniform[3]

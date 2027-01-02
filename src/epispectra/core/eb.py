@@ -102,6 +102,21 @@ def mean_log_marginal(theta: NDArray[np.float64], batch: LocusBatch) -> float:
     return loglik_and_grad(theta, batch)[0] / batch.n_loci
 
 
+def log_marginals(theta: NDArray[np.float64], batch: LocusBatch) -> NDArray[np.float64]:
+    """Marginal log likelihood (L,) of each locus, without the penalty.
+
+    ``log(sum_j pi_j BF_j)`` from the normalized prior ``pi``, and not the difference of two
+    ``logsumexp`` as in ``loglik_and_grad``: where the annotations of a locus do not differ,
+    the value is then the same to the last bit for every ``theta``. A paired comparison of
+    two priors would otherwise take rounding for a consistent difference.
+    """
+    starts, sizes = batch.offsets[:-1], np.diff(batch.offsets)
+    _, prior = _segment_softmax(np.einsum("jm,m->j", batch.a, theta), batch.offsets)
+    peak: NDArray[np.float64] = np.maximum.reduceat(batch.log_bf, starts)
+    relative = np.exp(batch.log_bf - np.repeat(peak, sizes))
+    return peak + np.log(np.add.reduceat(prior * relative, starts))
+
+
 @dataclass(frozen=True)
 class FitResult:
     """Best solution over the starting points."""
