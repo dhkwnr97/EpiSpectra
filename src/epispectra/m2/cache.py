@@ -5,6 +5,9 @@ JSON with ``avi`` and the block layout ``[scorer, n_tracks, has_quantile]``;
 ``payload`` is the zstd-compressed little-endian float32 values of the blocks in
 that order, the raw scores of a block before its quantiles. Only scores are
 written: no error text, no key and no request header.
+
+Runs share the file. Results are collected in memory and written in one short
+transaction per batch, so no lock is held while a run waits for its backend.
 """
 
 import json
@@ -21,6 +24,8 @@ from epispectra.m2.backend import ScorerBlock, VariantScores
 
 _COMMIT_EVERY = 200
 _IDS_PER_QUERY = 500
+# How long to wait for another run's batch before giving up.
+_BUSY_TIMEOUT_S = 60.0
 _KEY = "backend = ? AND model_version = ? AND scorer_hash = ?"
 _CREATE = """
 CREATE TABLE IF NOT EXISTS lookups (
@@ -35,70 +40,107 @@ CREATE TABLE IF NOT EXISTS lookups (
 )
 """
 _FLOAT = np.dtype("<f4")
+# status, meta, payload
+_Row = tuple[Literal["ok", "not_in_backend"], str, bytes]
 
 
 class LookupCache:
     """The cached lookups of one backend, model version and scorer set.
 
-    ``put`` commits every 200 stored variants and ``close`` commits the rest.
+    Every 200th stored result writes the batch to the file and ``close`` writes the
+    rest; ``get_many`` and ``stats`` include the results that are not yet written.
     ``error`` results are not stored, so that they are asked for again.
     """
 
     def __init__(self, path: Path, backend: str, model_version: str, scorer_hash: str) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
         self._key = (backend, model_version, scorer_hash)
-        self._db = sqlite3.connect(path)
-        self._db.execute(_CREATE)
-        self._pending = 0
+        self._db = sqlite3.connect(path, timeout=_BUSY_TIMEOUT_S)
+        try:
+            self._db.execute(_CREATE)
+        except BaseException:
+            self._db.close()
+            raise
+        self._unwritten: dict[str, _Row] = {}
+        self._puts = 0  # since the last write
+        self._closed = False
         self._hits = 0
         self._misses = 0
 
     def get_many(self, variant_ids: Sequence[str]) -> dict[str, VariantScores]:
         """The cached results among ``variant_ids``, in their order."""
         wanted = list(dict.fromkeys(variant_ids))
-        found: dict[str, VariantScores] = {}
-        for start in range(0, len(wanted), _IDS_PER_QUERY):
-            chunk = wanted[start : start + _IDS_PER_QUERY]
-            marks = ",".join("?" * len(chunk))
-            rows = self._db.execute(
-                "SELECT variant_id, status, meta, payload FROM lookups "
-                f"WHERE {_KEY} AND variant_id IN ({marks})",
-                (*self._key, *chunk),
-            )
-            for row in rows:
-                found[row[0]] = _decode(*row)
-        self._hits += len(found)
-        self._misses += len(wanted) - len(found)
-        return {variant_id: found[variant_id] for variant_id in wanted if variant_id in found}
+        rows = {v: self._unwritten[v] for v in wanted if v in self._unwritten}
+        on_disk = self._select(
+            "variant_id, status, meta, payload", [v for v in wanted if v not in rows]
+        )
+        rows |= {
+            variant_id: (status, meta, payload) for variant_id, status, meta, payload in on_disk
+        }
+        self._hits += len(rows)
+        self._misses += len(wanted) - len(rows)
+        return {v: _decode(v, *rows[v]) for v in wanted if v in rows}
 
     def put(self, scores: VariantScores) -> None:
+        """Store a result.
+
+        A ``sqlite3.OperationalError`` says that the file stayed busy; the results
+        are kept, and the next ``put`` or ``close`` writes them.
+        """
+        if self._closed:
+            raise sqlite3.ProgrammingError("the cache is closed")
         if scores.status == "error":
             return
-        meta, payload = _encode(scores)
-        self._db.execute(
-            "INSERT OR REPLACE INTO lookups VALUES (?, ?, ?, ?, ?, ?, ?)",
-            (*self._key, scores.variant_id, scores.status, meta, payload),
-        )
-        self._pending += 1
-        if self._pending >= _COMMIT_EVERY:
-            self._commit()
+        self._unwritten[scores.variant_id] = (scores.status, *_encode(scores))
+        self._puts += 1
+        if self._puts >= _COMMIT_EVERY:
+            self._write()
 
     def stats(self) -> dict[str, int]:
         """``hits`` and ``misses`` of this object's reads; ``rows`` stored under its key."""
         (rows,) = self._db.execute(
             f"SELECT COUNT(*) FROM lookups WHERE {_KEY}", self._key
-        ).fetchone()
+        ).fetchall()[0]
+        replaced = len(self._select("variant_id", list(self._unwritten)))
+        rows += len(self._unwritten) - replaced
         return {"hits": self._hits, "misses": self._misses, "rows": rows}
 
     def close(self) -> None:
-        """Commit and release the file; calling it again does nothing."""
-        if self._pending:
-            self._commit()
-        self._db.close()
+        """Write what is left and release the file; calling it again does nothing.
 
-    def _commit(self) -> None:
-        self._db.commit()
-        self._pending = 0
+        The file is released even if the write fails, and then those results are lost.
+        """
+        try:
+            self._write()
+        finally:
+            self._closed = True
+            self._unwritten.clear()
+            self._db.close()
+
+    def _select(self, columns: str, variant_ids: list[str]) -> list[tuple[Any, ...]]:
+        """The written rows of ``variant_ids`` under this key."""
+        found: list[tuple[Any, ...]] = []
+        for start in range(0, len(variant_ids), _IDS_PER_QUERY):
+            chunk = variant_ids[start : start + _IDS_PER_QUERY]
+            marks = ",".join("?" * len(chunk))
+            # fetchall() ends the statement, and with it the read lock.
+            found += self._db.execute(
+                f"SELECT {columns} FROM lookups WHERE {_KEY} AND variant_id IN ({marks})",
+                (*self._key, *chunk),
+            ).fetchall()
+        return found
+
+    def _write(self) -> None:
+        if not self._unwritten:
+            return
+        # One transaction: it commits, or rolls back and leaves the batch here.
+        with self._db:
+            self._db.executemany(
+                "INSERT OR REPLACE INTO lookups VALUES (?, ?, ?, ?, ?, ?, ?)",
+                [(*self._key, variant_id, *row) for variant_id, row in self._unwritten.items()],
+            )
+        self._unwritten.clear()
+        self._puts = 0
 
 
 def _encode(scores: VariantScores) -> tuple[str, bytes]:

@@ -1,10 +1,16 @@
 import sqlite3
+import subprocess
+import sys
+import threading
+import time
+from collections.abc import Iterator
 from contextlib import closing
 from pathlib import Path
 
 import numpy as np
 import pytest
 
+from epispectra.m2 import cache as cache_module
 from epispectra.m2.backend import ScorerBlock, VariantScores
 from epispectra.m2.cache import LookupCache
 from epispectra.m2.fake import FakeBackend
@@ -155,3 +161,212 @@ def test_error_text_is_not_written(tmp_path: Path):
     c.put(VariantScores("chr1:1:A:G", "not_in_backend", error="key=SECRET-123"))
     c.close()
     assert b"SECRET-123" not in (tmp_path / "c.sqlite").read_bytes()
+
+
+def stored(variant_id: str) -> VariantScores:
+    return VariantScores(variant_id, "not_in_backend")
+
+
+def ids(prefix: str, count: int) -> list[str]:
+    return [f"{prefix}:{i}:A:G" for i in range(count)]
+
+
+def assert_unlocked(path: Path) -> None:
+    """Nothing holds any lock on the file: an exclusive one is had without waiting."""
+    with closing(sqlite3.connect(path, timeout=0, isolation_level=None)) as db:
+        db.execute("BEGIN EXCLUSIVE")
+        db.execute("ROLLBACK")
+
+
+@pytest.fixture
+def connections(monkeypatch: pytest.MonkeyPatch) -> Iterator[list[sqlite3.Connection]]:
+    """Every connection that the test opens, kept alive so that only code can close it."""
+    opened: list[sqlite3.Connection] = []
+    connect = sqlite3.connect
+
+    def spy(*args: object, **kwargs: object) -> sqlite3.Connection:
+        opened.append(connect(*args, **kwargs))  # pyright: ignore
+        return opened[-1]
+
+    monkeypatch.setattr(sqlite3, "connect", spy)
+    yield opened
+    for db in opened:
+        db.close()
+
+
+def assert_closed(db: sqlite3.Connection) -> None:
+    with pytest.raises(sqlite3.ProgrammingError):
+        db.execute("SELECT 1")
+
+
+def test_no_lock_is_held_between_batches(tmp_path: Path):
+    path = tmp_path / "c.sqlite"
+    with closing(open_cache(tmp_path)) as c:
+        for variant_id in ids("chr1", 199):
+            c.put(stored(variant_id))
+        assert_unlocked(path)
+        c.get_many(ids("chr1", 3))
+        c.stats()
+        assert_unlocked(path)
+        c.put(stored("chr1:last:A:G"))  # writes the batch
+        assert rows_on_disk(path) == 200
+        c.get_many(ids("chr1", 3))
+        c.stats()
+        assert_unlocked(path)
+
+
+def test_two_caches_write_to_one_file(tmp_path: Path):
+    # Large blocks: 150 of them are far more than SQLite keeps in memory.
+    large = list(FakeBackend(tracks_per_scorer=600).score_variants(ids("chr1", 150)))
+    with closing(open_cache(tmp_path)) as first:
+        for item in large:
+            first.put(item)
+        with closing(open_cache(tmp_path)) as second:
+            assert second.get_many(ids("chr1", 2)) == {}  # not written yet
+            for variant_id in ids("chr2", 200):
+                second.put(stored(variant_id))
+            assert rows_on_disk(tmp_path / "c.sqlite") == 200
+            assert list(first.get_many(ids("chr2", 2))) == ids("chr2", 2)
+            for variant_id in ids("chr3", 5):
+                second.put(stored(variant_id))
+    assert rows_on_disk(tmp_path / "c.sqlite") == 355
+    with closing(open_cache(tmp_path)) as third:
+        back = third.get_many([item.variant_id for item in large])
+        assert len(back) == 150
+        assert np.array_equal(back[large[-1].variant_id].blocks[0].raw, large[-1].blocks[0].raw)
+
+
+def test_two_writers_of_one_variant(tmp_path: Path):
+    with closing(open_cache(tmp_path)) as first, closing(open_cache(tmp_path)) as second:
+        first.put(scores("chr1:1:A:G"))
+        second.put(stored("chr1:1:A:G"))
+        first.close()
+        second.close()
+    assert rows_on_disk(tmp_path / "c.sqlite") == 1
+    with closing(open_cache(tmp_path)) as c:
+        assert c.get_many(["chr1:1:A:G"])["chr1:1:A:G"].status == "not_in_backend"
+
+
+def test_unwritten_results_are_read_and_counted(tmp_path: Path):
+    with closing(open_cache(tmp_path)) as c:
+        c.put(stored("chr1:1:A:G"))
+        c.put(stored("chr1:2:A:G"))
+        c.close()
+    vs = scores("chr1:1:A:G")
+    with closing(open_cache(tmp_path)) as c:
+        c.put(vs)  # replaces a row that is on disk
+        c.put(scores("chr1:3:A:G"))
+        got = c.get_many(["chr1:3:A:G", "chr1:2:A:G", "chr1:1:A:G", "chr1:4:A:G"])
+        assert list(got) == ["chr1:3:A:G", "chr1:2:A:G", "chr1:1:A:G"]
+        assert got["chr1:1:A:G"].status == "ok" and got["chr1:1:A:G"].avi == vs.avi
+        assert np.array_equal(got["chr1:1:A:G"].blocks[0].raw, vs.blocks[0].raw)
+        assert c.stats() == {"hits": 3, "misses": 1, "rows": 3}
+        assert rows_on_disk(tmp_path / "c.sqlite") == 2
+
+
+def test_a_killed_run_leaves_whole_batches(tmp_path: Path):
+    code = """
+import os, sys
+from pathlib import Path
+from epispectra.m2.backend import VariantScores
+from epispectra.m2.cache import LookupCache
+cache = LookupCache(Path(sys.argv[1]), "fake", "v1", "h1")
+for i in range(250):
+    cache.put(VariantScores(f"chr1:{i}:A:G", "not_in_backend"))
+os._exit(0)
+"""
+    path = tmp_path / "c.sqlite"
+    subprocess.run([sys.executable, "-c", code, str(path)], check=True)
+    with closing(open_cache(tmp_path)) as c:
+        assert c.stats()["rows"] == 200
+
+
+def test_a_busy_file_is_waited_for(tmp_path: Path):
+    path = tmp_path / "c.sqlite"
+    held = threading.Event()
+
+    def hold() -> None:
+        with closing(sqlite3.connect(path, isolation_level=None)) as db:
+            db.execute("BEGIN EXCLUSIVE")
+            held.set()
+            time.sleep(6.0)  # longer than the 5 s that sqlite3 waits by default
+            db.execute("COMMIT")
+
+    with closing(open_cache(tmp_path)) as c:
+        c.put(stored("chr1:1:A:G"))
+        other = threading.Thread(target=hold)
+        other.start()
+        try:
+            assert held.wait(30)
+            c.close()
+        finally:
+            other.join()
+    assert rows_on_disk(path) == 1
+
+
+def test_a_failed_write_keeps_the_batch_for_the_next_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    monkeypatch.setattr(cache_module, "_BUSY_TIMEOUT_S", 0.1)
+    path = tmp_path / "c.sqlite"
+    with closing(open_cache(tmp_path)) as c:
+        for variant_id in ids("chr1", 199):
+            c.put(stored(variant_id))
+        with closing(sqlite3.connect(path, isolation_level=None)) as db:
+            db.execute("BEGIN EXCLUSIVE")
+            with pytest.raises(sqlite3.OperationalError, match="locked"):
+                c.put(stored("chr1:last:A:G"))
+            db.execute("ROLLBACK")
+    assert rows_on_disk(path) == 200
+
+
+def test_close_releases_the_file_when_the_write_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, connections: list[sqlite3.Connection]
+):
+    monkeypatch.setattr(cache_module, "_BUSY_TIMEOUT_S", 0.1)
+    c = open_cache(tmp_path)
+    mine = connections[-1]
+    c.put(stored("chr1:1:A:G"))
+    with closing(sqlite3.connect(tmp_path / "c.sqlite", isolation_level=None)) as db:
+        db.execute("BEGIN EXCLUSIVE")
+        with pytest.raises(sqlite3.OperationalError, match="locked"):
+            c.close()
+        assert_closed(mine)
+        db.execute("ROLLBACK")
+    c.close()  # closing again is still harmless
+
+
+def test_a_file_that_cannot_be_opened_is_released(
+    tmp_path: Path, connections: list[sqlite3.Connection]
+):
+    (tmp_path / "c.sqlite").write_bytes(b"this is not a database\n" * 100)
+    with pytest.raises(sqlite3.DatabaseError):
+        open_cache(tmp_path)
+    assert_closed(connections[-1])
+
+
+def test_put_after_close_is_refused(tmp_path: Path):
+    c = open_cache(tmp_path)
+    c.close()
+    with pytest.raises(sqlite3.ProgrammingError):
+        c.put(stored("chr1:1:A:G"))
+
+
+def test_a_write_that_fails_at_commit_leaves_no_lock(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    # A reader lets the rows be inserted and refuses only the commit.
+    monkeypatch.setattr(cache_module, "_BUSY_TIMEOUT_S", 0.1)
+    path = tmp_path / "c.sqlite"
+    with closing(open_cache(tmp_path)) as c:
+        with closing(sqlite3.connect(path, isolation_level=None)) as reader:
+            reader.execute("BEGIN")
+            reader.execute("SELECT COUNT(*) FROM lookups").fetchall()
+            for variant_id in ids("chr1", 199):
+                c.put(stored(variant_id))
+            with pytest.raises(sqlite3.OperationalError, match="locked"):
+                c.put(stored("chr1:last:A:G"))
+            reader.execute("COMMIT")
+        assert_unlocked(path)
+        assert c.stats()["rows"] == 200 and rows_on_disk(path) == 0
+    assert rows_on_disk(path) == 200

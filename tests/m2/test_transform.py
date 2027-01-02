@@ -1,5 +1,6 @@
 import json
 import math
+from typing import Literal
 
 import numpy as np
 import pytest
@@ -47,6 +48,20 @@ def test_to_quantile_and_the_input_stays_unchanged():
     assert p[:2].tolist() == pytest.approx([0.0, 0.999]) and np.isnan(p[2])
     AgTransform("1", "avi", "quantile").impact(x)
     assert np.array_equal(x, kept, equal_nan=True)
+
+
+@pytest.mark.parametrize("scale", ["quantile", "phred"])
+def test_float32_scores_give_impacts_within_bounds(scale: Literal["quantile", "phred"]):
+    # The cache hands out float32; 1 - 0.9 in float32 arithmetic would pass 1.
+    values = [0.0, 0.9, 0.95, 0.99, 1.0] if scale == "quantile" else [0.0, 10.0, 20.0, 40.0, 200.0]
+    x = np.array(values, dtype=np.float32)
+    t = AgTransform("1", "context_max", scale)
+    y = t.impact(x)  # pyright: ignore[reportArgumentType]
+    assert t.to_quantile(x).dtype == np.float64 and y.dtype == np.float64  # pyright: ignore[reportArgumentType]
+    assert y.min() >= 0.0 and y.max() == 1.0
+    assert y.tolist() == t.impact(x.astype(np.float64)).tolist()
+    if scale == "quantile":
+        assert y.tolist() == pytest.approx([0.0, 0.0, 0.5, 0.9, 1.0], abs=1e-6)
 
 
 def test_load_from_the_mini_bundle(mini: MiniBundle):

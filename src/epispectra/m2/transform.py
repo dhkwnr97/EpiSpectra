@@ -43,6 +43,8 @@ class AgTransform:
 
     def to_quantile(self, x: NDArray[np.float64]) -> NDArray[np.float64]:
         """The score as a quantile from 0 to 1; NaN stays NaN."""
+        # The cache hands out float32, in which 1 - cut is rounded enough to pass 1.
+        x = np.asarray(x, dtype=np.float64)
         if self.input_scale == "phred":
             return 1.0 - np.power(10.0, -x / 10.0)
         return np.clip(np.abs(x), 0.0, 1.0)
