@@ -264,10 +264,10 @@ def test_context_max_with_all_groups_scores_from_every_track(
     assert not variant["backend_missing"].any() and _backend_block(rd)["ag_source"] == "context_max"
 
 
-def test_a_backend_without_adapter_exits_2_before_any_stage(
+def test_a_backend_without_a_key_exits_2_before_any_stage(
     fake_cfg: Config, cli, tmp_path: Path
 ) -> None:
-    for name, said in (("atlas", "ALPHAGENOME_API_KEY"), ("live", "not available in this version")):
+    for name, said in (("atlas", "ALPHAGENOME_API_KEY"), ("live", 'sequence.backend "live"')):
         cfg = with_patch(fake_cfg, sequence={"backend": name})
         res = cli(["run", str(write_yaml(tmp_path, cfg))])
         assert res.exit_code == 2 and said in res.stderr

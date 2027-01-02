@@ -35,9 +35,10 @@ from epispectra.config import Config, config_hash
 from epispectra.m2.atlas import AtlasBackend
 from epispectra.m2.backend import BackendAuthError, SequenceBackend, TrackTable, VariantScores
 from epispectra.m2.cache import LookupCache
+from epispectra.m2.live import LiveBackend, LiveFill
 from epispectra.m2.transform import AgTransform, load_ag_transform
 from epispectra.pipeline import RunContext, UsageError
-from epispectra.provenance import StageRecord, make_stage_record, sha256_file
+from epispectra.provenance import API_KEY_ENV, StageRecord, make_stage_record, sha256_file
 from epispectra.schemas import M1_VARIANTS, M2_TRACKS, M2_VARIANT
 
 STAGE = "m2_lookup"
@@ -579,10 +580,26 @@ def make_backend(cfg: Config) -> SequenceBackend | None:
             return AtlasBackend.from_env(max_workers=cfg.sequence.max_workers)
         except (BackendAuthError, ValueError) as error:  # no key, or max_workers below 1
             raise UsageError(f'sequence.backend "atlas": {error}') from None
+    if cfg.sequence.backend == "live":
+        try:
+            return LiveBackend.from_env(max_workers=cfg.sequence.max_workers)
+        except (BackendAuthError, ValueError) as error:  # no key, or max_workers below 1
+            raise UsageError(f'sequence.backend "live": {error}') from None
     raise UsageError(
         f'sequence.backend "{cfg.sequence.backend}" is not available in this version: '
         'set sequence.backend to "none", or use a dry run'
     )
+
+
+def make_live(cfg: Config) -> LiveBackend | None:
+    """The live backend, for live fill and the tier 2 analysis; None without an API key.
+
+    Nothing is sent to a service: the client is made at the first request.
+    """
+    try:
+        return LiveBackend.from_env(max_workers=cfg.sequence.max_workers)
+    except BackendAuthError:
+        return None
 
 
 def inputs(ctx: RunContext) -> dict[str, Path]:
@@ -746,6 +763,10 @@ def _look_up(
     ctx.log.info("%s: %d candidates, backend %s", STAGE, variants, backend.name)
     path = cfg.runtime.cache_dir / CACHE_FILE
     cache = LookupCache(path, backend.name, backend.model_version, tracks.hash())
+    live = (
+        make_live(cfg) if cfg.sequence.backend == "atlas" and cfg.sequence.live_fill_max else None
+    )
+    fill = None if live is None else LiveFill(live, tracks, path)
     # For the log only: the files of the run get shared, and a path can hold a name.
     ctx.log.info("%s: cache file %s", STAGE, path.absolute())
 
@@ -764,13 +785,18 @@ def _look_up(
             transform,
             in_context,
             sleep=time.sleep,  # looked up now, not when run_lookup was defined
+            live_fill=fill,
+            live_fill_max=cfg.sequence.live_fill_max,
             store_context=omitted is None,
             on_batch=log_progress,
             on_misfit=partial(ctx.log.warning, "%s: %s", STAGE),
         )
     finally:
         cache.close()
+        if fill is not None:
+            fill.close()
     ctx.log.info("%s: %s", STAGE, ", ".join(f"{k} {v}" for k, v in result.stats.items()))
+    warnings += _live_fill_warnings(cfg, ctx.log.warning, live, fill, result.stats)
     if result.stats["failed"]:
         warnings.append(
             f"{result.stats['failed']} of {result.stats['candidates']} lookups failed: these "
@@ -789,4 +815,37 @@ def _look_up(
         "context_tracks_stored": omitted is None,
         "context_tracks_omitted": None if omitted is None else omitted[0],
     }
+    if fill is not None and fill.started:
+        block["live_fill"] = {
+            "name": fill.name,
+            "model_version": fill.model_version if fill.problem is None else None,
+            "requested": fill.requested,
+            "from_cache": fill.cached,
+        }
     return result, block, warnings
+
+
+def _live_fill_warnings(
+    cfg: Config,
+    warn: Callable[..., None],
+    live: LiveBackend | None,
+    fill: LiveFill | None,
+    stats: dict[str, int],
+) -> list[str]:
+    """What to tell about live fill: that it is off, or that it has no key to be on."""
+    said: list[str] = []
+    if fill is not None and fill.problem is not None:
+        said.append(fill.problem)
+    elif (
+        live is None
+        and stats["not_in_backend"]
+        and cfg.sequence.backend == "atlas"
+        and cfg.sequence.live_fill_max
+    ):
+        said.append(
+            f"{stats['not_in_backend']} candidates are not in the backend and there is no "
+            f"live fill for them: {API_KEY_ENV} is not set"
+        )
+    for text in said:
+        warn("%s: %s", STAGE, text)
+    return said

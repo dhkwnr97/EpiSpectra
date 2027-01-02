@@ -344,7 +344,7 @@ def _kind_of_failure(error: BaseException) -> Literal["not_in_backend", "error",
     raises NOT_FOUND and INVALID_ARGUMENT from the gRPC error, so that is where to tell.
     """
     kind = classify_error(error)
-    if kind == "not_in_backend" and _status(error.__cause__) not in _ABSENT:
+    if kind == "not_in_backend" and status_name(error.__cause__) not in _ABSENT:
         return "error"
     return kind
 
@@ -540,7 +540,7 @@ def read_key(env: str) -> str:
 _ABSENT = ("NOT_FOUND", "INVALID_ARGUMENT")
 
 
-def _status(error: BaseException | None) -> str | None:
+def status_name(error: BaseException | None) -> str | None:
     """The name of the gRPC status code of ``error``, if it is a gRPC error."""
     code = getattr(error, "code", None)
     if error is None or not callable(code):

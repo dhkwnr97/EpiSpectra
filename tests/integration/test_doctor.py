@@ -160,9 +160,21 @@ def test_a_service_that_refuses_every_substitution_fails_the_run(
         assert db.execute("SELECT COUNT(*) FROM lookups").fetchone() == (0,)
 
 
-def test_doctor_refuses_the_live_backend(cli: Cli, offline_cfg: Config, tmp_path: Path) -> None:
+def test_doctor_checks_the_key_for_the_live_backend_and_sends_nothing(
+    cli: Cli, offline_cfg: Config, tmp_path: Path, stub: StubAtlasClient
+) -> None:
+    cfg = with_patch(offline_cfg, sequence={"backend": "live"})
+    res = _doctor(cli, cfg, tmp_path)
+    assert res.exit_code == 0 and "Backend: live" in res.stdout, res.output
+    assert "Trial lookups: not run" in res.stdout and stub.calls == []
+
+
+def test_doctor_fails_for_the_live_backend_without_a_key(
+    cli: Cli, offline_cfg: Config, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("ALPHAGENOME_API_KEY", raising=False)
     res = _doctor(cli, with_patch(offline_cfg, sequence={"backend": "live"}), tmp_path)
-    assert res.exit_code == 1 and "not available in this version" in res.stdout
+    assert res.exit_code == 1 and "API key: FAIL" in res.stdout
 
 
 @pytest.mark.parametrize("name", ["genome", "bundle", "chain"])

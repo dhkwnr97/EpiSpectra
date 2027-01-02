@@ -322,10 +322,7 @@ def doctor(
         "set" if has_key else f"not set (environment variable {API_KEY_ENV})",
         has_key or backend == "none",
     )
-    if backend == "live":
-        report.line("Backend", '"live" is not available in this version', ok=False)
-    else:
-        report.line("Backend", backend)
+    report.line("Backend", backend)
     if no_network or backend != "atlas" or not has_key or (config is not None and cfg is None):
         report.line("Trial lookups", "not run")
     else:
