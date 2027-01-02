@@ -5,25 +5,29 @@
 
 import json
 import logging
+import sqlite3
 from collections.abc import Callable, Sequence
+from contextlib import closing
 from pathlib import Path
 from typing import Any
 
+import polars as pl
 import pytest
 from alphagenome.atlas import atlas
 from click.testing import Result
 
 from epispectra.config import Config
 from epispectra.m0.refseq import RefGenome
+from epispectra.m2 import lookup
 from epispectra.m2.atlas import AtlasBackend
-from epispectra.m2.lookup import make_backend
+from epispectra.m2.backend import SCORER_OUTPUT_TYPE
+from epispectra.m2.lookup import LookupFailed, make_backend
 from epispectra.pipeline import RunContext, UsageError, dry_run_report, run_pipeline
 from tests.fixtures.runs import latest_run_dir, with_patch, write_yaml
 from tests.m2.stub_atlas import StubAtlasClient
 
 Cli = Callable[[Sequence[str]], Result]
 KEY = "FAKE-KEY-9d1c"
-SCORERS = {"DNASE": 3, "CHIP_TF": 3, "RNA_SEQ": 3}
 
 
 def test_doctor_reports_without_printing_key(cli, offline_cfg_path, monkeypatch):
@@ -33,14 +37,14 @@ def test_doctor_reports_without_printing_key(cli, offline_cfg_path, monkeypatch)
 
 
 def _atlas_cfg(cfg: Config) -> Config:
-    """A config that this version can run with the Atlas: no AVI score."""
+    """A config whose ``ag_impact`` does not need the AVI score."""
     return with_patch(cfg, sequence={"backend": "atlas"}, prior={"ag_source": "context_max"})
 
 
 @pytest.fixture
 def stub(monkeypatch: pytest.MonkeyPatch) -> StubAtlasClient:
     """The client that ``atlas.create`` gives, with a made-up key in the environment."""
-    client = StubAtlasClient(scorers=SCORERS)
+    client = StubAtlasClient()  # the scorers and columns of the service
     def create(api_key: str, timeout: float | None = None) -> StubAtlasClient:
         return client
 
@@ -102,11 +106,56 @@ def test_doctor_needs_the_key_for_a_backend_only(
     assert res.exit_code == 0 and "API key: not set" in res.stdout
 
 
-def test_doctor_refuses_the_avi_source(
+def _default_atlas_cfg(cfg: Config) -> Config:
+    """The template's ``prior.ag_source``, which is ``avi``, with the Atlas."""
+    return with_patch(cfg, sequence={"backend": "atlas"})
+
+
+def test_doctor_passes_the_avi_source(
     cli: Cli, offline_cfg: Config, tmp_path: Path, stub: StubAtlasClient
 ) -> None:
-    res = _doctor(cli, with_patch(offline_cfg, sequence={"backend": "atlas"}), tmp_path)
-    assert res.exit_code == 1 and "context_max" in res.stdout
+    cfg = _default_atlas_cfg(offline_cfg)
+    assert cfg.prior.ag_source == "avi"
+    for options in ([], ["--no-network"]):
+        res = _doctor(cli, cfg, tmp_path, *options)
+        assert res.exit_code == 0 and "context_max" not in res.stdout, res.output
+
+
+def test_doctor_says_when_the_service_has_no_avi_score(
+    cli: Cli, offline_cfg: Config, tmp_path: Path, stub: StubAtlasClient
+) -> None:
+    del stub.metadata["AVI_SCORE"]
+    res = _doctor(cli, _default_atlas_cfg(offline_cfg), tmp_path)
+    assert res.exit_code == 1 and "prior.ag_source: FAIL" in res.stdout
+    assert "AVI_SCORE" in res.stdout and "context_max" in res.stdout
+    res = _doctor(cli, _atlas_cfg(offline_cfg), tmp_path)
+    assert res.exit_code == 0, res.output
+
+
+def test_a_run_with_the_default_ag_source(offline_cfg: Config, stub: StubAtlasClient) -> None:
+    rd = run_pipeline(_default_atlas_cfg(offline_cfg))
+    variant = pl.read_parquet(rd / "m2_variant.parquet")
+    assert variant["ag_source"].unique().to_list() == ["avi"]
+    assert variant["avi"].null_count() == 0 and not variant["backend_missing"].any()
+    tracks = pl.read_parquet(rd / "m2_tracks.parquet")
+    assert tracks.height > 0 and set(tracks["scorer"]) <= set(SCORER_OUTPUT_TYPE)
+
+
+def test_a_service_that_refuses_every_substitution_fails_the_run(
+    offline_cfg: Config, stub: StubAtlasClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def refuse(variant: object, *, requested_scorers: Sequence[str]) -> None:
+        raise ValueError("invalid request")
+
+    monkeypatch.setattr(stub, "query_variant", refuse)
+    monkeypatch.setattr(lookup.time, "sleep", lambda s: None)  # pyright: ignore[reportUnknownLambdaType]
+    cfg = _default_atlas_cfg(offline_cfg)
+    with pytest.raises(LookupFailed):
+        run_pipeline(cfg)
+    rd = latest_run_dir(cfg)
+    assert not (rd / "m2_variant.parquet").exists()
+    with closing(sqlite3.connect(cfg.runtime.cache_dir / "lookups.sqlite")) as db:
+        assert db.execute("SELECT COUNT(*) FROM lookups").fetchone() == (0,)
 
 
 def test_doctor_refuses_the_live_backend(cli: Cli, offline_cfg: Config, tmp_path: Path) -> None:

@@ -36,6 +36,9 @@ from epispectra.m2.backend import (
 )
 from epispectra.provenance import API_KEY_ENV
 
+# The name of the AVI score in the service's scorer list (probe of 2027-01-01).
+AVI_SCORER = "AVI_SCORE"
+
 # Requests submitted and not yet given out, per worker. Only these are lost at an
 # interrupt, and one waiting for each running one keeps the workers busy.
 _AHEAD = 2
@@ -115,8 +118,12 @@ class AtlasBackend:
 
     One request per variant and ``max_workers`` of them at a time. The scorers asked
     for are those of the service that ``SCORER_OUTPUT_TYPE`` names, or ``scorers``,
-    and ``avi_scorer``, whose one value is the ``avi`` of a result. Without
-    ``avi_scorer``, or when the service does not have it, ``has_avi`` is false.
+    and ``avi_scorer``, whose one value is the ``avi`` of a result. With
+    ``avi_scorer=None``, or when the service does not list it, ``has_avi`` is false.
+
+    The Atlas holds every single-base substitution, so a refusal of one is an error
+    of that variant, which is not cached and counts as a failure, and not
+    ``not_in_backend``.
 
     The service states no version, so ``model_version`` is made from the track table:
     it changes with the tracks, not with a change of the values behind them.
@@ -133,7 +140,7 @@ class AtlasBackend:
         max_workers: int = 10,
         scorers: Sequence[str] | None = None,
         *,
-        avi_scorer: str | None = None,
+        avi_scorer: str | None = AVI_SCORER,
     ) -> None:
         if max_workers < 1:
             raise ValueError(f"max_workers is {max_workers}; it has to be at least 1")
@@ -151,7 +158,7 @@ class AtlasBackend:
         timeout: float | None = 120.0,
         env: str = API_KEY_ENV,
         *,
-        avi_scorer: str | None = None,
+        avi_scorer: str | None = AVI_SCORER,
     ) -> "AtlasBackend":
         """A backend with the key of ``env``; nothing is sent until it is used.
 
@@ -260,7 +267,8 @@ class AtlasBackend:
     ) -> VariantScores:
         """The result of one variant; only a refused key raises."""
         try:
-            variant = make_variant(*parse_variant_id(variant_id))
+            chrom, pos, ref, alt = parse_variant_id(variant_id)
+            variant = make_variant(chrom, pos, ref, alt)
         except ValueError:
             return _error(variant_id, "not a variant that the client accepts (ValueError)")
         try:
@@ -274,11 +282,9 @@ class AtlasBackend:
                 return _error(variant_id, str(error))
             except Exception as error:  # a response of another form than expected
                 return _error(variant_id, f"the response cannot be read ({_describe(error)})")
-        if kind == "not_in_backend":
-            return VariantScores(variant_id, "not_in_backend")
         if kind == "auth":
             raise BackendAuthError(f"the Atlas service refused the credentials ({failure})")
-        return _error(variant_id, f"the Atlas request failed ({failure})")
+        return _failure(variant_id, kind, failure, substitution=len(ref) == 1 and len(alt) == 1)
 
 
 def parse_variant_id(variant_id: str) -> tuple[str, int, str, str]:
@@ -354,6 +360,23 @@ def probe_lookups(backend: SequenceBackend, variant_ids: Sequence[str]) -> Probe
 def measure_throughput(backend: SequenceBackend, variant_ids: Sequence[str]) -> float:
     """Variants per second; see ``probe_lookups``."""
     return probe_lookups(backend, variant_ids).variants_per_second
+
+
+def _failure(
+    variant_id: str, kind: Literal["not_in_backend", "error"], failure: str, substitution: bool
+) -> VariantScores:
+    """The result of a lookup that the client ended with an exception."""
+    if kind == "error":
+        return _error(variant_id, f"the Atlas request failed ({failure})")
+    # INVALID_ARGUMENT looks like NOT_FOUND here, and a substitution is never absent:
+    # taking a faulty request for absence would end a run as ok and keep "not in the
+    # Atlas" in the cache for every later one.
+    if substitution:
+        return _error(
+            variant_id,
+            f"the Atlas refused a single-base substitution, which it holds ({failure})",
+        )
+    return VariantScores(variant_id, "not_in_backend")
 
 
 class _TrackOrderError(ValueError):

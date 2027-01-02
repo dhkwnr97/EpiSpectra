@@ -19,10 +19,19 @@ from tests.m2.contract import check_backend_contract
 # The client's own AnnData construction warns about the index that it passes in.
 pytestmark = pytest.mark.filterwarnings("ignore::anndata.ImplicitModificationWarning")
 
-_TRACKS = {"DNASE": 3, "RNA_SEQ": 2, "SPLICE_SITES": 2, "ATAC": 2}
+_TRACKS = {"DNASE": 3, "RNA_SEQ": 2, "SPLICE_SITES": 2, "ATAC": 2, "AVI_SCORE": 1}
+_BARE = ("SPLICE_SITES", "AVI_SCORE")  # name and strand only, as in the service
 
 
 def _tracks(scorer: str) -> atlas_service_pb2.Metadata:
+    if scorer in _BARE:
+        bare = [
+            dna_model_pb2.TrackMetadata(
+                name=f"{scorer} {i}", strand=dna_model_pb2.STRAND_UNSTRANDED
+            )
+            for i in range(_TRACKS[scorer])
+        ]
+        return atlas_service_pb2.Metadata(tracks=dna_model_pb2.TracksMetadata(metadata=bare))
     tracks = [
         dna_model_pb2.TrackMetadata(
             name=f"{scorer} {i}",
@@ -43,7 +52,7 @@ def _score(scorer: str, rows: int) -> atlas_service_pb2.DenseVariantScore:
     """Quantiles 0.1, 0.2, ... over rows and tracks; the raw score is ten times that."""
     quantiles = (np.arange(rows * _TRACKS[scorer], dtype=np.float32) + 1) / 10
     metadata = [_tracks(scorer)]
-    if scorer != "DNASE":
+    if scorer not in ("DNASE", "AVI_SCORE"):
         genes = [dna_model_pb2.GeneScorerMetadata(gene_id=f"G{i}") for i in range(rows)]
         metadata.append(
             atlas_service_pb2.Metadata(
@@ -100,7 +109,12 @@ class _Service:
         # Two genes for RNA_SEQ, none for SPLICE_SITES and nothing at all for ATAC.
         return atlas_service_pb2.DenseVariantScores(
             variant=request.variant,
-            scores=[_score("DNASE", 1), _score("RNA_SEQ", 2), _score("SPLICE_SITES", 0)],
+            scores=[
+                _score("DNASE", 1),
+                _score("RNA_SEQ", 2),
+                _score("SPLICE_SITES", 0),
+                _score("AVI_SCORE", 1),
+            ],
         )
 
     def ListDenseVariantScores(self, request, metadata=None):
@@ -126,7 +140,9 @@ def test_the_scores_of_the_client_become_blocks() -> None:
         assert np.isnan(blocks[name].raw).all(), name
     table = backend.track_table().frame
     assert table["ontology_curie"].to_list()[:2] == ["CL:0000236", "CL:0000237"]
-    assert table["biosample"].unique().to_list() == ["B cell"]
+    assert table["biosample"].unique().sort().to_list() == [None, "B cell"]
+    assert backend.has_avi and scores.avi == pytest.approx(1.0)
+    assert "AVI_SCORE" not in table["scorer"].to_list()
 
 
 @pytest.mark.parametrize(
@@ -140,11 +156,14 @@ def test_the_scores_of_the_client_become_blocks() -> None:
     ],
 )
 def test_the_status_codes_of_the_service(code: grpc.StatusCode, status: str) -> None:
-    (scores,) = _backend({7: code}).score_variants(["chr1:7:A:G"])
+    (scores,) = _backend({7: code}).score_variants(["chr1:7:AT:A"])
     assert scores.status == status
     assert "text of the service" not in str(scores.error)
     if status == "error":
         assert code.name in str(scores.error)
+    # A substitution is never missing from the Atlas.
+    (scores,) = _backend({7: code}).score_variants(["chr1:7:A:G"])
+    assert scores.status == "error" and code.name in str(scores.error)
 
 
 @pytest.mark.parametrize(

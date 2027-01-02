@@ -34,7 +34,7 @@ from epispectra.core.eb import LocusBatch
 from epispectra.m0.harmonize import too_many_strand_flipped
 from epispectra.m0.liftover import Lifter
 from epispectra.m0.refseq import RefGenome
-from epispectra.m2.atlas import AtlasBackend, AtlasError, probe_lookups
+from epispectra.m2.atlas import AVI_SCORER, AtlasBackend, AtlasError, probe_lookups
 from epispectra.m2.backend import BackendAuthError
 from epispectra.m2.transform import load_ag_transform
 from epispectra.pipeline import (
@@ -250,6 +250,14 @@ def _trial_lookups(report: _Report, cfg: Config | None) -> None:
     try:
         variants = _trial_snvs(RefGenome(genome))
         backend = AtlasBackend.from_env(max_workers=workers)
+        # Only the service's scorer list tells whether a run can take the AVI score.
+        if cfg is not None and cfg.prior.ag_source == "avi" and not backend.has_avi:
+            report.line(
+                "prior.ag_source",
+                f'"avi", but the Atlas lists no scorer {AVI_SCORER}: '
+                "set prior.ag_source: context_max",
+                ok=False,
+            )
         probe = probe_lookups(backend, variants)
     except (AtlasError, BackendAuthError) as error:  # their messages are this package's
         report.line(name, str(error), ok=False)
@@ -315,14 +323,6 @@ def doctor(
         report.line("Backend", '"live" is not available in this version', ok=False)
     else:
         report.line("Backend", backend)
-    # `make_backend` names no AVI scorer, so the Atlas backend has no AVI score.
-    if cfg is not None and backend == "atlas" and cfg.prior.ag_source == "avi":
-        report.line(
-            "prior.ag_source",
-            '"avi", but this version takes no AVI score from the Atlas: '
-            "set prior.ag_source: context_max",
-            ok=False,
-        )
     if no_network or backend != "atlas" or not has_key or (config is not None and cfg is None):
         report.line("Trial lookups", "not run")
     else:

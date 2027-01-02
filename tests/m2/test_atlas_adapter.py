@@ -18,6 +18,7 @@ import pytest
 from alphagenome.atlas import atlas
 
 from epispectra.m2.atlas import (
+    AVI_SCORER,
     AtlasBackend,
     AtlasError,
     anndata_to_block,
@@ -25,9 +26,10 @@ from epispectra.m2.atlas import (
     measure_throughput,
     parse_variant_id,
 )
-from epispectra.m2.backend import BackendAuthError
+from epispectra.m2.backend import SCORER_OUTPUT_TYPE, BackendAuthError
 from tests.m2.contract import check_backend_contract
-from tests.m2.stub_atlas import StubAtlasClient, make_anndata
+from tests.m2.stub_atlas import SERVICE_SCORERS, StubAtlasClient, make_anndata
+from tests.m2.test_atlas_live import describe_responses
 
 KEY = "FAKE-KEY-9d1c"
 ID = "chr1:7:A:G"
@@ -102,10 +104,10 @@ def test_only_the_scorers_that_are_used_are_requested() -> None:
     stub = StubAtlasClient(
         scorers={"DNASE": 2, "CONTACT_MAPS": 2, "ATAC_ACTIVE": 2, "AVI_SCORE": 1, "CAGE": 0}
     )
-    backend = AtlasBackend(stub)
+    backend = AtlasBackend(stub, avi_scorer=None)
     assert backend.has_avi is False
     assert stub.metadata_calls == 0  # without an AVI scorer that needs no request
-    scores = _one(stub)
+    scores = _one(stub, avi_scorer=None)
     assert stub.requested == {("DNASE",)}
     assert [block.scorer for block in scores.blocks] == ["DNASE"] and scores.avi is None
 
@@ -228,10 +230,84 @@ def test_tracks_in_another_order_than_the_metadata_are_an_error() -> None:
     assert scores.status == "error" and "DNASE" in str(scores.error)
 
 
-def test_no_avi_without_a_configured_scorer_name() -> None:
+def test_the_avi_scorer_is_the_one_of_the_service_by_default() -> None:
+    assert AVI_SCORER == "AVI_SCORE"
+    stub = StubAtlasClient()
+    backend = AtlasBackend(stub)
+    assert backend.has_avi is True
+    (scores,) = backend.score_variants([ID])
+    assert scores.avi is not None and scores.avi >= 0
+    # The ten track scorers and AVI_SCORE: no feature scorer and no _ACTIVE twin.
+    assert stub.requested == {(*SCORER_OUTPUT_TYPE, "AVI_SCORE")}
+
+
+def test_the_default_without_the_scorer_in_the_metadata() -> None:
+    backend = AtlasBackend(StubAtlasClient(scorers={"DNASE": 2}))
+    assert backend.has_avi is False
+    (scores,) = backend.score_variants([ID])
+    assert scores.avi is None
+
+
+def test_the_avi_scorer_can_be_turned_off() -> None:
     stub = StubAtlasClient(scorers={"DNASE": 2, "AVI_SCORE": 1})
-    assert AtlasBackend(stub).has_avi is False
-    assert _one(stub).avi is None
+    assert AtlasBackend(stub, avi_scorer=None).has_avi is False
+    assert _one(stub, avi_scorer=None).avi is None
+
+
+def test_the_track_table_of_the_metadata_of_the_service() -> None:
+    stub = StubAtlasClient()
+    backend = AtlasBackend(stub)
+    frame = backend.track_table().frame
+    sizes = dict(frame.group_by("scorer").len().iter_rows())
+    assert sizes == {name: SERVICE_SCORERS[name] for name in SCORER_OUTPUT_TYPE}
+    assert frame.height == 4870
+    rows = {(row["scorer"], row["track_index"]): row for row in frame.to_dicts()}
+    bare = rows["SPLICE_SITES", 1]  # a scorer with name and strand only
+    assert bare == {
+        "scorer": "SPLICE_SITES",
+        "track_index": 1,
+        "track_id": "SPLICE_SITES track 0",
+        "output_type": "splicing",
+        "biosample": None,
+        "ontology_curie": None,
+        "assay": "SPLICE_SITES",
+        "target": None,
+        "strand": "-",
+    }
+    assert rows["ATAC", 0]["biosample"] == "B cell" and rows["ATAC", 0]["target"] is None
+    # The biosample name goes before the GTEx tissue.
+    assert rows["RNA_SEQ", 1]["biosample"] == "T cell"
+    assert rows["CHIP_TF", 2]["target"] == "TF2"
+    assert rows["CHIP_HISTONE", 0]["target"] == "H3K27ac"
+    assert not frame.select("track_id", "assay", "strand", "output_type").null_count().sum_horizontal()[0]
+    check_backend_contract(backend, [ID, "chr1:8:AT:A"])
+
+
+@pytest.mark.parametrize("code", ["ValueError", "NOT_FOUND"])
+def test_a_refused_single_base_substitution_is_an_error(code: str) -> None:
+    # The Atlas holds every substitution, so a refusal of one is a fault of the request.
+    raised = ValueError("refused")
+    if code == "NOT_FOUND":
+        raised.__cause__ = _RpcFailure()
+    scores = _one(StubAtlasClient(scorers={"DNASE": 2}, raises={ID: raised}))
+    assert scores.status == "error" and "ValueError" in str(scores.error)
+    assert "refused" in str(scores.error).lower() and scores.blocks == ()
+
+
+@pytest.mark.parametrize("variant_id", ["chr1:7:AT:A", "chr1:7:A:AT", "chr1:7:AT:GC"])
+def test_a_refused_variant_of_another_kind_is_not_in_the_backend(variant_id: str) -> None:
+    stub = StubAtlasClient(scorers={"DNASE": 2}, raises={variant_id: ValueError("not found")})
+    assert _one(stub, variant_id).status == "not_in_backend"
+
+
+def test_the_live_tests_can_describe_the_responses() -> None:
+    stub = StubAtlasClient(no_rows=["SPLICE_SITES"], omit={ID: ["PROCAP"]})
+    text = "\n".join(describe_responses(AtlasBackend(stub), [ID]))
+    assert "DNASE: 1 row(s), 305 tracks, quantile layer: yes" in text
+    assert "RNA_SEQ: 3 row(s), 371 tracks, quantile layer: yes" in text
+    assert "SPLICE_SITES: 0 row(s), 2 tracks" in text
+    assert "PROCAP: not in the response" in text
+    assert "AVI_SCORE values: raw " in text and "quantile " in text
 
 
 def test_the_configured_avi_scorer() -> None:
@@ -384,8 +460,9 @@ def test_from_env_connects_at_first_use_and_keeps_no_key(monkeypatch: pytest.Mon
     monkeypatch.setattr(atlas, "create", create)
     monkeypatch.setenv("ALPHAGENOME_API_KEY", KEY)
     backend = AtlasBackend.from_env(max_workers=2, timeout=7.0)
-    assert created == [] and backend.has_avi is False
+    assert created == []
     assert KEY not in repr(backend) + repr(vars(backend)) + repr(vars(backend.client))
+    assert backend.has_avi is False  # the stub lists no AVI scorer
     list(backend.score_variants([ID, "chr1:8:A:G"]))
     assert created == [(KEY, 7.0)]
 
