@@ -191,7 +191,8 @@ class MotifSet:
     """The matrices that are scanned.
 
     Matrix ``i`` is ``logodds[offsets[i] : offsets[i] + lengths[i]]`` and a word matches
-    it if its score reaches ``thresholds[i]``, a whole number of ``SCORE_STEP``.
+    it if its score reaches ``thresholds[i]``. Scores are whole numbers of ``SCORE_STEP``,
+    as are the thresholds of a built bundle; one between two steps takes the upper one.
     """
 
     ids: list[str]
@@ -216,7 +217,9 @@ class MotifSet:
 
     @cached_property
     def _threshold_steps(self) -> _Floats:
-        return np.rint(self.thresholds.astype(np.float64) / SCORE_STEP).astype(np.float32)
+        # Rounded up, but not for the error of a whole step held in float32.
+        steps = self.thresholds.astype(np.float64) / SCORE_STEP
+        return np.ceil(steps - 1e-3).astype(np.float32)
 
 
 def load_motifs(bundle: Bundle) -> MotifSet:

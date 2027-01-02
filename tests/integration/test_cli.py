@@ -202,6 +202,16 @@ def test_a_limit_of_flipped_rows_outside_0_to_1_is_a_config_error(
     assert not offline_cfg.runtime.out_dir.exists()
 
 
+def test_a_negative_card_limit_is_a_config_error(cli: Cli, offline_cfg: Config, tmp_path: Path):
+    data = offline_cfg.model_dump(mode="json")
+    data["cards"]["max_cards"] = -1
+    path = tmp_path / "config.yaml"
+    path.write_text(yaml.safe_dump(data), encoding="utf-8")
+    res = cli(["run", str(path)])
+    assert res.exit_code == 2 and "max_cards" in res.stderr, res.output
+    assert not offline_cfg.runtime.out_dir.exists()
+
+
 # --- init ------------------------------------------------------------------------
 
 

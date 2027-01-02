@@ -134,8 +134,8 @@ class Thresholds(_Section):
 
 
 class CardsConfig(_Section):
-    min_pip: float = 0.1
-    max_cards: int = 500
+    min_pip: float = Field(default=0.1, ge=0, le=1)
+    max_cards: int = Field(default=500, ge=0)
     thresholds: Thresholds = Thresholds()
 
 

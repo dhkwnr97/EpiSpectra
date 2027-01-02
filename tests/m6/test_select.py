@@ -1,10 +1,13 @@
 """Which variants get a mechanism card."""
 
 from collections.abc import Mapping, Sequence
+from typing import Any
 
 import polars as pl
 import pytest
+from pydantic import ValidationError
 
+from epispectra.config import CardsConfig
 from epispectra.m6.cards import select_card_variants
 
 
@@ -79,3 +82,24 @@ def test_ties_go_by_variant_id_in_any_row_order():
 def test_no_loci_gives_an_empty_table():
     sel = select_card_variants(posterior_frame({}))
     assert sel.height == 0 and sel.columns[-1] == "card_reason"
+
+
+@pytest.mark.parametrize(
+    "limits",
+    [{"max_cards": -1}, {"min_pip": -0.1}, {"min_pip": 1.1}, {"min_pip": float("nan")}],
+)
+def test_limits_out_of_range_are_refused(limits: dict[str, Any]):
+    name = next(iter(limits))
+    with pytest.raises(ValueError, match=name):
+        select_card_variants(posterior_frame({"L1": [(0.5, True)]}), **limits)
+    with pytest.raises(ValidationError, match=name):
+        CardsConfig.model_validate(limits)
+
+
+def test_limits_at_the_ends_of_their_range_are_taken():
+    post = posterior_frame({"L1": [(1.0, True), (0.0, True)]})
+    assert select_card_variants(post, max_cards=0).height == 0
+    assert select_card_variants(post, min_pip=0.0).height == 2
+    assert select_card_variants(post, min_pip=1.0).height == 1
+    for limits in ({"max_cards": 0}, {"min_pip": 0.0}, {"min_pip": 1.0}):
+        CardsConfig.model_validate(limits)

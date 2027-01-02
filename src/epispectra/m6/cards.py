@@ -18,7 +18,12 @@ def select_card_variants(
     then ``pip`` from the largest, then ``variant_id``.
 
     ``posterior`` needs ``locus_id``, ``variant_id``, ``pip``, ``rank`` and ``in_cs95``.
+    A ``min_pip`` outside [0, 1] or a negative ``max_cards`` is a ``ValueError``.
     """
+    if not 0 <= min_pip <= 1:
+        raise ValueError(f"min_pip must be between 0 and 1, not {min_pip}")
+    if max_cards < 0:
+        raise ValueError(f"max_cards must be 0 or more, not {max_cards}")
     strong = pl.col("in_cs95") & (pl.col("pip") >= min_pip)
     # The place of a variant in its locus, by pip and then variant_id.
     place = pl.int_range(pl.len()).over("locus_id")

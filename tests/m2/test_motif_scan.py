@@ -1,5 +1,6 @@
 """The local motif scan of the card variants, and stage ``m2_motifs``."""
 
+import json
 import logging
 from pathlib import Path
 
@@ -25,9 +26,11 @@ from epispectra.m2.motifs import (
 )
 from epispectra.m6.cards import select_card_variants
 from epispectra.pipeline import RunContext, run_pipeline
+from epispectra.provenance import sha256_file
 from epispectra.schemas import M2_MOTIFS
 from tests.fixtures.genome import make_genome
 from tests.fixtures.mini_bundle import MiniBundle
+from tests.fixtures.runs import with_patch
 
 _STAGES = ["m0", "m1_bf", "m3", "m4", "m1_pass1", "m2_lookup", "m5", "m2_motifs"]
 _CONSENSUS = "ACGTTGCAAC"
@@ -118,6 +121,29 @@ def test_a_score_of_exactly_the_threshold_passes():
     )
     out = scan_snv(exact, left="ACGT", ref="A", alt="T", right="GCAAC")
     assert out["change"].to_list() == ["gain"]
+
+
+@pytest.mark.parametrize(("above", "changes"), [(0.4, []), (-0.4, ["gain"])])
+def test_a_threshold_between_two_steps_needs_the_upper_one(above: float, changes: list[str]):
+    best = np.rint(M.logodds.max(axis=1) / 0.01).sum()  # the score of the consensus, in steps
+    threshold = np.array([(best + above) * 0.01], dtype=np.float32)
+    between = MotifSet(M.ids, M.tf_names, M.lengths, M.offsets, threshold, M.logodds)
+    out = scan_snv(between, left="ACGT", ref="A", alt="T", right="GCAAC")
+    assert out["change"].to_list() == changes
+
+
+def test_thresholds_of_whole_steps_stay_whole_in_float32():
+    steps = np.arange(-20_000, 20_001)
+    count = len(steps)
+    motifs = MotifSet(
+        ids=[""] * count,
+        tf_names=[[]] * count,
+        lengths=np.ones(count, dtype=np.int64),
+        offsets=np.zeros(count, dtype=np.int64),
+        thresholds=(steps * 0.01).astype(np.float32),
+        logodds=np.zeros((1, 4), dtype=np.float32),
+    )
+    np.testing.assert_array_equal(motifs._threshold_steps, steps)  # pyright: ignore[reportPrivateUsage]
 
 
 def test_ties_take_the_plus_strand_then_the_smaller_offset():
@@ -226,23 +252,60 @@ def test_stage_scans_only_card_variants(fake_cfg: Config, with_fake: FakeBackend
     assert (mot["source"] == "local_scan").all()
 
 
-def test_stage_finds_a_planted_motif_and_is_deterministic(fake_cfg: Config, with_fake: FakeBackend):
-    rd = run_pipeline(fake_cfg, stages=_STAGES[:-1])
-    m0 = pl.read_parquet(rd / "m0_variants.parquet")
-    genome = RefGenome(fake_cfg.reference.genome)
-    cards = select_card_variants(pl.read_parquet(rd / "m5_posterior.parquet"))
-    # A matrix of the reference sequence around a card variant: its ALT must lose it.
-    card = m0.filter(variant_id=cards["variant_id"][0]).row(0, named=True)
-    word = genome.fetch(card["chrom"], card["pos"] - 6, card["pos"] + 5)
-    planted = motif_set(word)
-    table = m0.join(cards, on="variant_id", how="semi")
-    out = motif_changes(table, genome, planted)
-    assert out.filter(variant_id=card["variant_id"])["change"].to_list() == ["loss"]
+def _plant_motifs(root: Path, motifs: MotifSet) -> None:
+    """Replace the motif files of the bundle in ``root`` and their manifest entries."""
+    directory = root / "motifs"
+    pl.DataFrame(
+        {
+            "motif_id": motifs.ids,
+            "tf_names": motifs.tf_names,
+            "length": motifs.lengths,
+            "offset": motifs.offsets,
+            "threshold": motifs.thresholds.astype(np.float64),
+            "excluded": [False] * len(motifs.ids),
+        }
+    ).write_parquet(directory / "motifs.parquet")
+    with (directory / "pwms.npz").open("wb") as handle:
+        np.savez(handle, logodds=motifs.logodds)
+    path = root / "bundle_manifest.json"
+    manifest = json.loads(path.read_text(encoding="utf-8"))
+    for name in ("motifs/motifs.parquet", "motifs/pwms.npz"):
+        file = root / name
+        manifest["files"][name] = {"sha256": sha256_file(file), "bytes": file.stat().st_size}
+    path.write_text(json.dumps(manifest), encoding="utf-8")
 
-    first = run_pipeline(fake_cfg, stages=_STAGES)
-    second = run_pipeline(fake_cfg, stages=_STAGES)
+
+def test_stage_finds_planted_motifs_of_card_variants_only(fake_cfg: Config, with_fake: FakeBackend):
+    cfg = with_patch(fake_cfg, cards={"max_cards": 2})  # so that some candidates get no card
+    rd = run_pipeline(cfg, stages=_STAGES[:-1])
+    posterior = pl.read_parquet(rd / "m5_posterior.parquet")
+    cards = select_card_variants(posterior, max_cards=2)["variant_id"].to_list()
+    other = next(v for v in posterior["variant_id"].to_list() if v not in cards)
+    m0 = pl.read_parquet(rd / "m0_variants.parquet")
+    genome = RefGenome(cfg.reference.genome)
+
+    def word(variant_id: str, allele: str) -> str:
+        """Eleven bases with the ``ref`` or ``alt`` of the variant in the middle."""
+        row = m0.row(by_predicate=pl.col("variant_id") == variant_id, named=True)
+        at = row["pos"] - 1
+        left = genome.fetch(row["chrom"], at - 5, at)
+        return left + row[allele] + genome.fetch(row["chrom"], at + 1, at + 6)
+
+    # M1 is lost by the first card, M2 gained by the second, M3 sits on a non-card variant.
+    _plant_motifs(
+        cfg.reference.bundle,
+        motif_set(word(cards[0], "ref"), word(cards[1], "alt"), word(other, "ref")),
+    )
+    first = run_pipeline(cfg, stages=_STAGES)
+    second = run_pipeline(cfg, stages=_STAGES)
     a, b = (pl.read_parquet(run / "m2_motifs.parquet") for run in (first, second))
     assert a.columns == list(M2_MOTIFS)
+    assert a.select("variant_id", "motif_id", "change", "strand", "offset").rows() == sorted(
+        [(cards[0], "M1", "loss", "+", -5), (cards[1], "M2", "gain", "+", -5)],
+        key=lambda row: posterior.row(by_predicate=pl.col("variant_id") == row[0], named=True)[
+            "locus_id"
+        ],
+    )
     assert_frame_equal(a, b)
 
 
