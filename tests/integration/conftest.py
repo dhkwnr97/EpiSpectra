@@ -17,9 +17,11 @@ from epispectra.config import (
     SequenceConfig,
 )
 from epispectra.m0.refseq import RefGenome
+from epispectra.m2 import lookup
+from epispectra.m2.fake import FakeBackend
 from tests.fixtures.genome import make_genome
 from tests.fixtures.mini_bundle import MiniBundle
-from tests.fixtures.runs import write_yaml
+from tests.fixtures.runs import with_patch, write_yaml
 from tests.fixtures.sumstats import SynthLocus, synth_sumstats
 
 # The loci of the ``synth_m0`` fixture; test_m0_table_is_the_synth_m0_fixture compares them.
@@ -74,6 +76,20 @@ def offline_cfg_null(
 ) -> Config:
     """The same run with summary statistics that hold no significant variant."""
     return _offline(tmp_path, genome, genome_path, mini, ())
+
+
+@pytest.fixture
+def fake_cfg(offline_cfg: Config) -> Config:
+    """``offline_cfg`` with a backend, which a test replaces by ``FakeBackend``."""
+    return with_patch(offline_cfg, sequence={"backend": "atlas"})
+
+
+@pytest.fixture
+def with_fake(monkeypatch: pytest.MonkeyPatch) -> FakeBackend:
+    """``lookup.make_backend`` gives one ``FakeBackend``, which this returns."""
+    backend = FakeBackend()
+    monkeypatch.setattr(lookup, "make_backend", lambda cfg: backend)  # pyright: ignore[reportUnknownLambdaType]
+    return backend
 
 
 @pytest.fixture

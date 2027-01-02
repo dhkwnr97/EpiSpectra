@@ -1,0 +1,272 @@
+# The test bodies from the task brief are kept verbatim and leave parameters unannotated.
+# pyright: reportMissingParameterType=false, reportUnknownParameterType=false
+# pyright: reportUnknownArgumentType=false, reportUnknownVariableType=false
+# pyright: reportUnknownLambdaType=false, reportUnknownMemberType=false
+"""The lookup stage in the pipeline: tables, manifest, failures and resume."""
+
+import json
+from collections.abc import Iterator, Sequence
+from pathlib import Path
+from typing import Any
+
+import polars as pl
+import pytest
+
+from epispectra.config import Config
+from epispectra.m2 import lookup
+from epispectra.m2.backend import BackendAuthError, VariantScores
+from epispectra.m2.cache import LookupCache
+from epispectra.m2.fake import FakeBackend
+from epispectra.m2.lookup import LookupFailed
+from epispectra.pipeline import run_pipeline
+from epispectra.schemas import M2_TRACKS, M2_VARIANT
+from tests.fixtures.runs import latest_run_dir, with_patch, write_yaml
+
+
+@pytest.fixture
+def fake_cfg(fake_cfg: Config) -> Config:
+    """The shared ``fake_cfg`` with every variant of positive posterior as a candidate.
+
+    The synthetic loci have one candidate each at the default coverage, and a network
+    that is lost after 120 lookups needs more candidates than that.
+    """
+    return with_patch(fake_cfg, sequence={"candidate_coverage": 1.0})
+
+
+def test_resume_after_network_loss(fake_cfg, monkeypatch):            # Review Focus 3
+    down = FakeBackend(fail_after=120); monkeypatch.setattr(lookup, "make_backend", lambda cfg: down)  # noqa: E702
+    monkeypatch.setattr(lookup.time, "sleep", lambda s: None)
+    with pytest.raises(LookupFailed):
+        run_pipeline(fake_cfg)
+    rd = latest_run_dir(fake_cfg)
+    assert json.loads((rd / "stages" / "m2_lookup.json").read_text())["status"] == "failed" and not (rd / "m2_variant.parquet").exists()
+    up = FakeBackend(); monkeypatch.setattr(lookup, "make_backend", lambda cfg: up)  # noqa: E702
+    assert run_pipeline(fake_cfg, resume=True) == rd
+    n = pl.read_parquet(rd / "m1_variants.parquet").filter("is_candidate").height
+    assert up.calls == n - 120 and json.loads((rd / "stages" / "m2_lookup.json").read_text())["status"] == "ok"
+    assert json.loads((rd / "manifest.json").read_text())["backend"]["stats"]["cache_hits"] == 120
+
+
+# --- further rules ---------------------------------------------------------------
+
+
+def _json(path: Path) -> dict[str, Any]:
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def _backend_block(run_dir: Path) -> dict[str, Any]:
+    return _json(run_dir / "manifest.json")["backend"]
+
+
+def _candidates(run_dir: Path) -> pl.DataFrame:
+    return pl.read_parquet(run_dir / "m1_variants.parquet").filter("is_candidate")
+
+
+def _use(monkeypatch: pytest.MonkeyPatch, backend: FakeBackend) -> FakeBackend:
+    monkeypatch.setattr(lookup, "make_backend", lambda cfg: backend)
+    return backend
+
+
+def test_the_tables_of_a_run_without_a_backend(offline_cfg: Config) -> None:
+    rd = run_pipeline(offline_cfg)
+    variant = pl.read_parquet(rd / "m2_variant.parquet")
+    tracks = pl.read_parquet(rd / "m2_tracks.parquet")
+    ids = _candidates(rd)["variant_id"].to_list()
+    assert variant["variant_id"].to_list() == ids and len(ids) > 0
+    assert set(M2_VARIANT) <= set(variant.columns)
+    assert variant["backend"].unique().to_list() == ["none"] and variant["backend_missing"].all()
+    for name in ("avi", "ag_impact", "model_version", "status"):
+        assert variant[name].null_count() == len(ids), name
+    assert tracks.height == 0 and tracks.columns == [*M2_TRACKS, "scorer", "target"]
+    block = _backend_block(rd)
+    assert block["name"] == "none" and block["lookups"] == 0
+    assert block["model_version"] is None and block["scorer_hash"] is None
+    assert block["stats"]["candidates"] == len(ids) and block["context_tracks_stored"] is None
+    assert not offline_cfg.runtime.cache_dir.exists()
+
+
+def test_the_tables_have_the_same_types_with_and_without_a_backend(
+    offline_cfg: Config, fake_cfg: Config, with_fake: FakeBackend
+) -> None:
+    without, with_one = run_pipeline(offline_cfg), run_pipeline(fake_cfg)
+    for name in ("m2_variant", "m2_tracks"):
+        a = pl.read_parquet(without / f"{name}.parquet")
+        b = pl.read_parquet(with_one / f"{name}.parquet")
+        assert a.schema == b.schema, name
+
+
+def test_a_run_with_a_backend(fake_cfg: Config, with_fake: FakeBackend) -> None:
+    rd = run_pipeline(fake_cfg)
+    ids = _candidates(rd)["variant_id"].to_list()
+    variant = pl.read_parquet(rd / "m2_variant.parquet")
+    tracks = pl.read_parquet(rd / "m2_tracks.parquet")
+    assert variant["variant_id"].to_list() == ids and not variant["backend_missing"].any()
+    assert tracks.filter(pl.col("selected_by").str.contains("context")).height > 0
+    # m5 takes the scores from the table of the stage.
+    post = pl.read_parquet(rd / "m5_posterior.parquet")
+    joined = post.join(variant.select("variant_id", score="ag_impact"), on="variant_id")
+    assert joined["ag_impact"].to_list() == pytest.approx(joined["score"].to_list())
+    assert not any("backend_missing" in f for f in post["flags"]) and (post["ag_impact"] > 0).any()
+
+    block = _backend_block(rd)
+    assert block["name"] == "fake" and block["model_version"] == "fake-1-seed0"
+    assert block["scorer_hash"] == with_fake.track_table().hash()
+    assert block["lookups"] == len(ids) == with_fake.calls
+    assert block["stats"]["lookups"] == len(ids) and block["cache_hits"] == 0
+    assert block["context_tracks_stored"] is True and block["context_tracks_omitted"] is None
+    record = _json(rd / "stages" / "m2_lookup.json")
+    assert record["counts"]["context_tracks_stored"] == 1 and record["warnings"] == []
+    assert (fake_cfg.runtime.cache_dir / "lookups.sqlite").is_file()
+
+
+def test_the_manifest_block_of_a_resume_that_skips_the_stage(
+    fake_cfg: Config, with_fake: FakeBackend
+) -> None:
+    rd = run_pipeline(fake_cfg)
+    block, calls = _backend_block(rd), with_fake.calls
+    (rd / "manifest.json").unlink()
+    assert run_pipeline(fake_cfg, resume=True) == rd
+    assert with_fake.calls == calls and _backend_block(rd) == block
+    log = (rd / "logs" / "run.log").read_text(encoding="utf-8")
+    assert "m2_lookup: skipped, up to date" in log
+    run_pipeline(fake_cfg, resume=True, stages=["m0"])
+    assert _backend_block(rd) == block
+
+
+def test_a_later_run_asks_for_nothing(fake_cfg: Config, with_fake: FakeBackend) -> None:
+    first = run_pipeline(fake_cfg)
+    calls = with_fake.calls
+    second = run_pipeline(fake_cfg)
+    assert second != first and with_fake.calls == calls
+    block = _backend_block(second)
+    assert block["lookups"] == 0 and block["cache_hits"] == calls
+
+
+def test_the_manifest_of_a_failed_lookup_claims_no_count(
+    fake_cfg: Config, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _use(monkeypatch, FakeBackend(fail_after=0))
+    monkeypatch.setattr(lookup.time, "sleep", lambda s: None)
+    with pytest.raises(LookupFailed):
+        run_pipeline(fake_cfg)
+    block = _backend_block(latest_run_dir(fake_cfg))
+    assert block["name"] == "atlas" and block["lookups"] is None
+
+
+class _Stops(FakeBackend):
+    """Raises ``error`` once it has given ``after`` results."""
+
+    def __init__(self, error: BaseException, after: int) -> None:
+        super().__init__()
+        self.error, self.after = error, after
+
+    def score_variants(self, variant_ids: Sequence[str]) -> Iterator[VariantScores]:
+        for scores in super().score_variants(variant_ids):
+            if self.calls > self.after:
+                raise self.error
+            yield scores
+
+
+@pytest.mark.parametrize("error", [KeyboardInterrupt(), BackendAuthError("the key was refused")])
+def test_a_stopped_lookup_keeps_what_it_received(
+    fake_cfg: Config, monkeypatch: pytest.MonkeyPatch, error: BaseException
+) -> None:
+    closed: list[bool] = []
+    close = LookupCache.close
+
+    def spy(cache: LookupCache) -> None:
+        closed.append(True)
+        close(cache)
+
+    monkeypatch.setattr(LookupCache, "close", spy)
+    # Beyond a written batch of the cache (200) and of the backend (500), with a rest.
+    _use(monkeypatch, _Stops(error, after=730))
+    with pytest.raises(type(error)):
+        run_pipeline(fake_cfg)
+    rd = latest_run_dir(fake_cfg)
+    assert closed == [True]
+    assert _json(rd / "stages" / "m2_lookup.json")["status"] == "failed"
+    assert not (rd / "m2_variant.parquet").exists() and not (rd / "m2_tracks.parquet").exists()
+
+    up = _use(monkeypatch, FakeBackend())
+    assert run_pipeline(fake_cfg, resume=True) == rd
+    n = _candidates(rd).height
+    assert up.calls == n - 730 and _backend_block(rd)["cache_hits"] == 730
+    assert pl.read_parquet(rd / "m2_variant.parquet").height == n
+
+
+def _assert_no_context_rows(run_dir: Path, reason: str, words: str) -> None:
+    tracks = pl.read_parquet(run_dir / "m2_tracks.parquet")
+    assert tracks.height > 0
+    assert not tracks["selected_by"].str.contains("context").any()
+    block = _backend_block(run_dir)
+    assert block["context_tracks_stored"] is False and block["context_tracks_omitted"] == reason
+    record = _json(run_dir / "stages" / "m2_lookup.json")
+    assert record["counts"]["context_tracks_stored"] == 0
+    assert len(record["warnings"]) == 1 and words in record["warnings"][0]
+    log = (run_dir / "logs" / "run.log").read_text(encoding="utf-8")
+    assert log.count("context tracks are not stored") == 1
+    assert "WARNING m2_lookup: context tracks are not stored" in log
+
+
+def test_context_tracks_are_not_stored_for_all_groups(
+    fake_cfg: Config, with_fake: FakeBackend
+) -> None:
+    rd = run_pipeline(with_patch(fake_cfg, context={"groups": ["all"]}))
+    _assert_no_context_rows(rd, "groups_all", '"all"')
+
+
+def test_context_tracks_are_not_stored_beyond_the_row_limit(
+    fake_cfg: Config, with_fake: FakeBackend, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rd = run_pipeline(fake_cfg)
+    n = _candidates(rd).height
+    in_context = int(
+        lookup.track_in_context(
+            with_fake.track_table(), lookup.Bundle(fake_cfg.reference.bundle), ["b_cell"]
+        ).sum()
+    )
+    scores = pl.read_parquet(rd / "m2_variant.parquet")["ag_impact"]
+
+    monkeypatch.setattr(lookup, "MAX_TRACK_ROWS", n * (in_context + 50))  # not above
+    at_limit = run_pipeline(fake_cfg)
+    assert _backend_block(at_limit)["context_tracks_stored"] is True
+    monkeypatch.setattr(lookup, "MAX_TRACK_ROWS", n * (in_context + 50) - 1)
+    above = run_pipeline(fake_cfg)
+    _assert_no_context_rows(above, "track_rows_limit", "more than")
+    assert pl.read_parquet(above / "m2_variant.parquet")["ag_impact"].equals(scores)
+
+
+def test_context_max_without_a_track_in_context_stops_before_any_lookup(
+    fake_cfg: Config, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    backend = _use(monkeypatch, FakeBackend(groups=("hepatocyte",)))
+    cfg = with_patch(fake_cfg, prior={"ag_source": "context_max"})
+    with pytest.raises(ValueError, match="no track in the groups b_cell") as caught:
+        run_pipeline(cfg)
+    assert '"all"' in str(caught.value) and 'sequence.backend to "none"' in str(caught.value)
+    assert backend.calls == 0
+    rd = latest_run_dir(cfg)
+    assert _json(rd / "stages" / "m2_lookup.json")["status"] == "failed"
+    assert not (rd / "m2_variant.parquet").exists()
+
+
+def test_context_max_with_all_groups_scores_from_every_track(
+    fake_cfg: Config, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _use(monkeypatch, FakeBackend(groups=("hepatocyte",), has_avi=False))
+    cfg = with_patch(fake_cfg, prior={"ag_source": "context_max"}, context={"groups": ["all"]})
+    rd = run_pipeline(cfg)
+    variant = pl.read_parquet(rd / "m2_variant.parquet")
+    assert variant["ag_source"].unique().to_list() == ["context_max"]
+    assert not variant["backend_missing"].any() and _backend_block(rd)["ag_source"] == "context_max"
+
+
+def test_a_backend_without_adapter_exits_2_before_any_stage(
+    fake_cfg: Config, cli, tmp_path: Path
+) -> None:
+    for name in ("atlas", "live"):
+        cfg = with_patch(fake_cfg, sequence={"backend": name})
+        res = cli(["run", str(write_yaml(tmp_path, cfg))])
+        assert res.exit_code == 2 and "not available in this version" in res.stderr
+        assert not cfg.runtime.out_dir.exists() and not cfg.runtime.cache_dir.exists()

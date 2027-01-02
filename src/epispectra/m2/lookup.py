@@ -1,25 +1,50 @@
-"""The scores of the candidates: from the cache, else from a backend.
+"""The scores of the candidates, from the cache, else from a backend: stage ``m2_lookup``.
 
 A backend gives every track of a variant, which is too much to keep for all of them.
 Each result is put into the cache and reduced at once to the score behind
 ``ag_impact`` and to the tracks that later stages read, so that the score arrays of
 no more than one batch are held at a time.
+
+The cache is one file under ``runtime.cache_dir`` that all runs share, so a resume
+or a later run asks the backend only for what no run has received. The stage writes
+what it used and counted to ``m2_backend.json``, from which the manifest's
+``backend`` block is made, also by a run that skips the finished stage.
 """
 
+import dataclasses
+import json
 import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
-from typing import Literal, NamedTuple
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any, Literal, NamedTuple
 
 import numpy as np
 import polars as pl
 from numpy.typing import NDArray
 
+from epispectra.bundle.manifest import identity_files
 from epispectra.bundle.reader import Bundle
+from epispectra.config import Config, config_hash
 from epispectra.m2.backend import SequenceBackend, TrackTable, VariantScores
 from epispectra.m2.cache import LookupCache
-from epispectra.m2.transform import AgTransform
-from epispectra.schemas import M2_TRACKS, M2_VARIANT
+from epispectra.m2.transform import AgTransform, load_ag_transform
+from epispectra.pipeline import RunContext, UsageError
+from epispectra.provenance import StageRecord, make_stage_record, sha256_file
+from epispectra.schemas import M1_VARIANTS, M2_TRACKS, M2_VARIANT
+
+STAGE = "m2_lookup"
+# ``prior`` for ``ag_source``, ``sequence`` for the backend.
+SECTIONS = ("prior", "sequence")
+VARIANT_OUTPUT = "m2_variant.parquet"
+TRACKS_OUTPUT = "m2_tracks.parquet"
+BACKEND_OUTPUT = "m2_backend.json"
+CACHE_FILE = "lookups.sqlite"  # in ``runtime.cache_dir``
+# Context tracks are not stored if the table could grow beyond this: a stored row
+# takes about 170 bytes of memory at the peak, and a run must stay within 24 GB.
+MAX_TRACK_ROWS = 50_000_000
+_ROWS_BESIDE_CONTEXT = 50  # rows a variant can have from the other rules, generously
 
 _BATCH = 500  # variants per cache read and per backend request
 _TOP = 20
@@ -428,3 +453,193 @@ def _tracks_table(ids: list[str], kept: _Collected) -> pl.DataFrame:
     return kept.layout.table(kept.selections).select(
         pl.Series("variant_id", ids, dtype=pl.String).gather(variant), pl.all()
     )
+
+
+def make_backend(cfg: Config) -> SequenceBackend | None:
+    """The backend of ``sequence.backend``; None for "none".
+
+    Raises ``UsageError`` for a backend that this version has no adapter for. The
+    pipeline calls this before any stage, and the stage calls it again.
+    """
+    if cfg.sequence.backend == "none":
+        return None
+    raise UsageError(
+        f'sequence.backend "{cfg.sequence.backend}" is not available in this version: '
+        'set sequence.backend to "none", or use a dry run'
+    )
+
+
+def inputs(ctx: RunContext) -> dict[str, Path]:
+    """The files that the stage reads; without a backend the candidates only."""
+    files = {"m1_variants": ctx.path("m1_variants.parquet")}
+    if ctx.cfg.sequence.backend != "none":
+        files["m3_groups"] = ctx.path("m3_groups.json")
+        files |= identity_files(ctx.cfg.reference.bundle)
+    return files
+
+
+def run(ctx: RunContext) -> StageRecord:
+    """Write the three ``m2_lookup`` files and return the record, which the caller writes.
+
+    Nothing is written if the lookups end early, by ``LookupFailed``, a refused key or
+    an interrupt; what was received by then is in the cache.
+    """
+    started = datetime.now(UTC)
+    input_hashes = {name: sha256_file(path) for name, path in inputs(ctx).items()}
+    candidates = ctx.read("m1_variants.parquet", M1_VARIANTS).filter("is_candidate")
+    backend = make_backend(ctx.cfg)
+    if backend is None:
+        result, block = _without_backend(candidates, ctx.cfg.prior.ag_source)
+        warnings: list[str] = []
+    else:
+        result, block, warnings = _look_up(ctx, backend, candidates)
+    ctx.write(VARIANT_OUTPUT, result.variant, M2_VARIANT)
+    ctx.write(TRACKS_OUTPUT, result.tracks, M2_TRACKS)
+    ctx.write_json(BACKEND_OUTPUT, block | {"stats": result.stats})
+    counts = dict(result.stats)
+    if block["context_tracks_stored"] is not None:
+        counts["context_tracks_stored"] = int(block["context_tracks_stored"])
+    return make_stage_record(
+        STAGE,
+        ctx.run_dir,
+        input_hashes=input_hashes,
+        config_hash=config_hash(ctx.cfg, SECTIONS),
+        outputs=[VARIANT_OUTPUT, TRACKS_OUTPUT, BACKEND_OUTPUT],
+        rows={VARIANT_OUTPUT: result.variant.height, TRACKS_OUTPUT: result.tracks.height},
+        warnings=warnings,
+        started=started,
+        counts=counts,
+    )
+
+
+def manifest_block(run_dir: Path, cfg: Config) -> dict[str, Any]:
+    """The manifest's ``backend`` entry, from what the stage left in ``run_dir``.
+
+    A run without a finished lookup stage has made no lookups, unless the stage
+    failed: how many it made is then not recorded, and the counts are null.
+    """
+    block: dict[str, Any] = {"name": cfg.sequence.backend, "lookups": 0}
+    try:
+        record = json.loads((run_dir / "stages" / f"{STAGE}.json").read_text(encoding="utf-8"))
+        if record["status"] != "ok":
+            if cfg.sequence.backend != "none":
+                block |= {"lookups": None, "cache_hits": None, "failures": None}
+            return block
+        stored = json.loads((run_dir / BACKEND_OUTPUT).read_text(encoding="utf-8"))
+        stats = stored["stats"]
+        return stored | {"cache_hits": stats["cache_hits"], "failures": stats["failed"]}
+    except (OSError, ValueError, KeyError):  # no record: the stage has not run
+        return block
+
+
+def _without_backend(
+    candidates: pl.DataFrame, ag_source: str
+) -> tuple[LookupResult, dict[str, Any]]:
+    """The tables of a run with no backend: every candidate is ``backend_missing``."""
+    ids = candidates["variant_id"].unique(maintain_order=True)
+    variant = pl.DataFrame(
+        {
+            "variant_id": ids,
+            "ag_source": [ag_source] * ids.len(),
+            "backend": ["none"] * ids.len(),
+            "backend_missing": [True] * ids.len(),
+            "n_tracks_stored": [0] * ids.len(),
+        }
+    )
+    variant = variant.select(
+        pl.col(name).cast(dtype) if name in variant.columns else pl.lit(None, dtype).alias(name)
+        for name, dtype in _VARIANT_SCHEMA.items()
+    )
+    stats = dict.fromkeys(
+        ("candidates", "cache_hits", "lookups", "not_in_backend", "live_filled", "failed"), 0
+    ) | {"candidates": ids.len()}
+    block: dict[str, Any] = {
+        "name": "none",
+        "model_version": None,
+        "scorer_hash": None,
+        "lookups": 0,
+        "ag_source": ag_source,
+        "transform_version": None,
+        "context_tracks_stored": None,
+        "context_tracks_omitted": None,
+    }
+    return LookupResult(variant, pl.DataFrame(schema=_TRACK_SCHEMA), stats), block
+
+
+def _transform(bundle: Bundle, source: Literal["avi", "context_max"]) -> AgTransform:
+    """The bundle's transform for the raw score that the config names.
+
+    ``context_max`` is a quantile of tracks, whatever scale the bundle states for the
+    AVI score.
+    """
+    frozen = load_ag_transform(bundle)
+    scale = "quantile" if source == "context_max" else frozen.input_scale
+    return dataclasses.replace(frozen, source=source, input_scale=scale)
+
+
+def _why_no_context_tracks(
+    groups: Sequence[str], variants: int, in_context: int
+) -> tuple[str, str] | None:
+    """Why the context tracks are not stored, as a code and in words; None if they are."""
+    if "all" in groups:
+        return "groups_all", 'with the group "all" every track is in context'
+    rows = variants * (in_context + _ROWS_BESIDE_CONTEXT)
+    if rows > MAX_TRACK_ROWS:
+        return "track_rows_limit", (
+            f"{variants} candidates with {in_context} tracks in context could give {rows} "
+            f"rows, more than {MAX_TRACK_ROWS}"
+        )
+    return None
+
+
+def _look_up(
+    ctx: RunContext, backend: SequenceBackend, candidates: pl.DataFrame
+) -> tuple[LookupResult, dict[str, Any], list[str]]:
+    """Look the candidates up through the cache; also the manifest entry and warnings."""
+    cfg = ctx.cfg
+    bundle = Bundle(cfg.reference.bundle)
+    groups: list[str] = ctx.read_json("m3_groups.json")["groups"]
+    transform = _transform(bundle, cfg.prior.ag_source)
+    tracks = backend.track_table()
+    in_context = track_in_context(tracks, bundle, groups)
+    variants = candidates["variant_id"].n_unique()
+    if transform.source == "context_max" and variants and not in_context.any():
+        raise ValueError(
+            f'prior.ag_source "context_max": backend "{backend.name}" has no track in the '
+            f"groups {', '.join(groups)}, so no candidate would get a score. Set "
+            'context.groups to other groups or to "all", or set sequence.backend to "none".'
+        )
+    omitted = _why_no_context_tracks(groups, variants, int(in_context.sum()))
+    warnings: list[str] = []
+    if omitted is not None:
+        warnings.append(f"context tracks are not stored: {omitted[1]}")
+        ctx.log.warning("%s: %s", STAGE, warnings[0])
+
+    ctx.log.info("%s: %d candidates, backend %s", STAGE, variants, backend.name)
+    cache = LookupCache(
+        cfg.runtime.cache_dir / CACHE_FILE, backend.name, backend.model_version, tracks.hash()
+    )
+    try:
+        result = run_lookup(
+            candidates,
+            backend,
+            cache,
+            transform,
+            in_context,
+            sleep=time.sleep,  # looked up now, not when run_lookup was defined
+            store_context=omitted is None,
+        )
+    finally:
+        cache.close()
+    ctx.log.info("%s: %s", STAGE, ", ".join(f"{k} {v}" for k, v in result.stats.items()))
+    block: dict[str, Any] = {
+        "name": backend.name,
+        "model_version": backend.model_version,
+        "scorer_hash": tracks.hash(),
+        "lookups": result.stats["lookups"],
+        "ag_source": transform.source,
+        "transform_version": transform.version,
+        "context_tracks_stored": omitted is None,
+        "context_tracks_omitted": None if omitted is None else omitted[0],
+    }
+    return result, block, warnings

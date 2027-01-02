@@ -56,7 +56,6 @@ STAGES: tuple[str, ...] = (
     "m6",
 )
 _LAST_DRY_RUN_STAGE = "m1_pass1"
-_LOOKUP_STAGE = "m2_lookup"
 # Lookups per second, for the time estimate of a dry run.
 _FAST_RATE = 20.0
 _SLOW_RATE = 1.5
@@ -131,6 +130,7 @@ def _stage_tables() -> _StageTables:
     """The stages of this version: name, run function, config sections, input files."""
     from epispectra.m0 import harmonize
     from epispectra.m1 import finemap
+    from epispectra.m2 import lookup
     from epispectra.m3 import context
     from epispectra.m4 import links
     from epispectra.m5 import integrate
@@ -141,6 +141,7 @@ def _stage_tables() -> _StageTables:
         ("m3", context.run, context.SECTIONS, context.inputs),
         ("m4", links.run, links.SECTIONS, links.inputs),
         ("m1_pass1", finemap.run_pass1, finemap.PASS1_SECTIONS, finemap.pass1_inputs),
+        ("m2_lookup", lookup.run, lookup.SECTIONS, lookup.inputs),
         ("m5", integrate.run, integrate.SECTIONS, integrate.inputs),
     )
     return _StageTables(
@@ -178,12 +179,11 @@ def run_pipeline(
     """
     selected = _select_stages(stages, dry_run)
     bundle_info = _check_inputs(cfg)
-    backend = cfg.sequence.backend
-    if not dry_run and backend != "none" and _LOOKUP_STAGE not in _stage_tables().funcs:
-        raise RuntimeError(
-            f'sequence.backend "{backend}" needs the lookup stage, which is not available in '
-            'this version: set sequence.backend to "none", or use a dry run'
-        )
+    # Imported here: the stage modules import this one.
+    from epispectra.m2 import lookup
+
+    if not dry_run:
+        lookup.make_backend(cfg)  # a UsageError for a backend that cannot be had
     run_dir = _find_run_dir(cfg) if resume else _make_run_dir(cfg)
     key = os.environ.get(API_KEY_ENV)
     secrets = (key,) if key else ()
@@ -197,7 +197,7 @@ def run_pipeline(
                 _run_stage(ctx, name, resume)
         finally:
             extra = {"n_loci": _count_loci(run_dir), **bundle_info}
-            extra["backend"] = {"name": backend, "lookups": 0}
+            extra["backend"] = lookup.manifest_block(run_dir, cfg)
             ctx.write_json("manifest.json", build_manifest(run_dir, cfg, extra))
         log.info("run %s finished", run_dir.name)
     return run_dir
