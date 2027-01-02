@@ -1,5 +1,6 @@
 """The hold-out guard and the validation report."""
 
+import logging
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -16,6 +17,7 @@ HOLDOUT_LOG = Path("design/v2/measurements/holdout_log.tsv")
 REPORT_NAME = "validation_report.md"
 HEADER_SECTION = "header"  # a section with the columns key and value, shown at the top
 _LOG_HEADER = "date\titems\ttheta_sha256\treason"
+_LOG = logging.getLogger(__name__)
 
 
 def record_holdout_use(log_path: Path, which: str, theta_sha256: str, reason: str | None) -> int:
@@ -65,16 +67,21 @@ class InputLoader:
         return number
 
     def allows(self, chrom: str) -> bool:
-        """Whether data of this chromosome may be read; ``chr8``, ``8`` and ``CHR8`` are one."""
-        bare = _bare(chrom)  # empty: unknown, so it may be one of them
-        return self._holdout or (bare != "" and bare not in {_bare(c) for c in HOLDOUT_CHROMS})
+        """Whether data of this chromosome may be read.
+
+        While the hold-out is closed only the listed names pass: 1 to 22 without those of
+        ``HOLDOUT_CHROMS``, X, Y, M and MT, in any case, with or without ``chr``.
+        """
+        return self._holdout or _bare(chrom) in _OPEN
 
     def table(self, path: Path) -> pl.DataFrame:
         """A parquet, TSV or CSV table without the rows that may not be read.
 
         The chromosome is taken from the column ``chrom``, else from ``variant_id``
         (``chrom:pos:ref:alt``), else from ``locus_id`` (``chrom_pos``). A table with none
-        of them is refused.
+        of them is refused. While the hold-out is closed a row passes only as ``allows``
+        says; a numeric column of whole numbers is read as integers. The rows dropped for
+        a name that is not a chromosome of the list are counted in a warning.
         """
         text_columns = {"chrom": pl.String, "variant_id": pl.String}
         if path.suffix == ".parquet":
@@ -82,9 +89,15 @@ class InputLoader:
         else:
             separator = "," if ".csv" in path.suffixes else "\t"
             lazy = pl.read_csv(path, separator=separator, schema_overrides=text_columns).lazy()
-        columns = lazy.collect_schema().names()
+        schema = lazy.collect_schema()
+        columns = schema.names()
         if "chrom" in columns:
-            chrom = pl.col("chrom").cast(pl.String)
+            chrom = pl.col("chrom")
+            if schema["chrom"].is_float():
+                whole = (chrom.is_finite() & (chrom == chrom.floor())).all()  # nulls aside
+                if lazy.select(whole).collect().item():
+                    chrom = chrom.cast(pl.Int64, strict=False)
+            chrom = chrom.cast(pl.String)
         elif "variant_id" in columns:
             chrom = pl.col("variant_id").str.extract(r"^([^:]+):")
         elif "locus_id" in columns:
@@ -93,16 +106,42 @@ class InputLoader:
             raise ValueError(
                 f"{path.name} gives no chromosome: it needs chrom, variant_id or locus_id"
             )
-        if not self._holdout:
-            bare = chrom.str.strip_chars().str.to_lowercase().str.strip_prefix("chr")
-            held_out = [_bare(c) for c in HOLDOUT_CHROMS]
-            # a row whose chromosome is unknown gives null here and is dropped as well
-            lazy = lazy.filter(~bare.str.strip_chars_start("0").is_in(held_out))
-        return lazy.collect()
+        if self._holdout:
+            return lazy.collect()
+        return _open_rows(lazy.collect(), chrom, path.name)
 
 
 def _bare(chrom: str) -> str:
     return chrom.strip().lower().removeprefix("chr").lstrip("0")
+
+
+_HELD_OUT = frozenset(_bare(c) for c in HOLDOUT_CHROMS)
+_OPEN = frozenset({*(str(i) for i in range(1, 23)), "x", "y", "m", "mt"}) - _HELD_OUT
+
+
+def is_holdout(chrom: str) -> bool:
+    """Whether this is a name of a chromosome of ``HOLDOUT_CHROMS``."""
+    return _bare(chrom) in _HELD_OUT
+
+
+def _open_rows(table: pl.DataFrame, chrom: pl.Expr, name: str) -> pl.DataFrame:
+    """The rows of chromosomes that may be read while the hold-out is closed."""
+    names = table.select(chrom.alias("chrom"))["chrom"]
+    keep = [value is not None and _bare(value) in _OPEN for value in names]
+    odd = [
+        value
+        for value, kept in zip(names, keep, strict=True)
+        if not kept and (value is None or not is_holdout(value))
+    ]
+    if odd:
+        examples = ", ".join(repr(value) for value in list(dict.fromkeys(odd))[:5])
+        _LOG.warning(
+            "%s: %d row(s) dropped for an unrecognised chromosome name, for example %s",
+            name,
+            len(odd),
+            examples,
+        )
+    return table.filter(pl.Series(keep, dtype=pl.Boolean))
 
 
 @dataclass

@@ -153,8 +153,11 @@ def test_holdout_is_recorded_and_the_second_use_needs_a_reason(work):
     _record(theta=_sha("theta_frozen.json"), transform=_sha("ag_transform.json"))
     assert _validate("--holdout").exit_code == 0
     assert "hold-out: chr8 and chr22 were read; use number 1" in _report()
+    # V2 estimates from its windows, so the one on chr8 stays out also with the hold-out open.
     table = pl.read_csv("out/v2_S1_calibration.tsv", separator="\t")
-    assert table.filter((pl.col("loci") == "all") & (pl.col("method") == "prior"))["n"].sum() == 121 * 5 * 30
+    assert table.filter((pl.col("loci") == "all") & (pl.col("method") == "prior"))["n"].sum() == 120 * 5 * 30
+    assert pl.read_csv("out/v2_S2_eb_local.tsv", separator="\t")["n_loci"].to_list() == [600] * 3
+    assert _settings()["windows left out on chr8 or chr22"] == "1"
     assert LOG.read_text().splitlines()[1].split("\t")[1:] == ["v2", _sha("theta_frozen.json"), ""]
     result = _validate("--holdout")
     assert result.exit_code == 2 and "--reason" in result.stderr
@@ -306,3 +309,20 @@ def test_s2_local_weights_are_reported(work):
     assert text.index("## v2_S2_calibration") < text.index("## v2_S2_eb_local") < text.index("## v2_S3_calibration")
     acceptance = pl.read_csv("out/acceptance.tsv", separator="\t", infer_schema_length=0)
     assert set(acceptance["criterion"]) == {"A5", "A6"}  # no verdict on the weights
+
+
+def _settings() -> dict[str, str]:
+    table = pl.read_csv("out/v2_settings.tsv", separator="\t", infer_schema_length=0)
+    return dict(table.rows())  # type: ignore[arg-type]
+
+
+def test_the_report_says_how_many_windows_were_left_out(work):
+    assert _validate().exit_code == 0
+    assert _settings()["windows left out on chr8 or chr22"] == "1"
+    assert _settings()["windows left out for an unrecognised chromosome"] == "0"
+    Path("windows/w120.npz").unlink()  # the window on chr8
+    with np.load("windows/w000.npz") as data:
+        np.savez("windows/w121.npz", g=data["g"], maf=data["maf"], chrom=np.array("chr8_KI270810v1_alt"))
+    assert _validate().exit_code == 0
+    assert _settings()["windows left out on chr8 or chr22"] == "0"
+    assert _settings()["windows left out for an unrecognised chromosome"] == "1"

@@ -153,7 +153,7 @@ def _check_v2(spec: ValidationSpec) -> None:
 
 def _run_v2(spec: ValidationSpec, loader: InputLoader, theta: Theta) -> ItemResult:
     assert spec.v2 is not None  # _check_v2
-    return run_v2(spec.v2.windows, loader, theta)
+    return run_v2(spec.v2.windows, theta)  # reads no hold-out, whatever the loader allows
 
 
 ITEMS: dict[str, Item] = {

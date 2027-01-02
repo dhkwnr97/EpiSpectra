@@ -18,7 +18,6 @@ from epispectra.core.posterior import log_posterior, prior_score
 from epispectra.core.theta import ANNOTATIONS, LOCAL, prespecified_theta
 from epispectra.validate import sim
 from epispectra.validate.metrics import calibration_table
-from epispectra.validate.report import InputLoader
 from epispectra.validate.sim import (
     choose_n,
     load_windows,
@@ -247,7 +246,7 @@ def test_windows_are_read_one_at_a_time_and_not_kept(tmp_path, monkeypatch):
     choose_n(windows, theta, 0.0225, 1, grid=(1_000, 100_000), min_top=5)
     monkeypatch.setattr(sim, "MIN_TOP", 5)
     monkeypatch.setattr(sim, "EB_N_BOOT", 3)
-    sim.run_v2(tmp_path, InputLoader(), theta)
+    sim.run_v2(tmp_path, theta)
     assert len(matrices) > 30 and not [r for r in matrices if r() is not None]
     # The same as with a plain list, in the sorted order of the file names.
     monkeypatch.setattr(sim, "_read_window", real)

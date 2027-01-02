@@ -22,7 +22,7 @@ from epispectra.core.eb import LocusBatch, bootstrap_theta, fit_theta, start_off
 from epispectra.core.posterior import log_posterior, prior_score
 from epispectra.core.theta import ANNOTATIONS, LOCAL, Theta
 from epispectra.validate.metrics import PIP_BINS, calibration_table, cluster_bootstrap
-from epispectra.validate.report import InputLoader, ItemResult
+from epispectra.validate.report import InputLoader, ItemResult, is_holdout
 
 Condition = Literal["S1", "S2", "S3"]
 CONDITIONS: tuple[Condition, ...] = ("S1", "S2", "S3")  # the position is part of the seed
@@ -70,8 +70,10 @@ class LazyWindows(Sequence[Window]):
     keeps none holds one at a time.
     """
 
-    def __init__(self, paths: Sequence[Path]) -> None:
+    def __init__(self, paths: Sequence[Path], held_out: int = 0, unrecognised: int = 0) -> None:
         self._paths = tuple(paths)
+        self.held_out = held_out  # windows of the directory left out: chr8 or chr22
+        self.unrecognised = unrecognised  # and those whose chromosome name is not listed
 
     def __len__(self) -> int:
         return len(self._paths)
@@ -100,15 +102,21 @@ def read_windows(npz_dir: Path, loader: InputLoader) -> LazyWindows:
     genotypes only when the window is asked for.
     """
     allowed: list[Path] = []
+    held_out = unrecognised = 0
     for path in sorted(npz_dir.glob("*.npz")):
         with np.load(path, allow_pickle=False) as data:
             if "chrom" not in data.files:
                 raise ValueError(f"{path.name}: the entry chrom is missing")
-            if loader.allows(str(data["chrom"])):
+            chrom = str(data["chrom"])
+            if loader.allows(chrom):
                 allowed.append(path)
+            elif is_holdout(chrom):
+                held_out += 1
+            else:
+                unrecognised += 1
     if not allowed:
         raise ValueError(f"no window to simulate on in {npz_dir.name}")
-    return LazyWindows(allowed)
+    return LazyWindows(allowed, held_out, unrecognised)
 
 
 def load_windows(npz_dir: Path) -> Sequence[Window]:
@@ -417,9 +425,13 @@ def _a5_verdict(table: pl.DataFrame) -> dict[str, object]:
     return entry
 
 
-def run_v2(windows_dir: Path, loader: InputLoader, theta: Theta) -> ItemResult:
-    """The three conditions at the chosen N, their tables and A5 and A6."""
-    windows = read_windows(windows_dir, loader)
+def run_v2(windows_dir: Path, theta: Theta) -> ItemResult:
+    """The three conditions at the chosen N, their tables and A5 and A6.
+
+    V2 estimates from its windows (N, the weights of S2), and chr8 and chr22 never enter an
+    estimate: it has a closed loader of its own, whatever ``--holdout`` says.
+    """
+    windows = read_windows(windows_dir, InputLoader())
     w = default_w("quantitative")
     n_gwas, counts, s1 = _search_n(windows, theta, w, SEED, N_GRID, MIN_TOP)
     n_loci = REPS * len(windows)
@@ -428,6 +440,8 @@ def run_v2(windows_dir: Path, loader: InputLoader, theta: Theta) -> ItemResult:
     samples = sorted({n for n, _ in shapes})
     settings = {
         "windows": len(windows),
+        "windows left out on chr8 or chr22": windows.held_out,
+        "windows left out for an unrecognised chromosome": windows.unrecognised,
         "loci per condition": f"{n_loci} ({REPS} per window)"
         + ("" if n_loci == PLANNED_LOCI else f"; the plan asks for {PLANNED_LOCI}"),
         "variants per window (min, median, max)": f"{min(sizes)}, "
