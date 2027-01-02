@@ -390,11 +390,10 @@ def _rows(ctx: RunContext, ids: list[str]) -> tuple[list[dict[str, Any]], list[s
     live = lookup.make_live(ctx.cfg)
     if live is None:
         warning = (
-            "tier 2 was skipped: no live backend (set ALPHAGENOME_API_KEY); "
-            "a resumed run keeps this result"
+            "tier 2 was skipped: no live backend (set ALPHAGENOME_API_KEY and run again "
+            "with --resume)"
         )
-        # Logged as info: a run without a key is a routine one, and the record holds the warning.
-        ctx.log.info("%s: %s", STAGE, warning)
+        ctx.log.warning(warning)
         skipped = {"tier2_status": "skipped", "tier2_reason": "no_live_backend"}
         return [skeleton | {"variant_id": v} | skipped for v in ids], [warning]
     shared = _Shared(ctx, ids)
@@ -425,6 +424,22 @@ def _rows(ctx: RunContext, ids: list[str]) -> tuple[list[dict[str, Any]], list[s
             warnings[-1] += "; the API key was refused, the rest was not tried"
         ctx.log.warning(warnings[-1])
     return rows, warnings
+
+
+def stale(ctx: RunContext) -> str | None:
+    """A reason to run the stage again although it is up to date, for a resumed run.
+
+    That is so if the table of the earlier run has a target that was skipped for want of a
+    live backend and one is available now. It sends no request. The other direction is
+    not handled on purpose: a run without a key keeps a result that a key produced. None
+    in every other case, also when the table cannot be read.
+    """
+    try:
+        table = pl.read_parquet(ctx.path(OUTPUT), columns=["tier2_reason"])
+        waiting = int((table["tier2_reason"] == "no_live_backend").sum()) > 0
+        return "a live backend is available now" if waiting and lookup.make_live(ctx.cfg) else None
+    except Exception:  # an unreadable table or any failure of the check: keep the stage
+        return None
 
 
 def run(ctx: RunContext) -> StageRecord:

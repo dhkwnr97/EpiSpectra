@@ -267,7 +267,7 @@ def test_context_max_with_all_groups_scores_from_every_track(
 def test_a_backend_without_a_key_exits_2_before_any_stage(
     fake_cfg: Config, cli, tmp_path: Path
 ) -> None:
-    for name, said in (("atlas", "ALPHAGENOME_API_KEY"), ("live", 'sequence.backend "live"')):
+    for name, said in (("atlas", "ALPHAGENOME_API_KEY"), ("live", "ALPHAGENOME_API_KEY")):
         cfg = with_patch(fake_cfg, sequence={"backend": name})
         res = cli(["run", str(write_yaml(tmp_path, cfg))])
         assert res.exit_code == 2 and said in res.stderr
@@ -346,6 +346,11 @@ def test_the_log_has_a_progress_line_for_each_backend_batch(
     assert not any("chr" in line or "request failed" in line for line in lines)
 
 
+_NO_LIVE = (
+    "tier 2 was skipped: no live backend (set ALPHAGENOME_API_KEY and run again with --resume)"
+)
+
+
 def _warnings_of_the_log(run_dir: Path) -> list[str]:
     log = (run_dir / "logs" / "run.log").read_text(encoding="utf-8")
     return [line.split(" WARNING ")[1] for line in log.splitlines() if " WARNING " in line]
@@ -364,7 +369,8 @@ def test_failed_lookups_are_warned_about_and_asked_again_by_a_new_run(
     warning = record["warnings"][0]
     for part in (f"2 of {n} lookups failed", "no score", "without --resume"):
         assert part in warning, part
-    assert _warnings_of_the_log(rd) == [f"m2_lookup: {warning}"]
+    # The run has tier 2 targets and no live backend: that line is the only other warning.
+    assert _warnings_of_the_log(rd) == [f"m2_lookup: {warning}", f"{_NO_LIVE}"]
 
     # What the warning says: a resume skips the finished stage, a new run asks for the two.
     up = _use(monkeypatch, FakeBackend())

@@ -116,17 +116,21 @@ class RunContext:
 
 _StageFunc = Callable[[RunContext], StageRecord]
 _InputsFunc = Callable[[RunContext], dict[str, Path]]
+# Optional hook of a stage module: the reason to run an up-to-date stage again, or None.
+_StaleFunc = Callable[[RunContext], str | None]
 
 # The registered stages by name; see ``__getattr__``. A later stage may be in ``STAGES`` only.
 STAGE_FUNCS: dict[str, _StageFunc]
 STAGE_SECTIONS: dict[str, tuple[str, ...]]  # the sections in the config hash of the stage
 STAGE_INPUTS: dict[str, _InputsFunc]  # the files that the stage reads, by name
+STAGE_STALE: dict[str, _StaleFunc]  # the optional ``stale`` hooks, by stage name
 
 
 class _StageTables(NamedTuple):
     funcs: dict[str, _StageFunc]
     sections: dict[str, tuple[str, ...]]
     inputs: dict[str, _InputsFunc]
+    stale: dict[str, _StaleFunc]
 
 
 @cache
@@ -154,6 +158,7 @@ def _stage_tables() -> _StageTables:
         funcs={name: run for name, run, _, _ in table},
         sections={name: sections for name, _, sections, _ in table},
         inputs={name: inputs for name, _, _, inputs in table},
+        stale={"m2_live": tier2.stale},
     )
 
 
@@ -165,6 +170,8 @@ def __getattr__(name: str) -> object:
         return _stage_tables().sections
     if name == "STAGE_INPUTS":
         return _stage_tables().inputs
+    if name == "STAGE_STALE":
+        return _stage_tables().stale
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
@@ -366,8 +373,13 @@ def _run_stage(ctx: RunContext, name: str, resume: bool) -> None:
     stage_hash = config_hash(ctx.cfg, tables.sections[name])
     # A new run directory holds no record, so the inputs need no hashing there.
     if resume and stage_is_fresh(ctx.run_dir, name, _input_hashes(ctx, name), stage_hash):
-        ctx.log.info("%s: skipped, up to date", name)
-        return
+        # A hook may ask for a rerun of a stage that is up to date by its files.
+        hook = tables.stale.get(name)
+        reason = hook(ctx) if hook is not None else None
+        if reason is None:
+            ctx.log.info("%s: skipped, up to date", name)
+            return
+        ctx.log.info("%s: run again, %s", name, reason)
     _discard_stage(ctx.run_dir, name)
     ctx.written.clear()
     ctx.log.info("%s: started", name)

@@ -45,6 +45,9 @@ from tests.fixtures.runs import with_patch
 from tests.m2.contract import check_backend_contract
 from tests.m2.test_atlas_live import LIVE_SNVS
 
+_NO_LIVE = (
+    "tier 2 was skipped: no live backend (set ALPHAGENOME_API_KEY and run again with --resume)"
+)
 _BEFORE = ["m0", "m1_bf", "m3", "m4", "m1_pass1", "m2_lookup", "m5", "m2_motifs"]
 _RES = 100  # bp per bin of the predictions made here
 
@@ -497,8 +500,9 @@ def test_stage_without_a_live_backend_skips_every_target(fake_cfg, with_fake, mo
     assert t["tier2_reason"].to_list() == ["no_live_backend"] * 3
     assert t.columns == list(M2_LIVE) and t["ism_summary"].null_count() == 3
     record = _record(rd)
-    assert record["status"] == "ok" and len(record["warnings"]) == 1 and "live" in record["warnings"][0]
-    assert "ALPHAGENOME_API_KEY" in record["warnings"][0]
+    assert record["status"] == "ok" and record["warnings"] == [_NO_LIVE]
+    log = (rd / "logs" / "run.log").read_text(encoding="utf-8")
+    assert next(x for x in log.splitlines() if " WARNING " in x and "tier 2" in x).endswith(_NO_LIVE)
 
 
 def test_stage_with_backend_none_does_not_ask_for_a_live_backend(offline_cfg, monkeypatch):  # B2
@@ -710,3 +714,97 @@ def test_stage_against_the_real_client_on_a_made_up_service(fake_cfg, key_and_se
     assert t["tier2_status"].to_list() == ["ok"] * 3, t.select("tier2_status", "tier2_reason").rows()
     assert len(service.calls("ScoreIsmVariant")) >= 3 and len(service.calls("PredictInterval")) == 3
     assert all(json.loads(x)["max_abs"] >= 0 for x in t["ism_summary"])
+
+
+# --- the stale hook (B19, B20) -------------------------------------------------------------
+
+
+def _resume(cfg: Config, monkeypatch: pytest.MonkeyPatch, live: object) -> tuple[Path, list[str]]:
+    from epispectra.pipeline import _stage_tables  # pyright: ignore[reportPrivateUsage]
+
+    calls: list[str] = []
+    for name, func in list(STAGE_FUNCS.items()):
+        def counted(ctx: RunContext, name: str = name, func: Callable[..., Any] = func):
+            calls.append(name)
+            return func(ctx)
+
+        monkeypatch.setitem(STAGE_FUNCS, name, counted)
+    assert _stage_tables()
+    _patch_live(monkeypatch, live)
+    return run_pipeline(cfg, resume=True), calls
+
+
+def _log(rd: Path) -> str:
+    return (rd / "logs" / "run.log").read_text(encoding="utf-8")
+
+
+def test_a_run_without_a_live_backend_is_redone_when_one_is_there_on_resume(fake_cfg, with_fake, monkeypatch):
+    cfg = with_patch(fake_cfg, sequence={"live_top_k": 3})
+    rd = _run(fake_cfg, monkeypatch, None)
+    assert _table(rd)["tier2_status"].to_list() == ["skipped"] * 3
+    live = FakeLiveBackend()
+    again, calls = _resume(cfg, monkeypatch, live)
+    assert again == rd and calls == ["m2_live"]  # only the stage that depends on the backend
+    assert _table(rd)["tier2_status"].to_list() == ["ok"] * 3 and _record(rd)["warnings"] == []
+    assert "m2_live: run again, a live backend is available now" in _log(rd)
+    assert len(live.ism_calls) == 3
+
+
+def test_a_resumed_run_without_a_backend_keeps_a_result_made_with_one(fake_cfg, with_fake, monkeypatch):
+    cfg = with_patch(fake_cfg, sequence={"live_top_k": 3})
+    rd = _run(fake_cfg, monkeypatch, FakeLiveBackend())
+    before = _table(rd)
+    _, calls = _resume(cfg, monkeypatch, None)
+    assert calls == [] and _table(rd).equals(before)
+
+
+def test_a_resumed_run_with_nothing_changed_skips_the_stage(fake_cfg, with_fake, monkeypatch):
+    cfg = with_patch(fake_cfg, sequence={"live_top_k": 3})
+    rd = _run(fake_cfg, monkeypatch, FakeLiveBackend())
+    live = FakeLiveBackend()
+    _, calls = _resume(cfg, monkeypatch, live)
+    assert calls == [] and live.ism_calls == [] and "m2_live: skipped, up to date" in _log(rd)
+    assert "run again" not in _log(rd)
+
+
+def test_a_backend_that_is_still_missing_keeps_the_skipped_stage(fake_cfg, with_fake, monkeypatch):
+    cfg = with_patch(fake_cfg, sequence={"live_top_k": 3})
+    _run(fake_cfg, monkeypatch, None)
+    _, calls = _resume(cfg, monkeypatch, None)
+    assert calls == []
+
+
+def test_the_hook_sends_no_request_and_survives_a_missing_or_unreadable_table(fake_cfg, with_fake, monkeypatch):
+    from epispectra.m2.tier2 import stale
+
+    cfg = with_patch(fake_cfg, sequence={"live_top_k": 3})
+    rd = _run(fake_cfg, monkeypatch, None)
+    ctx = RunContext(cfg, rd, logging.getLogger("test"))
+    live = FakeLiveBackend()
+    _patch_live(monkeypatch, live)
+    assert stale(ctx) == "a live backend is available now"
+    assert live.ism_calls == [] and live.ref_calls == [] and list(live.score_variants([])) == []
+    (rd / "m2_live.parquet").write_bytes(b"not a parquet file")
+    assert stale(ctx) is None
+    (rd / "m2_live.parquet").unlink()
+    assert stale(ctx) is None
+
+    def boom(cfg: Config) -> None:
+        raise RuntimeError("no")
+
+    (rd / "m2_live.parquet").unlink(missing_ok=True)
+    rd2 = _run(fake_cfg, monkeypatch, None)
+    monkeypatch.setattr(lookup, "make_live", boom)
+    assert stale(RunContext(cfg, rd2, logging.getLogger("test"))) is None
+
+
+def test_only_m2_live_has_a_stale_hook_and_other_stages_are_unchanged():
+    from epispectra.pipeline import STAGE_STALE
+
+    assert set(STAGE_STALE) == {"m2_live"}
+
+
+def test_no_target_logs_no_warning(fake_cfg, with_fake, monkeypatch):  # B20
+    rd = _run(fake_cfg, monkeypatch, None, top_k=0)
+    assert _table(rd).height == 0 and _record(rd)["warnings"] == []
+    assert not [x for x in _log(rd).splitlines() if " WARNING " in x and "tier 2" in x]
