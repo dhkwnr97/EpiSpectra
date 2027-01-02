@@ -16,11 +16,13 @@ from epispectra.bundle.manifest import REQUIRED_FILES, load_manifest, verify_bun
 from epispectra.bundle.reader import Bundle
 from epispectra.bundle_build import assemble as assemble_module
 from epispectra.bundle_build.assemble import assemble, write_prespecified_theta
+from epispectra.bundle_build.sources import load_sources
 from epispectra.core.theta import PRESPECIFIED, prespecified_theta, save_theta_frozen
 from epispectra.provenance import sha256_file
 from tests.fixtures.mini_bundle import MiniBundle
 
 SOURCES = Path(__file__).parents[1] / "fixtures" / "bundle_sources.tsv"
+DRAFT = Path(__file__).parents[2] / "design" / "v2" / "bundle" / "SOURCES.draft.tsv"
 
 
 @pytest.fixture
@@ -50,6 +52,20 @@ def _not_redistributable(tmp_path: Path, *components: str) -> Path:
             row[7] = "unknown"
 
     return _sources(tmp_path, change)
+
+
+def _draft_sources(tmp_path: Path) -> Path:
+    """The source list of the repository, with a size in the rows that still lack one."""
+    lines = DRAFT.read_text(encoding="utf-8").splitlines()
+    rows = [line.split("\t") for line in lines[1:]]
+    column = lines[0].split("\t").index("bytes")
+    for row in rows:
+        row[column] = row[column] or "1"
+    path = tmp_path / "SOURCES.draft.tsv"
+    path.write_text(
+        "\n".join([lines[0], *("\t".join(row) for row in rows)]) + "\n", encoding="utf-8"
+    )
+    return path
 
 
 def _no_bundle_left(parent: Path, out: Path) -> bool:
@@ -92,6 +108,29 @@ def test_non_redistributable_component_is_left_out(tmp_path, work_dir):
     assert problem.startswith("e2g_links/: ") and "epispectra bundle fetch" in problem
     licences = (out / "LICENSES.md").read_text(encoding="utf-8")
     assert licences.count("| fetched from the source |") == 3  # two link files and the genome
+
+
+def test_draft_ships_the_encode_tables_and_says_to_cite_them(
+    tmp_path: Path, work_dir: Path
+) -> None:
+    """Owner decision of 2027-01-02: ENCODE-derived tables are published, with citation."""
+    sources = _draft_sources(tmp_path)
+    out = assemble(work_dir, tmp_path / "a", "2.0.0", sources)
+    manifest = load_manifest(out)
+    assert manifest.fetch_from_source == []
+    assert {"ccre.parquet", "ccre_group_signal.parquet", "e2g_links/chr1.parquet"} <= set(
+        manifest.files
+    )
+    licences = (out / "LICENSES.md").read_text(encoding="utf-8")
+    table = {line.split(" | ")[1]: line for line in licences.splitlines() if " | https://" in line}
+    encode = [r for r in load_sources(sources) if r.component in ("ccre", "signals", "e2g")]
+    assert len(encode) == 1 + 4 + 1460
+    for row in encode:
+        assert row.citation
+        assert table[row.accession_or_url].endswith(f"| redistributed here | {row.citation} |")
+    text = " ".join(licences.split())
+    assert "When you publish results made with this bundle, cite the sources" in text
+    assert any("cite them when you publish results" in note for note in manifest.notes)
 
 
 def test_left_out_component_needs_no_file_in_work_dir(tmp_path: Path, work_dir: Path) -> None:

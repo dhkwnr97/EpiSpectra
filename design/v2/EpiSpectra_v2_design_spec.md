@@ -840,7 +840,7 @@ API key, 사용자 이름, home 경로는 manifest와 log에 남기지 않는다
 - AlphaGenome output은 bundle에 넣지 않는다. 약관상 고지와 함께 공유할 수 있다고 읽히지만, DeepMind 확인 전까지는 넣지 않는 쪽을 기본으로 한다(Claude 결정).
 - 신호 quantile은 mark와 biosample마다 전체 cCRE 안에서의 순위로 정의한다. Biosample 사이의 sequencing depth 차이가 이 정의로 상쇄된다.
 - 세포 유형 묶음은 ENCODE metadata에서 자동으로 만든 초안을 손으로 다듬은 분류표다. 분류 기준을 문서로 남기고 bundle version에 포함한다. v2.0은 reference workload와 양성 대조 locus에 필요한 묶음(혈액과 면역 계열, 간, 지방, 적혈구 계열)을 손으로 다듬고, 나머지는 자동 초안을 그대로 싣고 그렇게 표시한다(Claude 결정).
-- 원자료별 license와 인용 요구를 `LICENSES.md`에 적는다. 재배포가 허용되지 않는 자료가 있으면 bundle에 넣지 않고, `bundle fetch`가 원래 위치에서 받아 변환한다. rE2G 예측의 재배포 조건은 미확인이다.
+- 원자료별 license와 인용 요구를 `LICENSES.md`에 적는다. 재배포가 허용되지 않는 자료가 있으면 bundle에 넣지 않고, `bundle fetch`가 원래 위치에서 받아 변환한다. ENCODE의 문구는 재배포를 명시하지 않아 rE2G 예측 등의 재배포 조건은 확인된 것이 아니다. ENCODE 유래 table(`ccre`, `signals`, `e2g`)은 인용과 함께 bundle에 넣는다(저자 결정, 2027-01-02).
 - Bundle은 `bundle_version`을 갖는다. Schema가 바뀌면 major를 올린다. EpiSpectra의 각 release는 호환되는 bundle major를 선언하고, 맞지 않으면 실행을 거부한다.
 - Bundle을 만드는 script는 repo에 둔다. 입력은 `SOURCES.tsv`의 accession 목록이고, 같은 목록이면 같은 bundle이 나와야 한다. 이 script는 Linux 전용이어도 된다(`bundle-build` extra).
 - Bundle build는 저자가 한 번 하는 작업이므로 24시간 제약의 대상이 아니다(사용자 결정: precompute 허용). Build에 필요한 download 크기와 시간은 미확인이며 구현 계획에서 먼저 측정한다.

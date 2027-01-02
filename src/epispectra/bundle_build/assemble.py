@@ -50,7 +50,8 @@ _SIGNAL_NAME = re.compile(rf"ccre_signal/({'|'.join(BUILT_MARKS)})/[^/]+\.u8\.zs
 _LEFTOVER_SUFFIXES = (".tmp", ".part")
 _NOTES = [
     "No AlphaGenome output is part of this bundle.",
-    "Licences and citations of the sources are in LICENSES.md.",
+    "Licences and citations of the sources are in LICENSES.md; cite them when you "
+    "publish results made with this bundle.",
 ]
 
 
@@ -163,6 +164,9 @@ def _licences(components: dict[str, list[Source]], shipped: set[str], names: Seq
         "For every source file of the bundle: its licence as the source words it, how its",
         "data reach you and what to cite. Files that no source is listed for were made by",
         "the EpiSpectra authors.",
+        "",
+        "When you publish results made with this bundle, cite the sources of the data",
+        "you used, as the Citation column states them.",
     ]
     for component, rows in sorted(components.items()):
         if component not in shipped:

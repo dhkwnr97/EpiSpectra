@@ -10,6 +10,8 @@ Each number is marked **[read]** (taken from a page or API answer, or summed fro
 2. **Build from ENCODE's cCRE signal matrices, not bigWigs.** DNase, H3K4me3, H3K27ac and CTCF matrices exist (28.6 GB together). There is none for ATAC, H3K4me1 or H3K27me3.
 3. **Owner decision needed on redistribution.** The ENCODE wording permits download, analysis and publication of results without restrictions, but does not name redistribution. By the "do not guess" rule every ENCODE-derived row is `unknown`, which under the plan (Task 20) keeps cCREs, signals, links and compartments out of the published bundle. See question 4.
 
+   **Decided, 2027-01-02 00:48 UTC, by the project owner.** The question was whether the tables derived from ENCODE data may be included in the bundle that is published on Zenodo; the answer is **include them, with citation** (not chosen: ask ENCODE first; do not redistribute). The recommendation given with the question was Claude's reading of the ENCODE wording, not legal advice. Not established: the wording still does not name redistribution, ENCODE was not asked, and the wenglab pages that serve the cCRE BED state no licence. In `SOURCES.draft.tsv` the `ccre` (1), `signals` (4) and `e2g` (1,460) rows are now `redistribution` = `yes`, with their `license` cells unchanged; `SOURCES.compartments.tsv` is unchanged. The rest of this survey describes the state before the decision.
+
 ## 1. cCRE registry
 
 - Current: Registry V4. No V5 was seen. **[read]** SCREEN site release r3.2026.4. Registry paper: Moore et al., Nature 2026, doi:10.1038/s41586-025-09909-9.
