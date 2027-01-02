@@ -17,6 +17,7 @@ import yaml
 from epispectra.config import InputConfig
 from epispectra.m0.harmonize import GWAS_SSF, harmonize
 from epispectra.m0.refseq import RefGenome
+from epispectra.schemas import M2_TRACKS
 from epispectra.util.seeds import SEED, set_global_seed
 from tests.fixtures.genome import make_genome
 from tests.fixtures.mini_bundle import MiniBundle, make_mini_bundle
@@ -125,6 +126,39 @@ def frame(
         names = dict.fromkeys(name for row in rows for name in row)
         columns = {name: [row.get(name) for row in rows] for name in names}
     return pl.DataFrame(columns, strict=False)
+
+
+def tracks_frame(rows: Sequence[tuple[object, ...]]) -> pl.DataFrame:
+    """The ``m2_tracks`` rows of one variant, with the column types that M2 writes.
+
+    A row is ``(output_type, biosample, quantile_score, in_context, selected_by[,
+    target])``. Besides ``M2_TRACKS`` the table has ``target``.
+    """
+    schema: dict[str, type[pl.DataType]] = {
+        **dict.fromkeys(M2_TRACKS, pl.String),
+        "raw_score": pl.Float32,
+        "quantile_score": pl.Float32,
+        "in_context": pl.Boolean,
+        "target": pl.String,
+    }
+    records: list[dict[str, object]] = []
+    for i, row in enumerate(rows):
+        output_type, biosample, quantile, in_context, selected_by, *target = row
+        records.append(
+            {
+                "variant_id": "chr1:1:A:C",
+                "output_type": output_type,
+                "track_id": f"track{i}",
+                "biosample": biosample,
+                "assay": output_type,
+                "raw_score": quantile,
+                "quantile_score": quantile,
+                "in_context": in_context,
+                "selected_by": selected_by,
+                "target": target[0] if target else None,
+            }
+        )
+    return pl.DataFrame(records, schema=schema)
 
 
 def write_cfg(directory: Path, **sections: dict[str, Any]) -> Path:
