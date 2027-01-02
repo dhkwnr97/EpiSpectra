@@ -13,12 +13,12 @@ import subprocess
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Literal
+from typing import Literal, Self
 
 import polars as pl
 import yaml
 from polars.exceptions import PolarsError
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, field_validator
 
 from epispectra.bundle import Bundle, BundleError, verify_bundle
 from epispectra.config import Config, load_config
@@ -27,7 +27,7 @@ from epispectra.m2 import lookup
 from epispectra.m2.lookup import run_transform
 from epispectra.m2.transform import load_ag_transform
 from epispectra.pipeline import UsageError
-from epispectra.provenance import scrub
+from epispectra.provenance import scrub, shown_path
 from epispectra.validate.controls import load_expected, run_v5
 from epispectra.validate.mloglik import read_run_record, run_v6
 from epispectra.validate.mpra import load_mpra, run_v4
@@ -69,7 +69,7 @@ class V2Spec(_Section):
 
 class PairSpec(_Section):
     name: str
-    run_a: str  # the directory of a finished run of one cohort, kept as written
+    run_a: str  # the directory of a finished run of one cohort
     run_b: str  # the same of the other cohort
 
 
@@ -123,6 +123,13 @@ class V6Spec(_Section):
 class ValidationSpec(_Section):
     """The YAML file of ``--spec``. Relative paths are read from the current directory."""
 
+    _directory: Path = PrivateAttr(default=Path())
+
+    @property
+    def directory(self) -> Path:
+        """The directory of the file, which the report writes paths relative to."""
+        return self._directory
+
     pre_registration: PreRegistrationSpec
     v1: V1Spec | None = None
     v2: V2Spec | None = None
@@ -131,6 +138,12 @@ class ValidationSpec(_Section):
     v5: V5Spec | None = None
     v6: V6Spec | None = None
 
+    @classmethod
+    def from_file(cls, path: Path) -> Self:
+        spec = cls.model_validate(yaml.safe_load(path.read_text(encoding="utf-8")))
+        spec._directory = path.parent
+        return spec
+
 
 @dataclass(frozen=True)
 class Item:
@@ -138,6 +151,7 @@ class Item:
     # input, because it runs before a use of the hold-out is recorded.
     check: Callable[[ValidationSpec, bool], None]
     run: Callable[[ValidationSpec, InputLoader, Theta], ItemResult]
+    reads_holdout: bool  # whether ``--holdout`` changes what the item reads
 
 
 def _bundle_notes(item: str, bundle: Path, paths: PreRegistrationSpec) -> dict[str, str]:
@@ -317,7 +331,7 @@ def _run_v3(spec: ValidationSpec, loader: InputLoader, theta: Theta) -> ItemResu
             run_dir = Path(written)
             cfg = load_config(run_dir / "config.resolved.yaml")
             key = f"{pair.name} {side}"
-            notes[f"{key}: directory"] = written
+            notes[f"{key}: directory"] = shown_path(run_dir, spec.directory)
             notes[f"{key}: input file"] = scrub(cfg.input.sumstats.name)
             notes[f"{key}: input SHA-256"] = _input_hash(run_dir)[:12]
             notes[f"{key}: prior.mode"] = cfg.prior.mode
@@ -426,12 +440,12 @@ def _run_v2(spec: ValidationSpec, loader: InputLoader, theta: Theta) -> ItemResu
 
 
 ITEMS: dict[str, Item] = {
-    "v1": Item(_check_v1, _run_v1),
-    "v2": Item(_check_v2, _run_v2),
-    "v3": Item(_check_v3, _run_v3),
-    "v4": Item(_check_v4, _run_v4),
-    "v5": Item(_check_v5, _run_v5),
-    "v6": Item(_check_v6, _run_v6),
+    "v1": Item(_check_v1, _run_v1, reads_holdout=True),
+    "v2": Item(_check_v2, _run_v2, reads_holdout=False),
+    "v3": Item(_check_v3, _run_v3, reads_holdout=True),
+    "v4": Item(_check_v4, _run_v4, reads_holdout=True),
+    "v5": Item(_check_v5, _run_v5, reads_holdout=False),
+    "v6": Item(_check_v6, _run_v6, reads_holdout=True),
 }
 
 
@@ -504,7 +518,7 @@ class ValidationOutcome:
 
 def load_spec(path: Path) -> ValidationSpec:
     try:
-        return ValidationSpec.model_validate(yaml.safe_load(path.read_text(encoding="utf-8")))
+        return ValidationSpec.from_file(path)
     except (OSError, ValueError, yaml.YAMLError) as error:
         raise UsageError(f"spec file {path}: {error}") from None
 
@@ -524,7 +538,7 @@ def _items(which: str) -> list[str]:
 
 
 def _git_commit() -> str:
-    """The commit of the repository of the current directory, and whether it has changes."""
+    """The commit of the repository of the current directory, and whether a tracked file has changes."""
 
     def git(*arguments: str) -> str:
         done = subprocess.run(["git", *arguments], capture_output=True, check=True)
@@ -532,7 +546,7 @@ def _git_commit() -> str:
 
     try:
         commit = git("rev-parse", "HEAD")
-        dirty = git("status", "--porcelain")
+        dirty = git("status", "--porcelain", "--untracked-files=no")
     except (OSError, subprocess.CalledProcessError):
         return "not available"
     return f"{commit} (uncommitted changes)" if dirty else commit
@@ -563,6 +577,12 @@ def run_validation(
     names = _items(which)
     if reason is not None and not holdout:
         raise UsageError("--reason needs --holdout")
+    if holdout and not any(ITEMS[name].reads_holdout for name in names):
+        readers = ", ".join(name for name, item in ITEMS.items() if item.reads_holdout)
+        raise UsageError(
+            f"--holdout is refused: {', '.join(names)} would read nothing of the hold-out, "
+            f"and a use of it would be recorded; the items that read it are {readers}"
+        )
     try:
         importlib.import_module("sklearn.metrics")
     except ImportError as error:

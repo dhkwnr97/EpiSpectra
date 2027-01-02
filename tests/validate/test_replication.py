@@ -407,9 +407,29 @@ def test_v3_notes_name_the_runs_and_their_inputs(tmp_path, monkeypatch):
     result = validate("v3")
     assert result.exit_code == 0, result.stderr
     notes = dict(table("v3_notes").iter_rows())
-    assert (notes["p run_a: directory"], notes["p run_b: directory"]) == ("./a", "b")
+    assert (notes["p run_a: directory"], notes["p run_b: directory"]) == ("a", "b")
     assert notes["p run_a: input file"] == "s.tsv"
     assert (notes["p run_a: input SHA-256"], notes["p run_b: input SHA-256"]) == ("0123456789ab", "f" * 12)
+
+
+@pytest.mark.parametrize("below", [True, False])
+def test_v3_notes_hold_no_absolute_path_of_a_run(tmp_path, monkeypatch, below):
+    """The runs are written relative to the spec file, wherever they lie."""
+    work = tmp_path / "work"
+    work.mkdir()
+    monkeypatch.chdir(work)
+    place = work / "runs" if below else tmp_path / "elsewhere"
+    a, b = (fake_run(place / name, REP, input_hash=name * 64) for name in "ab")
+    assert a.is_absolute() and b.is_absolute()
+    prepare(work, v3=_pairs(("p", str(a), str(b))))
+    result = validate("v3")
+    assert result.exit_code == 0, result.stderr
+    notes = dict(table("v3_notes").iter_rows())
+    start = "runs" if below else "../elsewhere"
+    assert [notes[f"p run_{x}: directory"] for x in "ab"] == [f"{start}/a", f"{start}/b"]
+    for path in Path("out").iterdir():
+        text = path.read_text(encoding="utf-8")
+        assert str(tmp_path) not in text and tmp_path.as_posix() not in text, path.name
 
 
 def test_v3_refuses_a_run_whose_bundle_differs_from_the_pre_registered_files(pair):

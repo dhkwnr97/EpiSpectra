@@ -62,7 +62,7 @@ def check_mpra_columns(path: Path, columns: Mapping[str, str] | None = None) -> 
         raise ValueError(f"unknown column name {', '.join(unknown)}; the names are {known}")
     names = {name: name for name in _NAMES} | given
     if path.suffix == ".parquet":
-        header = list(pl.read_parquet_schema(path))
+        header = pl.scan_parquet(path, glob=False).collect_schema().names()
     else:
         header = pl.read_csv(path, separator="\t", n_rows=0, infer_schema=False).columns
     absent = [names[n] for n in ("emvar", "cell_type") if names[n] not in header]
@@ -94,7 +94,7 @@ def load_mpra(
     """
     names = check_mpra_columns(path, columns)
     if path.suffix == ".parquet":
-        raw = pl.read_parquet(path)
+        raw = pl.read_parquet(path, glob=False)
     else:
         raw = pl.read_csv(path, separator="\t", infer_schema=False)
     table = raw.select(pl.col(file).alias(name) for name, file in names.items())

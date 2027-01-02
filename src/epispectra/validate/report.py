@@ -96,7 +96,7 @@ class InputLoader:
         """
         text_columns = {"chrom": pl.String, "variant_id": pl.String}
         if path.suffix == ".parquet":
-            lazy = pl.scan_parquet(path)
+            lazy = pl.scan_parquet(path, glob=False)
         else:
             separator = "," if ".csv" in path.suffixes else "\t"
             lazy = pl.read_csv(path, separator=separator, schema_overrides=text_columns).lazy()

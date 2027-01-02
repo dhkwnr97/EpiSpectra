@@ -159,6 +159,25 @@ def test_without_a_log_neither_time_nor_memory_passes(
     assert "memory of earlier attempts is not recorded" in text
 
 
+@pytest.mark.parametrize("left", ["nothing", "one line less"])
+def test_an_incomplete_log_lets_neither_time_nor_memory_pass(
+    main: Main, run_dir: Path, tmp_path: Path, left: str
+) -> None:
+    path = run_dir / "logs" / "run.log"
+    lines = path.read_text(encoding="utf-8").splitlines(keepends=True)
+    kept = [line for line in lines if not line.endswith(" m3: started\n")]
+    assert len(kept) == len(lines) - 1
+    path.write_text("" if left == "nothing" else "".join(kept), encoding="utf-8")
+    text = _with_gpu_none(main, run_dir, tmp_path)
+    assert _verdict(text, "A3") == "not evaluable" and _verdict(text, "A10") == "not evaluable"
+    assert "Without a start in the log:" in text and "m3" in text
+    assert "the log lacks the start of a stage" in text
+    # What is over a limit fails all the same.
+    _edit(run_dir, lambda m: m["stages"]["m6"].update(seconds=90_000.0, max_rss_mb=30_000.0))
+    text = _with_gpu_none(main, run_dir, tmp_path)
+    assert _verdict(text, "A3") == "fail" and _verdict(text, "A10") == "fail"
+
+
 def test_an_unfinished_run_is_said_to_be_one(
     main: Main,
     fake_cfg: Config,

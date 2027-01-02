@@ -59,7 +59,7 @@ def _require_columns(columns: Collection[str], path: Path) -> None:
 
 def check_traitgym_columns(path: Path) -> None:
     """A ``ValueError`` that names the columns the file lacks; no row of it is read."""
-    _require_columns(list(pl.read_parquet_schema(path)), path)
+    _require_columns(pl.scan_parquet(path, glob=False).collect_schema().names(), path)
 
 
 def load_traitgym(path: Path, loader: InputLoader | None = None) -> pl.DataFrame:

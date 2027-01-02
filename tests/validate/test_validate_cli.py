@@ -19,6 +19,7 @@ from epispectra.cli import app
 from epispectra.core.theta import prespecified_theta, save_theta_frozen
 from epispectra.validate import ValidationSpec, check_pre_registration
 from tests.fixtures.genotypes import synthetic_genotypes
+from tests.validate.test_replication import V, fake_run
 
 LOG = Path("design/v2/measurements/holdout_log.tsv")
 
@@ -54,6 +55,16 @@ def _spec(**extra: object) -> None:
     }
     spec.update(extra)
     Path("spec.yaml").write_text(yaml.safe_dump({k: v for k, v in spec.items() if v is not None}), encoding="utf-8")
+
+
+BOTH = "v2,v4"  # V2 alone reads no hold-out, and --holdout is refused for it
+
+
+def _with_v4() -> None:
+    """Add V4 to the spec, which reads the hold-out, on a made-up run and MPRA table."""
+    fake_run(Path("run"), [V("chr2:100:A:G", "chr2_100", 0.95, 0.95), V("chr8:100:A:G", "chr8_100", 0.95, 0.95, "chr8")])
+    Path("mpra.tsv").write_text("variant_id\temvar\tcell_type\nchr2:100:A:G\t1\tK\nchr8:100:A:G\t1\tK\n", encoding="utf-8")
+    _spec(v4={"mpra": "mpra.tsv", "runs": ["run"]})
 
 
 def _sha(name: str) -> str:
@@ -128,47 +139,59 @@ def test_record_rules(work):
     assert result.exit_code == 2 and "two different SHA-256" in result.stderr
 
 
+def test_holdout_is_refused_when_no_item_reads_it(work):
+    _record(theta=_sha("theta_frozen.json"), transform=_sha("ag_transform.json"))
+    result = _validate("--holdout")
+    assert result.exit_code == 2 and "--holdout is refused" in result.stderr
+    assert "v1, v3, v4, v6" in " ".join(result.stderr.split())
+    assert not LOG.exists() and not Path("out").exists()
+
+
 @pytest.mark.parametrize("state", ["absent", "half"])
 def test_holdout_is_refused_without_a_record_before_anything_is_read(work, state, monkeypatch):
+    _with_v4()
     if state == "half":
         _record(theta=_sha("theta_frozen.json"))
     monkeypatch.setattr(np, "load", lambda *a, **k: pytest.fail("an input was read"))
-    result = _validate("--holdout")
+    result = _validate("--holdout", which=BOTH)
     assert result.exit_code == 2 and "not recorded" in result.stderr
     assert not LOG.exists() and not Path("out/validation_report.md").exists()
 
 
 def test_holdout_with_a_violated_record_reads_and_records_nothing(work, monkeypatch):
+    _with_v4()
     _record(theta="0" * 64, transform=_sha("ag_transform.json"))
     monkeypatch.setattr(np, "load", lambda *a, **k: pytest.fail("an input was read"))
     Path("out").mkdir()
     Path("out/acceptance.tsv").write_text("verdicts of an earlier run\n", encoding="utf-8")
-    result = _validate("--holdout")
+    result = _validate("--holdout", which=BOTH)
     assert result.exit_code == 1 and not LOG.exists()
     assert "pre-registration violated" in _report()
     assert not Path("out/acceptance.tsv").exists()
 
 
 def test_holdout_is_recorded_and_the_second_use_needs_a_reason(work):
+    _with_v4()
     _record(theta=_sha("theta_frozen.json"), transform=_sha("ag_transform.json"))
-    assert _validate("--holdout").exit_code == 0
+    assert _validate("--holdout", which=BOTH).exit_code == 0
     assert "hold-out: chr8 and chr22 were read; use number 1" in _report()
     # V2 estimates from its windows, so the one on chr8 stays out also with the hold-out open.
     table = pl.read_csv("out/v2_S1_calibration.tsv", separator="\t")
     assert table.filter((pl.col("loci") == "all") & (pl.col("method") == "prior"))["n"].sum() == 120 * 5 * 30
     assert pl.read_csv("out/v2_S2_eb_local.tsv", separator="\t")["n_loci"].to_list() == [600] * 3
     assert _settings()["windows left out on chr8 or chr22"] == "1"
-    assert LOG.read_text().splitlines()[1].split("\t")[1:] == ["v2", _sha("theta_frozen.json"), ""]
-    result = _validate("--holdout")
+    assert LOG.read_text().splitlines()[1].split("\t")[1:] == [BOTH, _sha("theta_frozen.json"), ""]
+    result = _validate("--holdout", which=BOTH)
     assert result.exit_code == 2 and "--reason" in result.stderr
-    assert _validate("--holdout", "--reason", "a second look").exit_code == 0
+    assert _validate("--holdout", "--reason", "a second look", which=BOTH).exit_code == 0
     assert len(LOG.read_text().splitlines()) == 3
 
 
 def test_holdout_log_is_not_started_outside_the_repository_root(work):
+    _with_v4()
     _record(theta=_sha("theta_frozen.json"), transform=_sha("ag_transform.json"))
     shutil.rmtree("design")
-    result = _validate("--holdout")
+    result = _validate("--holdout", which=BOTH)
     assert result.exit_code == 2 and "repository root" in result.stderr and not Path("design").exists()
 
 
@@ -280,6 +303,7 @@ def test_header_without_git(work, monkeypatch):
 
 
 def test_header_says_whether_the_tree_is_dirty(work):
+    _with_v4()
     _record(theta=_sha("theta_frozen.json"), transform=_sha("ag_transform.json"))
     Path(".gitignore").write_text("out/\nwindows/\n", encoding="utf-8")
     Path("design/v2/measurements/keep").write_text("", encoding="utf-8")
@@ -290,7 +314,11 @@ def test_header_says_whether_the_tree_is_dirty(work):
     assert _validate().exit_code == 0
     assert _header("git commit") == commit
     # The log that this run writes does not make the code that ran dirty.
-    assert _validate("--holdout").exit_code == 0
+    assert _validate("--holdout", which=BOTH).exit_code == 0
+    assert _header("git commit") == commit
+    # Nor does a file that git does not track.
+    Path("notes.txt").write_text("x", encoding="utf-8")
+    assert _validate().exit_code == 0
     assert _header("git commit") == commit
     Path("spec.yaml").write_text(Path("spec.yaml").read_text() + "\n", encoding="utf-8")
     assert _validate().exit_code == 0

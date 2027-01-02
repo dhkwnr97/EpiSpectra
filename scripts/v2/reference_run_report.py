@@ -15,7 +15,7 @@ import re
 import sys
 from collections.abc import Mapping, Sequence
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 import numpy as np
 import polars as pl
@@ -45,18 +45,27 @@ def _shown(value: object) -> str:
     return NOT_RECORDED if value is None else str(value)
 
 
-def _starts(run_dir: Path) -> tuple[bool, list[str]] | None:
-    """Whether the run was resumed, and the stages that were started more than once.
+class Starts(NamedTuple):
+    """What ``logs/run.log`` says of the starts of the stages."""
 
-    None without ``logs/run.log``, which is the only record of either.
-    """
+    resumed: bool
+    repeated: list[str]  # the stages that were started more than once
+    unlogged: list[str]  # those with a record but without a start in the log
+
+
+def _starts(run_dir: Path, stages: Mapping[str, Any]) -> Starts | None:
+    """The starts of the stages; None without the log, which is the only record of them."""
     try:
         log = (run_dir / "logs" / "run.log").read_text(encoding="utf-8")
     except (OSError, UnicodeError):
         return None
     started = re.findall(rf"INFO ({'|'.join(STAGES)}): started$", log, re.M)
     resumed = re.search(r"INFO run \S+ resumed$", log, re.M) is not None
-    return resumed, [name for name in STAGES if started.count(name) > 1]
+    return Starts(
+        resumed,
+        [name for name in STAGES if started.count(name) > 1],
+        [name for name in STAGES if name in stages and name not in started],
+    )
 
 
 def _residual(run_dir: Path, stages: Mapping[str, Any]) -> float | None:
@@ -71,7 +80,7 @@ def _residual(run_dir: Path, stages: Mapping[str, Any]) -> float | None:
         return None
     if sha256_file(path) != recorded:
         return None
-    table = pl.read_parquet(path)
+    table = pl.read_parquet(path, glob=False)
     if table.is_empty():
         return None
     contrib = sum(table[f"contrib_{name}"].to_numpy() for name in ANNOTATIONS)
@@ -111,7 +120,7 @@ def report(run_dir: Path, gpu: str | None = None) -> str:
     residual = _residual(run_dir, stages)
     cache_hits = _get(manifest, "backend", "cache_hits")
     lookups = _get(manifest, "backend", "lookups")
-    starts = _starts(run_dir)
+    starts = _starts(run_dir, stages)
 
     lines = [
         "# Reference workload run",
@@ -128,20 +137,26 @@ def report(run_dir: Path, gpu: str | None = None) -> str:
         ]
     if starts is None:
         lines += ["The run has no log, so whether it was resumed is not recorded.", ""]
-    elif starts[0]:
+    elif starts.resumed:
         lines += [
             "The run was resumed. The total time is the sum of the recorded stage times; each "
             "stage has the time of its last execution.",
             "",
         ]
-        if starts[1]:
+        if starts.repeated:
             lines += [
-                f"Started more than once: {', '.join(starts[1])}. The time of the earlier "
+                f"Started more than once: {', '.join(starts.repeated)}. The time of the earlier "
                 "attempts is in no record, so the total is short of the time that was spent.",
                 "",
             ]
     else:
         lines += ["The total time is the sum of the recorded stage times.", ""]
+    if starts is not None and starts.unlogged:
+        lines += [
+            f"Without a start in the log: {', '.join(starts.unlogged)}. The log is incomplete, so "
+            "whether a stage was started more than once is not known.",
+            "",
+        ]
 
     lines += [
         "## Stages",
@@ -202,16 +217,16 @@ def _a2(residual: float | None, finished: bool) -> str:
     return "pass" if finished else "not evaluable"
 
 
-def _started_once(starts: tuple[bool, list[str]] | None) -> bool:
-    """Whether the log shows that no stage was started a second time."""
-    return starts is not None and not starts[1]
+def _started_once(starts: Starts | None) -> bool:
+    """Whether the log shows one start, and no second one, of every recorded stage."""
+    return starts is not None and not starts.repeated and not starts.unlogged
 
 
 def _a3(
     total: float | None,
     finished: bool,
     all_timed: bool,
-    starts: tuple[bool, list[str]] | None,
+    starts: Starts | None,
     cache_hits: int | None,
 ) -> str:
     if total is not None and total > MAX_SECONDS:
@@ -222,16 +237,14 @@ def _a3(
     return "pass" if total is not None and complete else "not evaluable"
 
 
-def _lower_bound_note(
-    total: float | None, cache_hits: int | None, starts: tuple[bool, list[str]] | None
-) -> str:
+def _lower_bound_note(total: float | None, cache_hits: int | None, starts: Starts | None) -> str:
     """Why a total above the limit fails although it is not that of a cold, single run."""
     if total is None or total <= MAX_SECONDS:
         return ""
     reasons = []
     if cache_hits:
         reasons.append("results from the cache saved time")
-    if starts is not None and starts[1]:
+    if starts is not None and starts.repeated:
         reasons.append("the time of the earlier attempts of stages started more than once is lost")
     if not reasons:
         return ""
@@ -241,19 +254,22 @@ def _lower_bound_note(
     )
 
 
-def _a10(
-    peak: float | None, complete: bool, starts: tuple[bool, list[str]] | None, gpu: str | None
-) -> str:
+def _a10(peak: float | None, complete: bool, starts: Starts | None, gpu: str | None) -> str:
     if gpu == "used" or (peak is not None and peak > MAX_RSS_MB):
         return "fail"
     complete = complete and _started_once(starts)
     return "pass" if peak is not None and complete and gpu == "none" else "not evaluable"
 
 
-def _attempts_note(starts: tuple[bool, list[str]] | None) -> str:
+def _attempts_note(starts: Starts | None) -> str:
     if _started_once(starts):
         return ""
-    why = "there is no log" if starts is None else "a stage was started more than once"
+    if starts is None:
+        why = "there is no log"
+    elif starts.repeated:
+        why = "a stage was started more than once"
+    else:
+        why = "the log lacks the start of a stage"
     return f". The memory of earlier attempts is not recorded ({why})"
 
 
