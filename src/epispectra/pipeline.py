@@ -14,7 +14,7 @@ import re
 import sys
 import time
 from collections.abc import Callable, Generator, Mapping, Sequence
-from contextlib import contextmanager, suppress
+from contextlib import contextmanager, nullcontext, suppress
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from functools import cache
@@ -22,9 +22,11 @@ from pathlib import Path
 from typing import Any, NamedTuple, cast
 
 import polars as pl
+import yaml
+from polars.exceptions import PolarsError
 
 from epispectra.bundle import Bundle, BundleError, verify_bundle
-from epispectra.config import Config, config_hash, resolved_yaml
+from epispectra.config import Config, config_hash, load_config, resolved_yaml
 from epispectra.provenance import (
     API_KEY_ENV,
     RedactingFormatter,
@@ -56,6 +58,7 @@ STAGES: tuple[str, ...] = (
     "m2_live",
     "m6",
 )
+_RESOLVED_CONFIG = "config.resolved.yaml"
 _LAST_DRY_RUN_STAGE = "m1_pass1"
 # Lookups per second, for the time estimate of a dry run.
 _FAST_RATE = 20.0
@@ -101,7 +104,10 @@ class RunContext:
 
     def write_json(self, name: str, obj: Mapping[str, Any]) -> None:
         """Write ``obj`` as JSON atomically; NaN and infinities are an error."""
-        text = json.dumps(obj, indent=2, sort_keys=True, allow_nan=False) + "\n"
+        self.write_text(name, json.dumps(obj, indent=2, sort_keys=True, allow_nan=False) + "\n")
+
+    def write_text(self, name: str, text: str) -> None:
+        """Write ``text`` atomically, as UTF-8 with ``\\n`` line ends."""
         self.written.append(name)
         with atomic_path(self.path(name)) as temporary:
             temporary.write_text(text, encoding="utf-8", newline="\n")
@@ -142,6 +148,7 @@ def _stage_tables() -> _StageTables:
     from epispectra.m3 import context
     from epispectra.m4 import links
     from epispectra.m5 import integrate
+    from epispectra.m6 import cards
 
     table: tuple[tuple[str, _StageFunc, tuple[str, ...], _InputsFunc], ...] = (
         ("m0", harmonize.run, harmonize.SECTIONS, harmonize.inputs),
@@ -153,6 +160,7 @@ def _stage_tables() -> _StageTables:
         ("m5", integrate.run, integrate.SECTIONS, integrate.inputs),
         ("m2_motifs", motifs.run, motifs.SECTIONS, motifs.inputs),
         ("m2_live", tier2.run, tier2.SECTIONS, tier2.inputs),
+        ("m6", cards.run, cards.SECTIONS, cards.inputs),
     )
     return _StageTables(
         funcs={name: run for name, run, _, _ in table},
@@ -206,7 +214,7 @@ def run_pipeline(
         ctx = RunContext(cfg, run_dir, log, secrets)
         log.info("run %s %s", run_dir.name, "resumed" if resume else "started")
         try:
-            with atomic_path(ctx.path("config.resolved.yaml")) as temporary:
+            with atomic_path(ctx.path(_RESOLVED_CONFIG)) as temporary:
                 temporary.write_text(resolved_yaml(cfg), encoding="utf-8", newline="\n")
             for name in selected:
                 _run_stage(ctx, name, resume)
@@ -216,6 +224,41 @@ def run_pipeline(
             ctx.write_json("manifest.json", build_manifest(run_dir, cfg, extra))
         log.info("run %s finished", run_dir.name)
     return run_dir
+
+
+def rebuild_reports(run_dir: Path) -> None:
+    """Run only ``m6`` again, from the stage outputs that ``run_dir`` holds.
+
+    The config is ``config.resolved.yaml`` of the run. Only the outputs of ``m6`` and its
+    stage record change; the manifest and the log of the run stay as they are. Neither the
+    input file nor the bundle is read.
+
+    ``UsageError`` is raised before anything is written or removed if the directory, the
+    config or a file that the stage reads is missing or cannot be read.
+    """
+    if not run_dir.is_dir():
+        raise UsageError(f"no such run directory: {run_dir}")
+    try:
+        cfg = load_config(run_dir / _RESOLVED_CONFIG)
+    except (OSError, ValueError, yaml.YAMLError) as error:
+        raise UsageError(f"{run_dir}: cannot read {_RESOLVED_CONFIG}: {error}") from error
+    # Imported here: the stage modules import this one.
+    from epispectra.m6 import cards
+
+    with _run_log(run_dir, (), to_file=False) as log:
+        ctx = RunContext(cfg, run_dir, log)
+        missing = [
+            path.relative_to(run_dir).as_posix()
+            for path in cards.inputs(ctx).values()
+            if not path.is_file()
+        ]
+        if missing:
+            raise UsageError(f"{run_dir} lacks what a report is made from: {', '.join(missing)}")
+        try:
+            cards.load_inputs(ctx)
+        except (OSError, ValueError, KeyError, PolarsError) as error:
+            raise UsageError(f"{run_dir}: cannot read a stage output: {error}") from error
+        _run_stage(ctx, cards.STAGE, resume=False)
 
 
 def dry_run_report(ctx: RunContext) -> dict[str, Any]:
@@ -343,16 +386,19 @@ def _find_run_dir(cfg: Config) -> Path:
 
 
 @contextmanager
-def _run_log(run_dir: Path, secrets: Sequence[str]) -> Generator[logging.Logger]:
-    """The logger of one run: ``logs/run.log`` and stderr, both redacted."""
+def _run_log(
+    run_dir: Path, secrets: Sequence[str], *, to_file: bool = True
+) -> Generator[logging.Logger]:
+    """The logger of one run, redacted: stderr and, with ``to_file``, ``logs/run.log``."""
     formatter = RedactingFormatter("%(asctime)s UTC %(levelname)s %(message)s", secrets)
     formatter.converter = time.gmtime
     # Made directly, so that no logger of an earlier run stays in the logging registry.
     log = logging.Logger(f"epispectra.run.{run_dir.name}", logging.INFO)
     path = run_dir / "logs" / "run.log"
-    path.parent.mkdir(exist_ok=True)
-    with path.open("a", encoding="utf-8", newline="\n") as file:
-        for stream in (file, sys.stderr):
+    if to_file:
+        path.parent.mkdir(exist_ok=True)
+    with path.open("a", encoding="utf-8", newline="\n") if to_file else nullcontext() as file:
+        for stream in (sys.stderr,) if file is None else (file, sys.stderr):
             handler = logging.StreamHandler(stream)
             handler.setFormatter(formatter)
             log.addHandler(handler)

@@ -1,0 +1,244 @@
+{% set stat = card.stat %}
+{% set molecular = card.molecular %}
+{% set sequence = card.sequence %}
+{% set context = card.context %}
+{% set raising = stat.trait_increasing_allele %}
+{% set alleles = card.variant_id.split(':')[2:] %}
+{% set rules = {
+  'coding': 'The variant lies in the coding sequence of a protein-coding gene.',
+  'splicing': 'The variant lies at a splice site, or its predicted effect on splicing is strong.',
+  'promoter_activity': 'The site is active in the observed data, lies in a promoter-like element, and the predicted effect on accessibility, histone marks or expression is strong.',
+  'enhancer_activity': 'The site is active in the observed data, lies in an enhancer-like element, and the predicted effect on accessibility, histone marks or expression is strong.',
+  'tf_binding': 'A motif of a transcription factor is gained or lost, and the predicted effect on the binding of the same factor is strong.',
+  'effect_in_active_element': 'The impact score is above 0 and the site is active in the observed data, but the conditions of the more specific classes do not hold.',
+  'predicted_only': 'The impact score is above 0, but the site is not active in the observed data.',
+  'context_only': 'The site is active in the observed data, but there is no impact score above 0.',
+  'unexplained': 'There is no impact score above 0, and the site is not active in the observed data.',
+} %}
+{% set term_names = {
+  'log_bf': 'Log Bayes factor',
+  'ctx_active': 'Activity in the observed context (ctx_active)',
+  'e2g_linked': 'Enhancer-gene link (e2g_linked)',
+  'coding_splice': 'Coding sequence or splice site (coding_splice)',
+  'ag_impact': 'AlphaGenome impact score (ag_impact)',
+  'ag_x_ctx': 'Impact score times activity (ag_x_ctx)',
+  'locus_normalizer': 'Locus normalizer',
+  'total': 'Total: natural log of the PIP',
+} %}
+# {{ card.variant_id }}, locus {{ card.locus_id }}
+
+Mechanism class: **{{ card.mechanism_class }}**. {{ card.class_note }}
+
+Rule of this class: {{ rules[card.mechanism_class] }} Thresholds: a strong effect has an absolute quantile of at least {{ card.thresholds.strong }}, or an impact score of at least {{ card.thresholds.impact }} where the impact score is used; an active site has a ctx_active of at least {{ card.thresholds.active }}.
+
+## 1. Statistical evidence
+
+| Measure | With the prior | Uniform prior |
+| --- | --- | --- |
+| PIP | {{ stat.pip | pip }} | {{ stat.pip_uniform | pip }} |
+| Rank | {{ stat.rank | whole }} | {{ stat.rank_uniform | whole }} |
+| In the {{ stat.credible_level | percent }} credible set | {{ stat.in_cs95 | yes_no }} | {{ stat.in_cs95_uniform | yes_no }} |
+| Variants in the credible set | {{ stat.cs95_size | whole }} | {{ stat.cs95_size_uniform | whole }} |
+
+The values with the prior are computed among the candidates of the locus, the uniform ones among all variants of its window.
+
+{% if stat.effect_allele is given %}
+- z: {{ stat.z | two }}, for the effect allele {{ stat.effect_allele }}
+{% else %}
+- Absolute z: {{ (stat.z | abs) | two }}; the effect allele or the sign is not known
+{% endif %}
+- p: {{ stat.neg_log10_p | p_value }}
+- Log Bayes factor: {{ stat.log_bf | two }} nats
+- Trait-increasing allele: {{ raising | cell }}
+{% if raising is given and 'direction_ambiguous' in card.flags.list %}
+
+The two alleles are complementary and the allele frequency does not settle the strand, so the trait-increasing allele and every direction on this card may be reversed.
+{% endif %}
+
+## 2. Evidence ledger
+
+| Term | Annotation value | Nats | log10 |
+| --- | --- | --- | --- |
+{% for term in card.ledger.terms %}
+| {{ term_names[term.name] }} | {{ term.value | three if term.value is given else '-' }} | {{ term.nat | two }} | {{ term.log10 | two }} |
+{% endfor %}
+
+The terms add up to the total. They split the posterior of the model into parts; they are not measured causal contributions.
+{% if 'backend_missing' in card.flags.list %}
+
+This variant has no AlphaGenome score. Its ag_impact value is the median of the scored candidates of the locus, or 0 if there is none.
+{% endif %}
+
+{% if card.ledger.next_variant is given %}
+{% set other = card.ledger.next_variant %}
+Compared with {{ other.variant_id }} (rank {{ other.rank | whole }}): the log Bayes factor differs by {{ other.log_bf_diff | two }} nats and the prior terms by {{ other.prior_diff | two }} nats. The posterior ratio of this variant to that one is {{ other.log_posterior_diff | ratio }}.
+{% else %}
+Compared with the next variant: No data. This variant is the only candidate of the locus.
+{% endif %}
+
+## 3. Molecular effect
+
+{% set types = ['accessibility', 'histone', 'tf_binding', 'expression', 'splicing', 'other'] %}
+{% set ns = namespace(tracks=false) %}
+{% for type in types %}
+{% if molecular[type] is given %}
+{% set ns.tracks = true %}
+{% endif %}
+{% endfor %}
+{% if ns.tracks %}
+AlphaGenome values: for each output type, the track with the largest absolute quantile.
+
+| Output type | Track | Biosample | Target | Quantile, ALT against REF | Direction for the trait-increasing allele | In the cell-type group |
+| --- | --- | --- | --- | --- | --- | --- |
+{% for type in types %}
+{% set track = molecular[type] %}
+{% if track is given %}
+| {{ type }} | {{ track.track_id | cell }} | {{ track.biosample | cell }} | {{ track.target | cell }} | {{ track.quantile | three }} | {{ track.direction | cell }} | {{ track.in_context | yes_no }} |
+{% else %}
+| {{ type }} | No data. | No data. | No data. | No data. | No data. | No data. |
+{% endif %}
+{% endfor %}
+
+These are predictions of a sequence model, not measurements.
+{% if molecular.splicing is given %}
+Splicing scores give the size of a change only, so they have no direction.
+{% endif %}
+
+{% else %}
+No data.
+
+{% endif %}
+{% if molecular.ag_source == 'avi' %}
+- AVI score (AlphaGenome value): {{ molecular.avi | three }}
+{% else %}
+- Largest absolute quantile among the tracks of the cell-type group (AlphaGenome value): {{ molecular.avi | three }}
+{% endif %}
+- Impact score derived from it: {{ molecular.ag_impact | three }}
+- Output types with a strong effect: {{ (molecular.strong_outputs | cell) if molecular.strong_outputs else ('none' if molecular.ag_impact is given else 'No data.') }}
+
+{% if molecular.ag_impact is not given %}
+Without a score no output type is judged to have a strong effect.
+{% elif molecular.judged_by == 'group_tracks' %}
+Strong effects were judged on the tracks of the run's cell-type group.
+{% if molecular.fallback_outputs %}
+These output types have no track in the group and were judged on the track with the largest absolute quantile of any biosample: {{ molecular.fallback_outputs | cell }}.
+{% endif %}
+{% else %}
+Strong effects on accessibility, histone marks and expression were judged together on the impact score, because no tracks of a specific cell-type group were available. Splicing was judged on its track with the largest absolute quantile.
+{% endif %}
+
+## 4. Sequence cause
+
+{% if sequence.motifs %}
+| Motif | Transcription factors | Change, ALT against REF | Change for the trait-increasing allele | Source |
+| --- | --- | --- | --- | --- |
+{% for motif in sequence.motifs %}
+| {{ motif.motif_id | cell }} | {{ motif.tf_names | cell }} | {{ motif.change }} | {{ motif.direction | cell }} | {{ motif.source | cell }} |
+{% endfor %}
+
+A sequence match only; not evidence of binding.
+{% elif sequence.motifs_scanned %}
+Motifs: No data. The motif scan found no gained or lost motif.
+{% else %}
+Motifs: No data. The motif scan may not have covered this variant.
+{% endif %}
+
+{% if sequence.tf_hits %}
+Transcription factors with a changed motif and a strong predicted effect on their binding (AlphaGenome values):
+
+{% for hit in sequence.tf_hits %}
+- {{ hit.tf | cell }} in {{ hit.biosample | cell }}
+{% endfor %}
+{% else %}
+Transcription factors with a changed motif and a strong predicted effect on their binding: {{ 'none' if molecular.ag_impact is given and sequence.motifs_scanned else 'No data.' }}
+{% endif %}
+
+{% set tier2 = sequence.tier2 %}
+{% if tier2 is not given %}
+Tier 2 analysis (in silico mutagenesis and reference concordance): No data. This variant was not analysed.
+{% else %}
+Tier 2 analysis: {{ tier2.status }}{{ '' if tier2.status == 'ok' or tier2.reason is not given else ' (' ~ tier2.reason ~ ')' }}.
+
+{% if tier2.ism is given %}
+{% set ism = tier2.ism %}
+In silico mutagenesis (AlphaGenome values; scorer {{ tier2.ism_scorer | cell }}, track {{ tier2.ism_track_id | cell }}):
+
+{% if ism.max_pos is given %}
+- Largest absolute change of the raw score: {{ ism.max_abs | pip }}, at {{ ism.max_pos | offset }} bp from the variant, to base {{ ism.max_base }}
+- Rank of the variant's position by its largest absolute change: {{ ism.variant_rank | whole }}
+{% if ism.footprint is given %}
+- Footprint, the positions around the variant with at least half of the largest change: {{ ism.footprint[0] | offset }} to {{ ism.footprint[1] | offset }} bp
+{% if alleles[0] | length == 1 and alleles[1] | length == 1 and tier2.motif_compare is given %}
+{% set inside = tier2.motif_compare | selectattr('in_footprint') | map(attribute='motif_id') | list %}
+- Changed motifs that overlap the footprint: {{ (inside | cell) if inside else 'none' }}
+{% endif %}
+{% else %}
+- Footprint: No data. The variant's position has less than half of the largest change.
+{% endif %}
+{% else %}
+- No substitution changes the score.
+{% endif %}
+{% else %}
+In silico mutagenesis: No data.
+{% endif %}
+
+{% set concordance = tier2.ref_concordance %}
+Concordance of the predicted reference accessibility with the observed signal (AlphaGenome values):
+
+- Spearman correlation over the regulatory elements around the variant: {{ concordance.spearman | two }}
+- Elements compared: {{ concordance.n_ccre | whole }}
+- Rank difference of the variant's element: {{ concordance.rank_diff | whole }}
+- Discordant: {{ concordance.discordant | yes_no }}
+{% if tier2.status == 'ok' and tier2.reason is given %}
+- Reason for the missing values: {{ tier2.reason }}
+{% endif %}
+{% endif %}
+
+## 5. Observed context
+
+- Regulatory element (cCRE): {{ context.ccre_id | cell }}
+- Element class: {{ context.ccre_class | cell }}
+- Cell-type groups of the run: {{ context.groups | cell }}{{ '' if context.groups_resolved else ' (no specific group)' }}
+- Activity (ctx_active): {{ context.ctx_active | three }}
+- Chromatin compartment: {{ context.compartment | cell }}
+
+| Mark | Quantile of the observed signal |
+| --- | --- |
+| Accessibility | {{ context.q_access | three }} |
+| H3K27ac | {{ context.q_h3k27ac | three }} |
+| H3K4me1 | {{ context.q_h3k4me1 | three }} |
+| H3K4me3 | {{ context.q_h3k4me3 | three }} |
+| H3K27me3 | {{ context.q_h3k27me3 | three }} |
+| CTCF | {{ context.q_ctcf | three }} |
+
+Biosamples with the strongest signal at the element, over the whole reference bundle and not only the groups of the run: {{ context.top_biosamples | cell }}
+
+## 6. Target genes
+
+{% if card.genes.list %}
+| Gene | Gene ID | Link source | Score | Distance to TSS (bp) | Link seen in the cell-type group |
+| --- | --- | --- | --- | --- | --- |
+{% for gene in card.genes.list %}
+| {{ (gene.gene_symbol if gene.gene_symbol is given else gene.gene_id) | cell }} | {{ gene.gene_id | cell }} | {{ gene.link_source }} | {{ gene.score | three }} | {{ gene.distance_to_tss | whole }} | {{ gene.in_context | yes_no }} |
+{% endfor %}
+
+Link sources: coding is a variant in the coding sequence or at a splice site of the gene, re2g is an enhancer-gene link of the reference bundle, and distance is one of the nearest protein-coding genes. A link is a candidate target, not a demonstrated one.
+{% else %}
+No data.
+{% endif %}
+
+## 7. Reliability flags
+
+{% if card.flags.list %}
+{% for name in card.flags.list %}
+- {{ name }}: {{ card.flags.text[name] }}
+{% endfor %}
+{% else %}
+No flag was raised.
+{% endif %}
+{% if card.notice is given %}
+
+{{ card.modification_note }}
+
+{{ card.notice }}
+{% endif %}

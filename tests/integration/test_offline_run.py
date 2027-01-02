@@ -40,7 +40,7 @@ from epispectra.schemas import (
 from tests.fixtures.runs import latest_run_dir, raising_stage, with_patch, write_yaml
 
 OFFLINE_STAGES = (
-    "m0", "m1_bf", "m3", "m4", "m1_pass1", "m2_lookup", "m5", "m2_motifs", "m2_live"
+    "m0", "m1_bf", "m3", "m4", "m1_pass1", "m2_lookup", "m5", "m2_motifs", "m2_live", "m6"
 )
 
 
@@ -219,7 +219,7 @@ def test_resume_after_a_failure_runs_only_what_is_missing(
             run_pipeline(offline_cfg)
     calls = _count_runs(monkeypatch)
     rd = run_pipeline(offline_cfg, resume=True)
-    assert calls == ["m4", "m1_pass1", "m2_lookup", "m5", "m2_motifs", "m2_live"]
+    assert calls == ["m4", "m1_pass1", "m2_lookup", "m5", "m2_motifs", "m2_live", "m6"]
     manifest = json.loads((rd / "manifest.json").read_text(encoding="utf-8"))
     assert {record["status"] for record in manifest["stages"].values()} == {"ok"}
     calls.clear()
@@ -234,8 +234,9 @@ def test_a_changed_or_missing_input_is_not_fresh(
     calls = _count_runs(monkeypatch)
     (rd / "m1_bf.parquet").unlink()
     run_pipeline(offline_cfg, resume=True)
-    # m1_bf writes the same bytes again, so the stages that read it stay fresh.
-    assert calls == ["m1_bf"]
+    # m1_bf writes the same bytes again, so the stages that read it stay fresh; m6 also
+    # reads the stage record, which is new.
+    assert calls == ["m1_bf", "m6"]
     calls.clear()
     (rd / "m3_groups.json").unlink()
     with pytest.raises(FileNotFoundError):
@@ -385,8 +386,8 @@ def test_log_is_closed_after_a_run(
 def test_resume_appends_to_the_log(offline_cfg: Config) -> None:
     rd = run_pipeline(offline_cfg)
     first = (rd / "logs" / "run.log").read_text(encoding="utf-8")
-    for name in ("m6",):  # the stages that are not registered: one line each
-        assert sum(f"{name}: " in line for line in first.splitlines()) == 1
+    for name in OFFLINE_STAGES:
+        assert sum(f"{name}: started" in line for line in first.splitlines()) == 1
     run_pipeline(offline_cfg, resume=True)
     both = (rd / "logs" / "run.log").read_text(encoding="utf-8")
     assert both.startswith(first) and both.count("up to date") == len(OFFLINE_STAGES)

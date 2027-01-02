@@ -1,0 +1,129 @@
+{% set annotation_text = {
+  'ctx_active': 'activity in the observed context',
+  'e2g_linked': 'enhancer-gene link',
+  'coding_splice': 'coding sequence or splice site',
+  'ag_impact': 'AlphaGenome impact score',
+  'ag_x_ctx': 'impact score times activity',
+} %}
+{% macro source(row) %}
+{% if row.rejected is given %}
+estimate rejected ({{ row.rejected }}); frozen weights used
+{%- elif row.source == 'prespecified' %}
+pre-specified
+{%- elif row.source == 'panel' %}
+panel estimate
+{%- elif row.source == 'eb' %}
+estimated in this run
+{%- elif row.source == 'uniform' and theta.mode == 'uniform' %}
+set to 0 (uniform prior)
+{%- elif row.source == 'uniform' %}
+set to 0 (no AlphaGenome backend)
+{%- else %}
+{{ row.source }}
+{%- endif %}
+{% endmacro %}
+# Run summary
+
+{% if not loci %}
+The run has 0 loci, so there are no candidates, cards or locus reports.
+
+{% else %}
+{{ loci | length }} {{ 'locus' if loci | length == 1 else 'loci' }}, {{ n_cards }} {{ 'card' if n_cards == 1 else 'cards' }}.
+
+## Loci
+
+| Locus | p of the strongest variant | Candidates | {{ level | percent }} credible set | Uniform credible set | Top variant | PIP | Mechanism class | First gene | Cards | Flags |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+{% for row in loci %}
+| [{{ row.locus_id }}]({{ row.locus_id }}.md) | {{ row.lead_neg_log10_p | p_value }} | {{ row.n_candidates }} | {{ row.cs95_size }} | {{ row.cs95_size_uniform }} | {{ row.top_variant }} | {{ row.pip | pip }} | {{ row.mechanism_class if row.mechanism_class is given else '' }} | {{ row.gene | cell }} | {{ row.n_cards }} | {{ row.flags | join(', ') }} |
+{% endfor %}
+
+Mechanism class of the top variant: {{ class_note }} It is blank if the variant has no card.
+
+## Prior weights
+
+Mode: {{ theta.mode }}
+
+| Annotation | Weight (nats) | Interval | Source |
+| --- | --- | --- | --- |
+{% for row in weights %}
+| {{ row.name }} ({{ annotation_text[row.name] }}) | {{ row.value | two }} | {{ (row.interval[0] | two) ~ ' to ' ~ (row.interval[1] | two) if row.interval is given else 'No data.' }} | {{ source(row) | trim }} |
+{% endfor %}
+
+These are the weights that the posterior was computed with. A weight is added to the log prior odds of a variant for an annotation value of 1.
+{% if eb_lookup_notice is given %}
+
+{{ eb_lookup_notice }}
+{% endif %}
+
+## Diagnostics
+
+| Check | Count | Of |
+| --- | --- | --- |
+| Loci whose top variant differs from that under the uniform prior | {{ diagnostics.prior_changed_top }} | {{ diagnostics.n_loci }} |
+| Loci whose top variant changes when the prior weights are multiplied by {{ diagnostics.sensitivity.theta.factors | join(' or ') }} | {{ diagnostics.theta_sensitive }} | {{ diagnostics.n_loci }} |
+| Loci whose top variant changes when W is multiplied by {{ diagnostics.sensitivity.w.factors | join(' or ') }} | {{ diagnostics.w_sensitive }} | {{ diagnostics.n_loci }} |
+| Loci with a large bound on the posterior mass outside the candidates | {{ diagnostics.coverage_low }} | {{ diagnostics.n_loci }} |
+| Loci with a lowered candidate coverage | {{ diagnostics.coverage_lowered }} | {{ diagnostics.n_loci }} |
+| Candidates without an AlphaGenome score | {{ diagnostics.n_missing }} | {{ diagnostics.n_candidates }} |
+
+Largest bound on the posterior mass outside the candidates of a locus: {{ diagnostics.max_bound | pip }}
+
+## Flags of the cards
+
+| Flag | Cards | Meaning |
+| --- | --- | --- |
+{% for name, count in flags %}
+| {{ name }} | {{ count }} | {{ flag_text[name] }} |
+{% endfor %}
+
+## Cell-type groups
+
+- Requested: {{ groups.requested | cell }}
+- Used: {{ groups.groups | cell }}
+- Group flags: {{ groups.flags | cell if groups.flags else 'none' }}
+{% if 'context_unresolved' in groups.flags %}
+
+No single group was selected from the enrichment, so all biosamples were used.
+{% endif %}
+
+{% if enrichment %}
+| Group | Enrichment | 95% interval | Simultaneous lower bound | Loci |
+| --- | --- | --- | --- | --- |
+{% for row in enrichment %}
+| {{ row.group | cell }} | {{ row.enrichment | two }} | {{ (row.ci_low | two) ~ ' to ' ~ (row.ci_high | two) if row.ci_low is given and row.ci_high is given else 'No data.' }} | {{ row.select_low | two }} | {{ row.n_loci }} |
+{% endfor %}
+
+Enrichment is the posterior under the uniform prior that lies in active elements of a group, divided by the fraction of variants in them. Each interval is for its group alone; the simultaneous lower bound holds for all groups at once.
+{% else %}
+Enrichment: No data.
+{% endif %}
+
+{% endif %}
+## Run information
+
+- Run: {{ manifest.run_dir | cell }}
+- EpiSpectra version: {{ manifest.epispectra_version }}
+- Input file: {{ manifest.input.path | cell }}
+- SHA-256 of the input file: {{ manifest.input.sha256 | cell }}
+- Reference bundle version: {{ manifest.bundle_version | cell }}
+- Sequence backend: {{ manifest.backend.name }}
+- Model version: {{ manifest.backend.model_version | cell }}
+- Lookups: {{ manifest.backend.lookups }}
+- Seed: {{ manifest.seed }}
+
+{% if warnings %}
+Warnings of the stages:
+
+{% for stage, warning in warnings %}
+- {{ stage }}: {{ warning }}
+{% endfor %}
+{% else %}
+Warnings of the stages: none
+{% endif %}
+{% if notice is given %}
+
+{{ modification_note }}
+
+{{ notice }}
+{% endif %}

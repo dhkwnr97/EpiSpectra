@@ -43,6 +43,7 @@ from epispectra.pipeline import (
     RunContext,
     UsageError,
     dry_run_report,
+    rebuild_reports,
     run_pipeline,
 )
 from epispectra.provenance import API_KEY_ENV, redact
@@ -144,6 +145,24 @@ def run(
     except Exception as error:  # typer would print a traceback with local variables
         _fail(f"{type(error).__name__}: {error}", 1)
     typer.echo(str(run_dir))
+
+
+@app.command()
+def report(
+    run_dir: Annotated[Path, typer.Argument(metavar="RUN_DIR", help="Directory of a run.")],
+) -> None:
+    """Write the cards and reports of a run again from its saved stage outputs.
+
+    The `cards` section of RUN_DIR/config.resolved.yaml applies. The last line of the output
+    is the summary file.
+    """
+    try:
+        rebuild_reports(run_dir)
+    except UsageError as error:
+        _fail(str(error), 2)
+    except Exception as error:  # typer would print a traceback with local variables
+        _fail(f"{type(error).__name__}: {error}", 1)
+    typer.echo(_printable(run_dir / "reports" / "summary.md"))
 
 
 # The core dependencies, and the parts of the client that the Atlas backend loads.

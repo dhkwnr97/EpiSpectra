@@ -3,6 +3,7 @@
 from collections.abc import Callable, Sequence
 from pathlib import Path
 
+import polars as pl
 import pytest
 from click.testing import Result
 from typer.testing import CliRunner
@@ -20,7 +21,7 @@ from epispectra.m0.refseq import RefGenome
 from epispectra.m2 import lookup
 from epispectra.m2.fake import FakeBackend, FakeLiveBackend
 from tests.fixtures.genome import make_genome
-from tests.fixtures.mini_bundle import MiniBundle
+from tests.fixtures.mini_bundle import MiniBundle, make_mini_bundle
 from tests.fixtures.runs import with_patch, write_yaml
 from tests.fixtures.sumstats import SynthLocus, synth_sumstats
 
@@ -34,9 +35,14 @@ _LOCI = (
 )
 
 
-def _offline(
-    tmp_path: Path, genome: RefGenome, genome_path: Path, mini: MiniBundle, loci: Sequence[SynthLocus]
+def make_offline_cfg(
+    tmp_path: Path,
+    genome: RefGenome,
+    genome_path: Path,
+    mini: MiniBundle,
+    loci: Sequence[SynthLocus] = _LOCI,
 ) -> Config:
+    """A run without a backend on synthetic summary statistics of ``loci``; group b_cell."""
     sumstats = tmp_path / "sumstats.tsv"
     synth_sumstats(genome, loci).write_csv(sumstats, separator="\t")
     return Config(
@@ -67,7 +73,7 @@ def planted() -> tuple[SynthLocus, ...]:
 @pytest.fixture
 def offline_cfg(tmp_path: Path, genome: RefGenome, genome_path: Path, mini: MiniBundle) -> Config:
     """Five loci (three on chr1, two on chr2), no backend, group b_cell."""
-    return _offline(tmp_path, genome, genome_path, mini, _LOCI)
+    return make_offline_cfg(tmp_path, genome, genome_path, mini, _LOCI)
 
 
 @pytest.fixture
@@ -75,7 +81,7 @@ def offline_cfg_null(
     tmp_path: Path, genome: RefGenome, genome_path: Path, mini: MiniBundle
 ) -> Config:
     """The same run with summary statistics that hold no significant variant."""
-    return _offline(tmp_path, genome, genome_path, mini, ())
+    return make_offline_cfg(tmp_path, genome, genome_path, mini, ())
 
 
 @pytest.fixture
@@ -84,7 +90,22 @@ def fake_cfg(offline_cfg: Config) -> Config:
     return with_patch(offline_cfg, sequence={"backend": "atlas"})
 
 
-def _ld_locus(chrom: str, pos: int, number: int) -> list[SynthLocus]:
+@pytest.fixture
+def fake_cfg_long_indel(fake_cfg: Config, genome: RefGenome) -> Config:
+    """``fake_cfg`` whose causal variant at chr1:2000000 is a deletion of 45 bp."""
+    path, pos = fake_cfg.input.sumstats, 2_000_000
+    ref = genome.fetch("chr1", pos - 1, pos + 45)
+    here = (pl.col("chromosome") == 1) & (pl.col("base_pair_location") == pos)
+    table = pl.read_csv(path, separator="\t")
+    assert table.filter(here).height == 1
+    table.with_columns(
+        pl.when(here).then(pl.lit(ref[0])).otherwise("effect_allele").alias("effect_allele"),
+        pl.when(here).then(pl.lit(ref)).otherwise("other_allele").alias("other_allele"),
+    ).write_csv(path, separator="\t")
+    return fake_cfg
+
+
+def ld_locus(chrom: str, pos: int, number: int) -> list[SynthLocus]:
     """A lead variant at ``pos`` and three proxies with nearly its z, 3 to 9 kb away."""
     sign = -1.0 if number % 2 else 1.0
     proxies = [
@@ -106,9 +127,36 @@ def fake_cfg_60_loci(
     """
     counts = {"chr1": 18, "chr2": 18, "chr8": 12, "chr22": 12}
     places = [(chrom, 201_101 + 200_000 * i) for chrom, count in counts.items() for i in range(count)]
-    loci = [part for i, (chrom, pos) in enumerate(places) for part in _ld_locus(chrom, pos, i)]
-    cfg = _offline(tmp_path, genome, genome_path, mini, loci)
+    loci = [part for i, (chrom, pos) in enumerate(places) for part in ld_locus(chrom, pos, i)]
+    cfg = make_offline_cfg(tmp_path, genome, genome_path, mini, loci)
     return with_patch(cfg, sequence={"backend": "atlas"}, loci={"window_kb": 50})
+
+
+@pytest.fixture
+def perf_cfg(tmp_path: Path) -> Config:
+    """300 loci with 250 variants of nearly equal z each, on 8 chromosomes of 20 Mb.
+
+    The leads are 520 kb apart, 38 on a chromosome, so that no two loci merge. The credible
+    sets would take all 75,000 variants, which the limit on the lookups cuts to 60,000.
+    """
+    fasta = make_genome(tmp_path, {f"chr{number}": 20_000_000 for number in range(1, 9)})
+    genome = RefGenome(fasta)
+    per_chrom, n_variants = 38, 250
+    loci = [
+        SynthLocus(f"chr{1 + i // per_chrom}", 300_000 + 520_000 * (i % per_chrom), 7.0, n_variants, 400_000)
+        for i in range(300)
+    ]
+    cfg = make_offline_cfg(tmp_path, genome, fasta, make_mini_bundle(tmp_path, genome), loci)
+    table = pl.read_csv(cfg.input.sumstats, separator="\t")
+    # The rows of the loci come first, 250 for each. A lead keeps the largest z of its locus.
+    row = pl.int_range(pl.len())
+    z = 7.0 - 0.0001 * (row % n_variants)
+    table.with_columns(
+        beta=pl.when(row < len(loci) * n_variants)
+        .then(z * pl.col("standard_error"))
+        .otherwise("beta")
+    ).write_csv(cfg.input.sumstats, separator="\t")
+    return with_patch(cfg, sequence={"backend": "atlas"})
 
 
 @pytest.fixture

@@ -744,7 +744,7 @@ def test_a_run_without_a_live_backend_is_redone_when_one_is_there_on_resume(fake
     assert _table(rd)["tier2_status"].to_list() == ["skipped"] * 3
     live = FakeLiveBackend()
     again, calls = _resume(cfg, monkeypatch, live)
-    assert again == rd and calls == ["m2_live"]  # only the stage that depends on the backend
+    assert again == rd and calls == ["m2_live", "m6"]  # only the stage that depends on the backend, and the cards
     assert _table(rd)["tier2_status"].to_list() == ["ok"] * 3 and _record(rd)["warnings"] == []
     assert "m2_live: run again, a live backend is available now" in _log(rd)
     assert len(live.ism_calls) == 3

@@ -58,7 +58,7 @@ def redact(text: str, secrets: Sequence[str]) -> str:
     return text
 
 
-def _scrub(text: str, secrets: Sequence[str] = ()) -> str:
+def scrub(text: str, secrets: Sequence[str] = ()) -> str:
     """``redact`` plus the API key of the environment, the home path and the user name."""
     home = Path.home()
     hidden = [*secrets, os.environ.get(API_KEY_ENV, "")]
@@ -77,9 +77,9 @@ def _scrub(text: str, secrets: Sequence[str] = ()) -> str:
 
 
 def _clean(value: object) -> Any:
-    """``_scrub`` every string inside nested dicts and lists."""
+    """``scrub`` every string inside nested dicts and lists."""
     if isinstance(value, str):
-        return _scrub(value)
+        return scrub(value)
     if isinstance(value, Mapping):
         return {key: _clean(item) for key, item in cast(Mapping[str, object], value).items()}
     if isinstance(value, list | tuple):
@@ -96,7 +96,7 @@ class RedactingFormatter(logging.Formatter):
 
     def format(self, record: logging.LogRecord) -> str:
         # The whole output is cleaned, so that tracebacks are covered too.
-        return _scrub(super().format(record), self._secrets)
+        return scrub(super().format(record), self._secrets)
 
 
 @dataclasses.dataclass(frozen=True)

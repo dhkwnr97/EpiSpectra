@@ -1,0 +1,44 @@
+{% set own_text = {'coverage_lowered': 'The candidate coverage of this locus was lowered to keep the number of lookups within its limit.'} %}
+# Locus {{ locus.locus_id }}
+
+- Strongest z of the locus: {{ locus.lead_z | two }} (p: {{ locus.lead_neg_log10_p | p_value }})
+- Variants in the window: {{ locus.n_variants | whole }}
+- Candidates: {{ locus.n_candidates | whole }}
+- Posterior share of the candidates after the first pass: {{ locus.coverage | three }}
+- Upper bound on the posterior mass outside the candidates: {{ locus.excluded_mass_bound | pip }}
+
+## Credible sets
+
+| Measure | With the prior | Uniform prior |
+| --- | --- | --- |
+| Top variant | {{ locus.top_variant }} | {{ locus.top_variant_uniform }} |
+| Variants in the {{ level | percent }} credible set | {{ locus.cs95_size | whole }} | {{ locus.cs95_size_uniform | whole }} |
+| Variants in this set only | {{ (locus.cs95_size - shared) | whole }} | {{ (locus.cs95_size_uniform - shared) | whole }} |
+
+{{ shared }} variant{{ '' if shared == 1 else 's' }} in both sets. The set with the prior is made from the candidates, the uniform one from all variants of the window.
+
+## Candidates
+
+| Rank | Variant | PIP | Uniform PIP | Log BF |{% for name in annotations %} {{ name }} |{% endfor %} Mechanism class | First gene |
+| --- | --- | --- | --- | --- |{% for name in annotations %} --- |{% endfor %} --- | --- |
+{% for row in candidates %}
+| {{ row.rank }} | {{ row.variant_id }} | {{ row.pip | pip }} | {{ row.alpha_uniform | pip }} | {{ row.log_bf | two }} |{% for name in annotations %} {{ row['contrib_' ~ name] | two }} |{% endfor %} {{ row.mechanism_class if row.mechanism_class is given else '' }} | {{ row.gene | cell }} |
+{% endfor %}
+
+The log Bayes factor and the prior terms are in nats. Their sum and the locus normalizer, {{ (-log_z_locus) | two }} nats, give the natural log of the PIP.
+
+Mechanism class: {{ class_note }} It is blank for a candidate without a card. First gene: the first of the variant's candidate target genes.
+
+## Locus flags
+
+{% for name in locus.flags %}
+- {{ name }}: {{ own_text[name] if name in own_text else flag_text[name] }}
+{% else %}
+No flag was raised.
+{% endfor %}
+{% if notice is given %}
+
+{{ modification_note }}
+
+{{ notice }}
+{% endif %}
