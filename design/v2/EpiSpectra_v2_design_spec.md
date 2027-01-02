@@ -988,25 +988,31 @@ torch, torch-geometric, lightgbm, flaml, autogluon.tabular, catboost, mapie, sha
 - V3과 V4의 참고 수치는 brainstorm 문서의 "검증 benchmark 계획"에 있다.
 - V2의 S1은 model과 같은 방식으로 data를 만들므로 calibration이 맞아야 한다. 어긋나면 구현 오류다. S3이 실제 사용에 가까운 조건이다. 세 조건 모두 uniform과 prior의 결과를 나란히 보고한다.
 - Simulation의 효과 크기는 S1에서 PIP 0.9 이상 구간에 variant가 200개 이상 들어가도록 정한다. 구간이 거의 비어 있으면 어떤 결과도 기준을 통과하기 때문이다.
-- V6의 판정 통계량은 two-step 값이다(구현 후 정정, 2027-01-02, 사용자 확인). Locus l마다 아래 D\_l을 계산하고 그 평균과 locus bootstrap 구간을 보고한다. m\_S(theta)는 집합 S 위에서 정규화한 prior로 계산한 log 이전의 marginal likelihood다. Part 1은 local 가중치만 쓴 prior와 uniform prior를 window 전체에서 비교한 것이고, part 2는 local 가중치가 주어졌을 때 lookup 가중치가 더하는 부분을 후보 집합에서 비교한 것이다.
+- V6의 판정 통계량은 two-step 값이다(구현 후 정정, 2027-01-02, 사용자 확인). 정의와 이유는 이 목록 아래의 “V6의 two-step 통계량”에 있다. 두 prior를 모두 후보 집합 위에서 정규화해 비교하던 처음 정의의 값은 판정 없이 함께 보고한다.
+- V1은 형질이 여럿이어서 묶음을 정할 수 없으므로 `context.groups: all`로 계산한다.
+- V2의 S1에서는 effect 크기를 분석에 쓰는 것과 같은 W의 정규분포에서 뽑는다. Annotation이 합성이어서 조회가 필요 없으므로 `sequence.scope: all`로 계산한다. 후보 근사의 영향은 통계 core test 8이 따로 본다.
+- Panel 추정에 쓴 자료와 검증 자료가 겹치지 않게 chromosome을 나눈다(통계 core의 “Panel 추정”). V1은 TraitGym의 positive가 panel 형질의 fine-mapping에서 왔을 수 있으므로 검증용 chromosome에서만 판정한다. V3, V4, V5도 panel에 들어간 형질의 GWAS를 쓰면 검증용 chromosome의 locus만 쓴다.
+- 양성 대조 locus 가운데 SORT1은 chr1에 있어서 추정용 chromosome에 속한다. 양성 대조 locus의 window를 panel 추정에서 빼는 규칙이 이 경우를 처리한다. FTO(chr16), BCL11A(chr2), TNFAIP3(chr6)는 검증용 chromosome에 있다.
+
+#### V6의 two-step 통계량
+
+Locus l마다 아래 D\_l을 계산하고 그 평균과 locus bootstrap 구간(2,000회)을 보고한다. m\_S(theta)는 집합 S 위에서 정규화한 prior로 계산한 marginal likelihood다. Part 1은 local 가중치만 쓴 prior와 uniform prior를 window 전체에서 비교한 것이고, part 2는 local 가중치가 주어졌을 때 lookup 가중치가 더하는 부분을 후보 집합에서 비교한 것이다.
 
 ```latex
 D_l = \underbrace{\log m_{\mathcal{W}_l}(\theta_{\text{loc}}) - \log m_{\mathcal{W}_l}(0)}_{\text{part 1}} \;+\; \underbrace{\log m_{C_l}(\theta) - \log m_{C_l}(\theta_{\text{loc}},\ \theta_{\text{lookup}} = 0)}_{\text{part 2}},\qquad m_S(\theta) = \sum_{j \in S} \pi^{S}_j(\theta)\,\mathrm{BF}_j
 ```
 
-- Lookup 점수는 후보에만 있어서 전체 가중치의 window 위 차이 D\*\_l은 직접 계산할 수 없다. D\_l은 그 근사다. Variant j의 lookup 인자를 v\_j(lookup 항의 exp), local 가중치만 쓴 prior와 posterior를 pi와 alpha라 하고 위첨자로 정규화한 집합을 적으면 다음이 성립한다.
+Lookup 점수는 후보에만 있어서 전체 가중치의 window 위 차이 D\*\_l은 직접 계산할 수 없다. D\_l은 그 근사다. Variant j의 lookup 인자를 v\_j(lookup 항의 exp), local 가중치만 쓴 prior와 posterior를 pi와 alpha라 하고 위첨자로 정규화한 집합을 적으면 다음이 성립한다.
 
 ```latex
 D^{*}_l - \text{part 1} = \log \mathbb{E}_{\alpha^{\mathcal{W}}}[v] - \log \mathbb{E}_{\pi^{\mathcal{W}}}[v],\qquad \text{part 2} = \log \mathbb{E}_{\alpha^{C}}[v] - \log \mathbb{E}_{\pi^{C}}[v]
 ```
 
-- 즉 two-step 값은 v의 posterior 가중 평균과 prior 가중 평균을 window 전체의 것 대신 후보 집합의 것으로 바꾼 값이다. 두 평균이 후보 안팎에서 같으면 정확하고, 다르면 그만큼 어긋난다. 근사라는 것과 simulation에서 본 오차의 크기를 validation report에 적는다.
-- 두 prior를 모두 후보 집합 위에서 정규화해 비교하던 처음 정의는 판정에 쓰지 않는다. 후보를 local prior로 골랐기 때문에 정보가 있는 prior는 uniform prior보다 후보 집합에 더 많은 질량을 둔다. 후보 위에서 다시 정규화하면 그 차이만큼 prior 쪽 값이 낮아진다(“Empirical Bayes 추정”의 분해와 같은 항이다). 이 값은 판정 없이 함께 보고한다.
-- `fixed`의 가중치는 이 data로 추정한 값이 아니므로 모든 locus를 써도 비교가 공정하다. 다만 chr8과 chr22의 locus는 최종 holdout이므로, `validate --holdout`으로 한 번 열기 전에는 그 밖의 locus로만 계산하고 범위를 보고서에 적는다.
-- V1은 형질이 여럿이어서 묶음을 정할 수 없으므로 `context.groups: all`로 계산한다.
-- V2의 S1에서는 effect 크기를 분석에 쓰는 것과 같은 W의 정규분포에서 뽑는다. Annotation이 합성이어서 조회가 필요 없으므로 `sequence.scope: all`로 계산한다. 후보 근사의 영향은 통계 core test 8이 따로 본다.
-- Panel 추정에 쓴 자료와 검증 자료가 겹치지 않게 chromosome을 나눈다(통계 core의 “Panel 추정”). V1은 TraitGym의 positive가 panel 형질의 fine-mapping에서 왔을 수 있으므로 검증용 chromosome에서만 판정한다. V3, V4, V5도 panel에 들어간 형질의 GWAS를 쓰면 검증용 chromosome의 locus만 쓴다.
-- 양성 대조 locus 가운데 SORT1은 chr1에 있어서 추정용 chromosome에 속한다. 양성 대조 locus의 window를 panel 추정에서 빼는 규칙이 이 경우를 처리한다. FTO(chr16), BCL11A(chr2), TNFAIP3(chr6)는 검증용 chromosome에 있다.
+즉 two-step 값은 v의 posterior 가중 평균과 prior 가중 평균을 window 전체의 것 대신 후보 집합의 것으로 바꾼 값이다. 두 평균이 후보 안팎에서 같으면 정확하고, 다르면 그만큼 어긋난다. 근사라는 것과 simulation에서 본 오차의 크기를 validation report에 적는다.
+
+두 prior를 모두 후보 집합 위에서 정규화해 비교하던 처음 정의는 판정에 쓰지 않는다. 후보를 local prior로 골랐기 때문에 정보가 있는 prior는 uniform prior보다 후보 집합에 더 많은 질량을 둔다. 후보 위에서 다시 정규화하면 그 차이만큼 prior 쪽 값이 낮아진다(“Empirical Bayes 추정”의 분해와 같은 항이다).
+
+`fixed`의 가중치는 이 data로 추정한 값이 아니므로 모든 locus를 써도 비교가 공정하다. 다만 chr8과 chr22의 locus는 최종 holdout이므로, `validate --holdout`으로 한 번 열기 전에는 그 밖의 locus로만 계산하고 범위를 보고서에 적는다.
 
 ### Acceptance 기준 (v2.0 release)
 
