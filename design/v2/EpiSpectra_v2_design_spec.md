@@ -1,6 +1,6 @@
 # EpiSpectra v2 design spec
 
-2027년 1월 1일
+2027년 1월 1일 (구현 후 정정: 2027년 1월 2일. 바뀐 곳은 “결정 기록”의 “구현 후 정정 기록”에 모았다)
 
 ## 요약
 
@@ -389,27 +389,45 @@ P(\text{causal} \notin C_l) \;\le\; \frac{m_{\text{out}}\, e^{R}}{m_{\text{out}}
 
 ### Empirical Bayes 추정
 
-```latex
-\ell(\theta) = \sum_{l} \log \sum_{j \in C_l} \pi_j(\theta)\,\mathrm{BF}_j \;-\; \frac{\lambda}{2}\lVert\theta\rVert_2^2
-```
+구현 후 정정(2027-01-02, 사용자 확인): 합을 구하는 범위를 후보 집합에서 window 전체로 바꾸고 holdout 규칙을 검정으로 바꿨다. 이유는 이 절에 적었다.
 
-Penalty를 뺀 부분을 l\_0이라 하면 gradient와 Hessian은 다음과 같다. 기댓값과 공분산은 locus 안에서 annotation vector a에 대해 구한다.
+`eb` mode는 local 가중치 theta\_loc(`ctx_active`, `e2g_linked`, `coding_splice`)을 아래 목적함수를 최대화해서 구한다. Panel 추정의 목적함수를 분석 대상 GWAS의 locus에 적용한 것이다.
 
 ```latex
-\nabla \ell_0(\theta) = \sum_l \left( \mathbb{E}_{\alpha}[a] - \mathbb{E}_{\pi}[a] \right),\qquad
-\nabla^2 \ell_0(\theta) = \sum_l \left( \mathrm{Cov}_{\alpha}[a] - \mathrm{Cov}_{\pi}[a] \right)
+\ell(\theta_{\text{loc}}) = \sum_{l \in \mathcal{L}^{\text{est}}} \log \sum_{j \in \mathcal{W}_l} \pi_j(\theta_{\text{loc}})\,\mathrm{BF}_j \;-\; \frac{\lambda}{2}\lVert\theta_{\text{loc}}\rVert_2^2
 ```
 
-Gradient는 “posterior가 보는 annotation 평균”과 “prior가 보는 annotation 평균”의 차이다. Hessian이 두 공분산의 차이이므로 l\_0은 일반적으로 concave가 아니다. 그래서 다음 규칙을 둔다.
+L^est는 chr8과 chr22에 있지 않은 locus의 집합이고, W\_l은 locus l의 window에 있는 모든 variant다. pi\_j는 local annotation만으로 만들고 W\_l 위에서 정규화한다. Lookup 가중치는 추정하지 않고 `theta_frozen`의 값을 쓴다.
+
+Penalty를 뺀 부분을 l\_0이라 하면 gradient와 Hessian은 다음과 같다. 기댓값과 공분산은 locus의 window 안에서 local annotation vector a에 대해 구하고, alpha는 이 prior로 계산한 window 위의 posterior다.
+
+```latex
+\nabla \ell_0(\theta_{\text{loc}}) = \sum_l \left( \mathbb{E}_{\alpha}[a] - \mathbb{E}_{\pi}[a] \right),\qquad
+\nabla^2 \ell_0(\theta_{\text{loc}}) = \sum_l \left( \mathrm{Cov}_{\alpha}[a] - \mathrm{Cov}_{\pi}[a] \right)
+```
+
+Gradient는 “posterior가 보는 annotation 평균”과 “prior가 보는 annotation 평균”의 차이다. Hessian이 두 공분산의 차이이므로 l\_0은 일반적으로 concave가 아니다.
+
+합을 후보 집합 C\_l에서 구하던 처음 정의는 쓰지 않는다. C\_l 위에서 정규화한 prior를 pi^C, window 위에서 정규화한 prior를 pi^W라 하면 locus 항이 다음과 같이 나뉜다.
+
+```latex
+\log \sum_{j \in C_l} \pi^{C}_j(\theta)\,\mathrm{BF}_j \;=\; \log \sum_{j \in C_l} \pi^{\mathcal{W}}_j(\theta)\,\mathrm{BF}_j \;-\; \log \sum_{j \in C_l} \pi^{\mathcal{W}}_j(\theta)
+```
+
+둘째 항은 prior가 후보 집합에 두는 질량의 log다. 후보는 고정 local prior로 골랐으므로 annotation이 있는 variant가 후보에 더 많이 들어 있다. 그래서 annotation의 가중치를 키우면 둘째 항이 커지고 목적함수는 그만큼 깎인다. 후보 위의 추정은 가중치를 낮은 쪽으로 치우치게 한다. Window 전체에서는 이 항이 0이다.
+
+규칙은 다음과 같다.
 
 - Ridge penalty lambda의 기본값은 1이다. theta에 표준편차 1인 정규 prior를 두는 것과 같다.
 - 최적화는 위 제약을 box constraint로 넣은 L-BFGS-B로 하고 시작점은 0이다. `theta_frozen`에서 시작한 결과와 비교해서 objective가 더 높은 쪽을 택하고, 두 해가 다르면 `multiple_optima`를 기록한다.
-- 추정에는 chr8과 chr22의 locus를 쓰지 않는다. 남은 locus가 30개 미만이면 EB를 거부하고 `fixed`로 실행한다.
-- 불확실성은 locus 단위 bootstrap(기본 200회, seed 고정)의 95% 구간으로 보고한다.
-- chr8과 chr22의 locus에서 locus당 평균 log marginal likelihood를 `uniform`, `fixed`, `eb`에 대해 비교한다. `eb`가 `uniform`보다 낮으면 `fixed`로 되돌리고 그 사실을 기록한다.
-- C\_l이 data에 의존하므로 이 likelihood는 근사다. 근사의 영향은 수렴 뒤 최종 가중치로 다시 계산한 `excluded_mass_bound`로 제한된다.
-
-수렴 뒤 `excluded_mass_bound`가 0.05를 넘는 locus가 전체의 10%를 넘으면 EB 결과를 쓰지 않고 `fixed`로 되돌린다.
+- 추정에는 chr8과 chr22의 locus를 쓰지 않는다. 남은 locus가 30개 미만이면 EB를 거부하고 `fixed`로 실행한다(`too_few_loci`).
+- 불확실성은 locus 단위 bootstrap(200회, seed 고정)의 95% percentile 구간으로 보고한다.
+- Holdout 점검. chr8과 chr22의 locus마다 window 위의 log marginal likelihood를 `uniform`(theta\_loc = 0), `fixed`(고정 local 가중치), `eb`(추정값)에 대해 계산한다. 다음 두 조건이 모두 성립할 때만 추정값을 버리고 `fixed`로 되돌린다(`holdout_worse_than_uniform`). 첫째, holdout locus에 대한 단측 paired t-test(유의수준 0.05)에서 `eb`가 `uniform`보다 유의하게 낮다. 둘째, `fixed`의 평균이 `eb`의 평균보다 높다. Holdout locus가 2개 미만이면 검정하지 않고 추정값을 쓴다.
+- 처음 규칙(“`eb`가 `uniform`보다 낮으면 `fixed`”)을 버린 이유: 참값이 0에 가까운 경우 `eb`와 `uniform`의 차이는 0 근처에서 부호가 우연히 갈리므로, 부호만 보면 옳은 추정값을 자주 버린다. 그때 대신 쓰게 되는 고정 가중치는 셋 가운데 가장 맞지 않는 값이다. 구현 중의 simulation에서 확인했고 수치는 구현 기록에 있다.
+- Holdout locus는 이렇게 추정값과 고정 가중치 사이의 선택에 쓰인다. 따라서 선택된 가중치의 holdout 점수는 독립 검증이 아니다. 이 문장을 `m5_theta.json`과 summary에 그대로 적는다.
+- 추정 뒤 실제로 쓸 가중치로 `excluded_mass_bound`를 다시 계산한다. 0.05를 넘는 locus가 전체의 10%를 넘으면 EB 결과를 쓰지 않고 `fixed`로 되돌린다(`coverage_bound`).
+- `prior.eb_include_lookup: true`이면 둘째 단계로 lookup 가중치를 추정한다. Lookup 점수는 후보에만 있으므로 후보 집합 위에서, local 가중치를 첫 단계의 추정값에 고정하고 추정한다. 위에서 본 치우침이 이 단계에는 남으므로 결과는 근사이고 그렇게 기록한다. 이 단계의 holdout 점검은 lookup 가중치 0과 비교하며, 그 결과와 무관하게 local 추정값은 유지한다. 이 단계가 추정값을 내면 산출물에 “AlphaGenome output으로 parameter를 추정했다”는 고지를 붙인다.
+- 해석상의 주의. Window에서 lookup 항 없이 구한 local 가중치는 주변(marginal) 가중치다. `ctx_active`의 추정값에는 lookup 점수와의 상호작용(`ag_x_ctx`)이 평균적으로 주는 효과가 이미 들어 있다. 여기에 사전 지정 lookup 가중치를 더하면 그 부분을 겹쳐 셀 수 있다. 겹침의 크기는 lookup 가중치의 상한(R은 log 20 이하)으로 제한된다. `ag_x_ctx`를 0으로 둔 민감도 분석은 v2.0에 넣지 않았고 남은 항목에 있다.
 
 ### Panel 추정
 
@@ -432,8 +450,8 @@ v2.0에서 panel로 추정한다는 것은 사용자 결정이고, 아래 세부
 - 형질마다 locus는 유의한 순서로 300개까지만 쓴다(M1의 상한). Locus가 많은 형질 하나가 추정을 지배하지 않게 하려는 것이다.
 - 최적화는 empirical Bayes와 같다. L-BFGS-B, box constraint, ridge lambda 1을 쓰고 0과 사전 지정값 두 곳에서 시작해 `multiple_optima`를 기록한다.
 - 불확실성은 2단계 bootstrap(형질을 뽑고 그 안에서 locus를 뽑는다. 200회, seed 고정)의 95% 구간으로 낸다. 형질을 하나씩 뺀 추정값의 범위, 형질별 추정값, ancestry별 추정값을 함께 보고한다.
-- 산출물은 `theta_frozen.json`(local 가중치의 추정값과 구간, 사전 지정 lookup 가중치, 쓴 chromosome, 목적함수 값, code version), `panel_report.md`, `panel_traits.tsv`다. 모두 bundle에 들어간다.
-- Panel의 구체적인 GWAS 목록은 구현 계획의 첫 단계에서 후보를 조사해 만들고 사용자 확인을 받는다(미확인). 조건을 만족하는 GWAS가 10개에 못 미치면 추정하지 않고 사용자에게 돌아온다.
+- 산출물은 `theta_frozen.json`(local 가중치의 추정값과 구간, 사전 지정 lookup 가중치, 쓴 chromosome, 목적함수 값, code version), `panel_report.md`, `panel_traits.tsv`, 형질별 추정값 표 `per_trait.tsv`다. 모두 bundle에 들어간다.
+- Panel의 GWAS 목록은 사용자가 2027-01-02에 확정했다. 조건을 충족한 후보 24행 전부이고(세포 유형 계열 8개, EAS 8행), `design/v2/panel/panel_traits.tsv`에 있다. 형질마다 GWAS Catalog의 harmonised file(GRCh38)이 하나 있으면 그것을 쓴다. 추정의 실제 실행은 bundle build의 한 단계로 남아 있다.
 
 ### 여러 signal이 있는 locus
 
@@ -546,7 +564,7 @@ Motif 변화는 Atlas에 의존하지 않고 local에서 계산한다(Claude 결
 | 처리 | Variant와 cCRE의 겹침 계산. 묶음 안 biosample의 quantile을 평균해서 mark별 값을 구함. `ctx_active` 계산 |
 | 출력 | `m3_context.parquet`: variant\_id, ccre\_id, ccre\_class, q\_access, q\_h3k27ac, q\_h3k4me1, q\_h3k4me3, q\_h3k27me3, q\_ctcf, ctx\_active, top\_biosamples, compartment, n\_biosamples\_in\_group |
 
-세포 유형 묶음은 config의 `context.groups`로 정한다. 명시하는 것을 권장한다. `auto`로 두면 uniform prior posterior 질량이 각 묶음의 활성 cCRE에 몰린 정도(enrichment)를 locus bootstrap 구간과 함께 계산해서 표로 내고, 구간 하한이 1을 넘는 묶음 가운데 가장 높은 것을 쓴다. 그런 묶음이 없으면 모든 묶음의 최댓값을 쓰고 `context_unresolved`를 기록한다. Enrichment 표는 묶음을 명시한 경우에도 참고용으로 항상 출력한다.
+세포 유형 묶음은 config의 `context.groups`로 정한다. 명시하는 것을 권장한다. `auto`로 두면 uniform prior posterior 질량이 각 묶음의 활성 cCRE에 몰린 정도(enrichment)를 locus bootstrap(2,000회)과 함께 계산해서 표로 내고, 다음 규칙으로 묶음 하나를 고른다(구현 후 정정, 2027-01-02). 모든 묶음에 동시에 성립하는 단측 97.5% 하한(log scale에서 bootstrap-t 통계량의 묶음 간 최댓값으로 구한다)이 1을 넘는 묶음 가운데 enrichment가 가장 큰 것을 쓴다. 묶음별 95% percentile 구간도 표에 나오지만 선택에는 쓰지 않는다. 묶음이 많을수록, 신호가 없어도 어느 한 묶음의 구간 하한이 1을 넘을 확률이 커지기 때문이다. `auto`의 표는 chr8과 chr22 밖의 locus로만 계산하고, 그런 locus가 10개 미만이면 고르지 않는다. 고른 묶음이 모든 variant의 `ctx_active`와 `ag_x_ctx`를 정하므로 묶음 선택도 추정의 일부이고, chr8과 chr22는 추정에 쓰지 않기 때문이다(Claude 결정, 사용자 확인 필요). 조건을 만족하는 묶음이 없으면 모든 묶음의 최댓값을 쓰고 `context_unresolved`를 기록한다. Enrichment 표는 묶음을 명시한 경우에도 참고용으로 항상 출력하며, 그때는 모든 locus로 계산한다.
 
 묶음의 단위는 세포 유형 계열이다(예: `b_cell`, `t_cell`, `monocyte`, `erythroid`, `hepatocyte`, `adipocyte`). Bundle은 ENCODE의 모든 biosample의 신호를 담는다. 묶음 초안은 ENCODE metadata(ontology와 biosample 분류)에서 자동으로 만들고, reference workload와 양성 대조 locus에 필요한 묶음만 손으로 다듬는다(Claude 결정). `context.groups`에 여러 묶음을 적으면 그 biosample을 합쳐 한 묶음으로 다룬다. `context.groups: all`은 묶음별 값의 최댓값을 쓴다. 맞는 묶음이 없는 분석과 검증 V1에 쓴다.
 
@@ -970,7 +988,21 @@ torch, torch-geometric, lightgbm, flaml, autogluon.tabular, catboost, mapie, sha
 - V3과 V4의 참고 수치는 brainstorm 문서의 "검증 benchmark 계획"에 있다.
 - V2의 S1은 model과 같은 방식으로 data를 만들므로 calibration이 맞아야 한다. 어긋나면 구현 오류다. S3이 실제 사용에 가까운 조건이다. 세 조건 모두 uniform과 prior의 결과를 나란히 보고한다.
 - Simulation의 효과 크기는 S1에서 PIP 0.9 이상 구간에 variant가 200개 이상 들어가도록 정한다. 구간이 거의 비어 있으면 어떤 결과도 기준을 통과하기 때문이다.
-- V6의 marginal likelihood는 두 mode 모두 같은 후보 집합 C\_l 위에서 계산한다. `fixed`의 가중치는 이 data로 추정한 값이 아니므로 모든 locus를 써도 비교가 공정하다. 후보 선정에 local prior가 쓰이므로, 선정의 영향이 없는 비교로 local annotation만 쓴 prior 대 uniform을 window 전체에서 함께 보고한다.
+- V6의 판정 통계량은 two-step 값이다(구현 후 정정, 2027-01-02, 사용자 확인). Locus l마다 아래 D\_l을 계산하고 그 평균과 locus bootstrap 구간을 보고한다. m\_S(theta)는 집합 S 위에서 정규화한 prior로 계산한 log 이전의 marginal likelihood다. Part 1은 local 가중치만 쓴 prior와 uniform prior를 window 전체에서 비교한 것이고, part 2는 local 가중치가 주어졌을 때 lookup 가중치가 더하는 부분을 후보 집합에서 비교한 것이다.
+
+```latex
+D_l = \underbrace{\log m_{\mathcal{W}_l}(\theta_{\text{loc}}) - \log m_{\mathcal{W}_l}(0)}_{\text{part 1}} \;+\; \underbrace{\log m_{C_l}(\theta) - \log m_{C_l}(\theta_{\text{loc}},\ \theta_{\text{lookup}} = 0)}_{\text{part 2}},\qquad m_S(\theta) = \sum_{j \in S} \pi^{S}_j(\theta)\,\mathrm{BF}_j
+```
+
+- Lookup 점수는 후보에만 있어서 전체 가중치의 window 위 차이 D\*\_l은 직접 계산할 수 없다. D\_l은 그 근사다. Variant j의 lookup 인자를 v\_j(lookup 항의 exp), local 가중치만 쓴 prior와 posterior를 pi와 alpha라 하고 위첨자로 정규화한 집합을 적으면 다음이 성립한다.
+
+```latex
+D^{*}_l - \text{part 1} = \log \mathbb{E}_{\alpha^{\mathcal{W}}}[v] - \log \mathbb{E}_{\pi^{\mathcal{W}}}[v],\qquad \text{part 2} = \log \mathbb{E}_{\alpha^{C}}[v] - \log \mathbb{E}_{\pi^{C}}[v]
+```
+
+- 즉 two-step 값은 v의 posterior 가중 평균과 prior 가중 평균을 window 전체의 것 대신 후보 집합의 것으로 바꾼 값이다. 두 평균이 후보 안팎에서 같으면 정확하고, 다르면 그만큼 어긋난다. 근사라는 것과 simulation에서 본 오차의 크기를 validation report에 적는다.
+- 두 prior를 모두 후보 집합 위에서 정규화해 비교하던 처음 정의는 판정에 쓰지 않는다. 후보를 local prior로 골랐기 때문에 정보가 있는 prior는 uniform prior보다 후보 집합에 더 많은 질량을 둔다. 후보 위에서 다시 정규화하면 그 차이만큼 prior 쪽 값이 낮아진다(“Empirical Bayes 추정”의 분해와 같은 항이다). 이 값은 판정 없이 함께 보고한다.
+- `fixed`의 가중치는 이 data로 추정한 값이 아니므로 모든 locus를 써도 비교가 공정하다. 다만 chr8과 chr22의 locus는 최종 holdout이므로, `validate --holdout`으로 한 번 열기 전에는 그 밖의 locus로만 계산하고 범위를 보고서에 적는다.
 - V1은 형질이 여럿이어서 묶음을 정할 수 없으므로 `context.groups: all`로 계산한다.
 - V2의 S1에서는 effect 크기를 분석에 쓰는 것과 같은 W의 정규분포에서 뽑는다. Annotation이 합성이어서 조회가 필요 없으므로 `sequence.scope: all`로 계산한다. 후보 근사의 영향은 통계 core test 8이 따로 본다.
 - Panel 추정에 쓴 자료와 검증 자료가 겹치지 않게 chromosome을 나눈다(통계 core의 “Panel 추정”). V1은 TraitGym의 positive가 panel 형질의 fine-mapping에서 왔을 수 있으므로 검증용 chromosome에서만 판정한다. V3, V4, V5도 panel에 들어간 형질의 GWAS를 쓰면 검증용 chromosome의 locus만 쓴다.
@@ -986,7 +1018,7 @@ torch, torch-geometric, lightgbm, flaml, autogluon.tabular, catboost, mapie, sha
 | A4 | 비열등성. V1에서 (EpiSpectra prior의 AUPRC − AlphaGenome 단독의 AUPRC)의 95% bootstrap 구간 하한이 −0.02보다 큼 | M7 |
 | A5 | Calibration. V2의 S1에서 PIP 구간 5개 각각의 실제 causal 비율이, 그 구간의 평균 PIP를 성공 확률로 하는 binomial 99.8% 구간 안에 있음(5개 구간 전체로 약 99%) | M7 |
 | A6 | V2의 S3에서 PIP 0.9 이상인 variant의 실제 causal 비율 차이(prior − uniform)의 95% bootstrap 구간 하한이 −0.05보다 큼 | M7 |
-| A7 | V6에서 reference workload 모든 locus의 locus당 평균 log marginal likelihood 차이(`fixed` − `uniform`)의 95% locus bootstrap 구간 하한이 0 이상 | M7 |
+| A7 | V6에서 locus당 two-step log marginal likelihood 차이(`fixed` − `uniform`)의 평균에 대한 95% locus bootstrap 구간 하한이 0 이상. Reference workload의 모든 locus에 대한 값은 holdout을 연 실행에서 얻고, 그 전에는 chr8과 chr22 밖의 locus로 계산한다 | M7 |
 | A8 | V3에서 재현 실패율 차이(prior − uniform)의 95% bootstrap 구간 상한이 0.05보다 작음 | M7 |
 | A9 | V5의 4개 locus 중 3개 이상에서 card의 class, context, gene이 알려진 mechanism과 일치 | 사람이 확인 |
 | A10 | 최대 memory 24 GB 이하, GPU 미사용 | Manifest |
@@ -1007,6 +1039,10 @@ A4가 실패하면 release하지 않는다. Annotation 집합이나 가중치를
 | 성능은 AlphaGenome alone과 비슷하거나 약간 낮아도 된다. 해석이 우선이다 | 처음 요청 |
 | Project 폴더는 `F:\Claude_cw\EpiSpectra`다 | 2027-01-01 |
 | Design spec을 승인한다. 고정 prior의 local 가중치는 v2.0에서 공개 GWAS panel로 추정한다 | 2027-01-01, decision card |
+| 구현 계획을 subagent-driven 방식으로 실행한다 | 2027-01-01, decision card |
+| ENCODE 유래 table을 인용과 함께 Zenodo bundle에 넣는다 | 2027-01-02, decision card |
+| Panel GWAS 목록은 조건을 충족한 24행 그대로다 | 2027-01-02, decision card |
+| 통계 정의 두 가지(EB 추정의 범위와 holdout 규칙, V6과 A7의 통계량)는 구현에서 바로잡은 정의로 간다 | 2027-01-02, decision card |
 
 ### Claude 결정
 
@@ -1065,6 +1101,31 @@ A4가 실패하면 release하지 않는다. Annotation 집합이나 가중치를
 | T5 | Panel에 넣을 GWAS 목록과 형질별 세포 유형 묶음 | Claude가 조건에 맞는 후보 목록을 만들어 제시하고 사용자가 확인한다 | 목록에 따라 추정값과 v2.0의 작업량이 달라진다 |
 
 Reference workload(C12)와 그 형질에 쓸 세포 유형 묶음도 사용자가 확인해 주면 좋다.
+
+T5는 2027-01-02에 확정됐다(24행). T3은 구현에서 추천안(Apache-2.0)을 적용했고 release 때 확인받는다. T2와 T4는 열려 있다. Reference workload의 묶음과 V3에 쓸 cohort 쌍도 아직 확인받지 않았다.
+
+### 구현 후 정정 기록 (2027-01-02)
+
+구현하면서 이 문서와 다르게 정했거나 이 문서가 비워 둔 것을 채운 항목이다. 본문의 해당 절은 이미 아래 내용으로 고쳤다. “사용자 확인”은 사용자가 decision card로 확인한 것이고, 나머지는 Claude 결정이므로 검토하면서 바꿀 수 있다. 개별 판단 전체와 근거, 남은 항목은 구현 기록(project 공유 폴더의 `epispectra-v2/final/rulings_and_deferred.md`)에 있다.
+
+| 위치 | 구현된 내용 | 이유 | 결정 |
+| --- | --- | --- | --- |
+| 통계 core, Empirical Bayes 추정 | Local 가중치를 후보 집합이 아니라 window 전체에서 추정한다. Holdout에서는 단측 paired t-test(0.05)로 `uniform`보다 유의하게 낮고 `fixed`의 평균이 더 높을 때만 `fixed`로 되돌린다 | 후보 위의 추정은 낮은 쪽으로 치우친다. 부호만 보는 규칙은 noise만으로 추정값을 자주 버린다 | 사용자 확인 (2027-01-02) |
+| 검증 V6, acceptance A7 | Two-step 통계량으로 판정한다. 후보 집합에서 정규화한 처음 정의의 값은 판정 없이 보고한다. Holdout을 열기 전에는 chr8과 chr22 밖의 locus로 계산한다 | 후보 선정 때문에 처음 정의는 아래로 치우친다 | 사용자 확인 (2027-01-02) |
+| `prior.eb_include_lookup` | 둘째 단계로 분리했다. 후보 위에서 local 가중치를 고정하고 추정하며, 근사로 기록하고 자체 holdout 점검을 둔다 | Lookup 점수가 후보에만 있다 | Claude |
+| M3, `context.groups: auto` | 동시 하한이 1을 넘는 묶음 가운데 enrichment가 가장 큰 것. Locus 10개 이상. 표는 chr8과 chr22 밖의 locus로 계산 | 묶음 수에 따른 다중 비교. Holdout chromosome은 추정에 쓰지 않는다 | Claude. chr8과 chr22 제외는 사용자 확인 필요 |
+| 가중치, 최대 prior odds | Non-coding variant의 최대 prior odds를 exp(max(0, theta\_e2g) + max(0, theta\_ctx, theta\_ag, theta\_ctx + theta\_ag + theta\_x))로 계산한다. 사전 지정값에서는 36으로 같다 | Panel 추정값은 음수일 수 있어서 가중치의 단순 합은 최댓값이 아니다 | Claude |
+| Bundle 내용 | Bundle 2.0에서 H3K4me1과 H3K27me3의 quantile은 null이고 accessibility는 DNase만 쓴다. 신호는 ENCODE의 cCRE 신호 행렬 4개(DNase, H3K4me3, H3K27ac, CTCF)에서 만든다. Compartment table은 만들지 않는다 | 나머지 mark는 원자료가 300 GB를 넘고 행렬이 없다 | Claude |
+| Bundle 배포 형식 | 최상위 폴더마다 tar 하나(`ccre_signal`은 mark마다). Reference FASTA와 chain file은 싣지 않고 `bundle fetch`가 받는다(chain은 약관 동의 flag가 있을 때만). Component는 그 원자료 행이 모두 재배포 가능일 때만 싣는다. Build recipe와 원자료의 sha256을 함께 싣는다 | Zenodo의 record당 file 100개 한도와 원자료 license | Claude. ENCODE 유래 table을 싣는 것은 사용자 결정 (2027-01-02) |
+| M0 | Strand가 뒤집힌 행의 비율이 `input.max_strand_flipped`(기본 0.05, 20행 이상)를 넘으면 멈춘다. FASTA에 없는 chromosome은 오류다. 읽은 행이나 남은 행이 없으면 실패한다. Indel은 긴 allele이 reference와 맞는 쪽으로 방향을 정한다 | 잘못된 genome build나 빈 입력이 조용히 성공으로 끝나는 것을 막는다 | Claude |
+| M2 | Spec의 항목 5(AVI feature importance, model 기반 motif)는 넣지 않았다. `prior.ag_source`(`avi` 또는 `context_max`)를 두었다. 저장하는 track 행 수에 상한(5천만)이 있다. 점수가 없는 `ok` 응답을 세고 경고한다 | Atlas가 항목 5를 제공하는지 미확인이다(사용자 desktop의 probe 대기) | Claude |
+| Card와 report의 언어 | 모든 문장이 English다 | Repo에 올라가는 것은 English로 쓴다는 사용자 규칙 | Claude |
+| AlphaGenome output 고지 | Backend를 쓴 실행의 모든 card, report, validation report에 고지와 수정 사실 문장을 붙이고 실행 폴더에 약관 file을 둔다 | 그런 실행의 PIP와 ledger는 모두 output에서 나온 값이다. 약관 해석은 Claude의 것이며 법률 자문이 아니다 | Claude |
+| Card의 수치 | 기준값과 비교되는 값은 반올림하지 않고 0 쪽으로 잘라 소수 셋째 자리까지 적는다. JSON card는 원래 값을 둔다 | 반올림한 값이 기준에 닿은 것처럼 보이는 일을 막는다 | Claude |
+| M7 | 사전 고정 기록과 그 hash를 보고서마다 확인한다(hash는 줄 끝을 LF로 맞춘 뒤 계산). `--holdout`은 `--reason`과 함께 한 번만 쓰고 기록한다. V2는 chr8과 chr22의 window를 읽지 않는다. V3과 V4의 uniform 판정은 window 전체에서 한다. V3의 bootstrap 단위는 서로 겹치는 locus의 묶음이고 20개 미만이면 A8은 `not evaluable`이다 | A12의 절차를 code가 강제하게 한다 | Claude |
+| 여러 signal (선택 경로) | Fit 1은 local prior, fit 2는 전체 prior로 한다. LD file이 없는 locus는 single-signal 계산으로 되돌리고 `ld_missing`을 붙인다. 이 경로는 실제 R로 실행된 적이 없다 | 구현 환경에 R이 없다 | Claude |
+| Release | `scripts/v2/reference_run_report.py`가 실행 폴더에서 A2, A3, A10을 판정한다. Cold run이고 모든 stage가 한 번씩 시작된 것이 log에 있을 때만 `pass`다. `pyproject.toml`의 license는 Apache-2.0으로 맞췄다(T3의 추천안). 저자 표기는 “EpiSpectra contributors”다 | 손으로 옮기는 수치를 없앤다 | Claude. License와 저자는 release 때 사용자 확인 |
+| Config | 모든 수치 설정에 범위 검사를 두었다. 벗어나면 key 이름과 함께 exit 2로 끝난다 | `credible_level: 95` 같은 값이 잘못된 결과로 끝났다 | Claude |
 
 ### Builder에게 남기는 것
 

@@ -1,6 +1,6 @@
 # EpiSpectra v2 Implementation Plan
 
-2027년 1월 1일
+2027년 1월 1일 (실행 완료: 2027년 1월 2일. 결과는 끝의 “실행 기록”에 있다)
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
@@ -3700,3 +3700,54 @@ Spec의 문장만으로 정해지지 않아 계획에서 읽는 법을 정한 �
 | Native | 한 session이 task를 순서대로 구현한다. 끝에 reviewer 하나가 branch 전체를 점검한다 | 가장 싸고 빠르다. 독립 review가 끝에만 있다 |
 
 추천은 Native다. Task들이 `LocusBatch`, `Theta`, stage의 parquet schema 같은 interface를 촘촘히 공유해서 한 session이 이어서 구현할 때 어긋남이 적다. Subagent 비용도 task 35개만큼 늘지 않는다. 독립 점검이 끝에만 있다는 약점은 Gate 0 \~ 7에서 멈춰 결과를 보고하는 것으로 줄인다.
+
+## 실행 기록 (2027-01-02)
+
+이 절은 계획을 실행한 결과다. 위의 task 본문은 실행 전에 쓴 그대로 두었다. 본문과 이 절이 다르면 이 절이 맞고, 설계 수준에서 달라진 것은 design spec의 “구현 후 정정 기록”에 있다.
+
+### 상태
+
+- Task 35개와 실행 중에 더한 보완 task 5개(10m, 10n, 22a, CI-1, OD-1)의 code 쪽 작업은 모두 구현했고 task마다 독립 점검을 거쳤다. Branch는 `v2`다.
+- 전체 branch 점검(2027-01-02)의 판정은 “수정 후 병합 가능”이었다. 치명적 0건, 중요 6건, 사소 20건이 나왔고, 중요 6건 전부와 사소 15건을 한 번의 수정으로 고쳤다. 재점검에서 21개 묶음이 모두 해결로 판정됐고 새 사소 3건이 남았다.
+- 수정 뒤 전체 test는 Linux에서 2267개 통과, 3개 skip이다. CI는 ubuntu와 windows, Python 3.11과 3.12, 설치 꾸러미 검사로 돈다.
+- Gate 1 ~ 3은 통과했다. Gate 0과 Gate 4 ~ 7은 code 쪽 조건만 충족했고, 아래의 실행과 실측이 끝나야 닫힌다.
+
+### 이 환경에서 실행하지 못한 것
+
+| 항목 | 해당 task | 필요한 것 |
+| --- | --- | --- |
+| Atlas probe 재실행, `live` test, `doctor` | 2, 25, 28 | 사용자 desktop과 AlphaGenome key |
+| 원자료 조사 script 실행 | 3 | 외부 network가 열린 machine |
+| 실제 bundle build, panel fit, bundle 검증 | 18 ~ 22 | Build host (T2) |
+| Reference workload 실행과 A2, A3, A10 실측 | 35 | 사용자 desktop, bundle |
+| V1, V3 ~ V6의 실제 실행과 holdout 실행 | 31 ~ 33, 35 | 위의 실행 결과, MPRA table, cohort 쌍 확정 |
+| 여러 signal 경로의 R script와 test 2개 | 34 | Linux 또는 WSL2의 R과 susieR |
+| Zenodo 공개, DOI 반영, tag | 35 | 사용자의 직접 실행 또는 승인 |
+
+명령과 순서는 `design/v2/measurements/acceptance.md`, `design/v2/bundle/BUILD.md`, `design/v2/panel/PANEL.md`, `design/v2/susie_rss.md`에 있다. Bundle build 명령은 이 계획의 Task 18 ~ 20 본문이 아니라 `BUILD.md`를 따른다.
+
+### 계획과 다르게 실행한 것
+
+| Task | 달라진 점 | 이유 |
+| --- | --- | --- |
+| 2 | Probe script를 두 번 고쳤다. 어떤 단계가 실패해도 보고서를 쓰고, 가벼운 scorer로 variant를 찾은 뒤 worker 수별 처리율을 잰다 | 사용자 desktop의 첫 실행이 처리율 없이 끝났다 |
+| 3, 4 | 조사를 web 도구로 했다. Script는 사용자 machine용으로 쓰고 여기서는 실행하지 않았다 | Cloud 환경이 ENCODE, UCSC, EBI, Zenodo에 닿지 않는다 |
+| 10m (추가) | M0의 Python loop를 없애 memory를 줄였다 | Task 21의 측정에서 5백만 행에 7 GB를 넘었다 |
+| 10n (추가) | 잘못된 genome build를 멈추는 strand 검사를 M0에 넣었다 | Panel fit에서 찾은 같은 결함이 일반 실행에도 있었다 |
+| 19 | 신호를 bigWig가 아니라 ENCODE cCRE 신호 행렬 4개에서 만든다. pyBigWig는 쓰지 않는다 | bigWig 경로는 4 TB를 넘는다 |
+| 20 | 20a(assemble, verify), 20b(record 형식, pack, fetch), 20c(build 조정)로 나눠 실행했다 | 점검자가 한쪽만 거부할 수 있는 크기였다 |
+| 22a (추가) | Panel 입력을 받아 준비하는 `panel fetch`와 안내서를 더했다 | 계획의 Task 22가 실행만 다뤘다 |
+| CI-1 (추가) | CI에서만 실패하던 test 쪽 결함 3건을 고쳤다 | Windows와 Linux의 차이 |
+| OD-1 (추가) | 사용자 결정 두 건(ENCODE 유래 행, panel 목록 24행)을 반영했다 | 2027-01-02의 결정 |
+| 24 | 두 부분으로 나눠 실행했다. Spec의 항목 5(AVI feature importance)는 넣지 않았다 | 크기. 항목 5는 Atlas 제공 여부가 미확인이다 |
+| 26 | EB 추정의 범위와 holdout 규칙을 바꿨다 | Spec의 “Empirical Bayes 추정” 참고. 사용자 확인 |
+| 27 | `test_reverse_strand_hit`의 allele을 ref A, alt T로 고쳤다 | 계획의 test 값이 설명과 맞지 않았다 |
+| 28 | 두 부분으로 나눠 실행했다. Live fill은 자체 cache 식별자를 쓴다 | 크기. Cache key가 backend마다 다르다 |
+| 29, 30 | Card와 report의 고정 문장을 English로 썼다. Backend를 쓴 실행의 모든 산출물에 고지를 붙인다 | Repo의 글은 English라는 사용자 규칙. 약관의 고지 조건 |
+| 31 ~ 33 | Two-step 통계량, 사전 고정 기록의 hash 점검, holdout 사용 기록, V3의 bootstrap 묶음과 A8의 `not evaluable`을 더했다 | Spec의 “검증”과 “구현 후 정정 기록” 참고 |
+| 34 | R script와 `susie` test는 쓰기만 하고 실행하지 못했다. 나머지는 Python 대역 fit으로 test했다 | 환경에 R이 없다 |
+| 35 | Step 1, 3, 5, 6, 9, 10은 사용자 몫으로 남겼다. 실측을 옮겨 적는 대신 `scripts/v2/reference_run_report.py`가 판정한다. `acceptance.md`의 판정은 모두 `open`이다 | 실측과 공개는 이 환경에서 할 수 없다 |
+
+### 남은 항목
+
+전체 branch 점검이 “나중”으로 분류한 항목과 재점검에서 남은 사소 3건, 그리고 실행 중에 내린 판단 전체는 구현 기록(project 공유 폴더의 `epispectra-v2/final/rulings_and_deferred.md`)에 있다. 사용자 확인이 필요한 것은 `acceptance.md`의 release checklist와 design spec의 “사용자 확인이 필요한 것”에 있다.
