@@ -20,7 +20,7 @@ from epispectra.m6.cards import (
     safe_name,
     trait_increasing_allele,
 )
-from epispectra.m6.notice import AG_OUTPUT_NOTICE, needs_notice
+from epispectra.m6.notice import AG_MODIFICATION_NOTE, AG_OUTPUT_NOTICE, needs_notice
 from epispectra.m6.render import render_card_md
 from tests.m6.conftest import change, planted, set_row, top_variant, variant_with_z
 
@@ -261,3 +261,21 @@ def test_what_needs_the_notice(tables_no_backend: RunTables) -> None:
     assert due(sequence={"tf_hits": [{"tf": "JUN", "biosample": "b"}]})
     assert due(sequence={"tier2": tier2 | {"ism": {}}})
     assert due(sequence={"tier2": tier2 | {"ref_concordance": concordance | {"spearman": 0.1}}})
+
+
+def test_every_card_of_a_backend_run_carries_the_notice(
+    tables: RunTables, tables_no_backend: RunTables
+) -> None:
+    """Also the card of a variant without a score, whose prior uses the locus median."""
+    variant_id = top_variant(tables)
+    set_row(tables, "m2_variant", _own(variant_id), avi=None, ag_impact=None, backend_missing=True)
+    change(tables, tracks=tables.tracks.clear(), live=tables.live.clear(), motifs=tables.motifs.clear())
+    card = build_card(variant_id, tables)
+    assert card["molecular"]["backend"] == "fake" and card["molecular"]["avi"] is None
+    assert (card["notice"], card["modification_note"]) == (AG_OUTPUT_NOTICE, AG_MODIFICATION_NOTE)
+    assert render_card_md(card).endswith(f"\n\n{AG_MODIFICATION_NOTE}\n\n{AG_OUTPUT_NOTICE}\n")
+    for name in ("none", None):
+        assert not needs_notice(card | {"molecular": card["molecular"] | {"backend": name}})
+    card = build_card(top_variant(tables_no_backend), tables_no_backend)
+    assert card["molecular"]["backend"] == "none" and card["notice"] is card["modification_note"] is None
+    assert AG_MODIFICATION_NOTE not in render_card_md(card)

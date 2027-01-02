@@ -22,14 +22,23 @@ AG_MODIFICATION_NOTE = (
 )
 
 
+def has_backend(name: str | None) -> bool:
+    """Whether the backend name of a run stands for a sequence backend."""
+    return name is not None and name != "none"
+
+
 def needs_notice(card: Mapping[str, Any]) -> bool:
     """Whether the card holds a value that comes from AlphaGenome.
 
-    That is a track quantile, the score behind the impact score, a TF hit, or a
-    mutagenesis or reference-concordance result. A motif change alone is not: it comes
-    from a scan of the sequence.
+    Every card of a run with a sequence backend does: the prior terms of a variant without
+    a score, and through them its PIP, use the scores of other variants of the locus. So
+    does a card with a track quantile, the score behind the impact score, a TF hit, or a
+    mutagenesis or reference-concordance result. A motif change alone is not such a value:
+    it comes from a scan of the sequence.
     """
     molecular, sequence = card["molecular"], card["sequence"]
+    if has_backend(molecular["backend"]):
+        return True
     if molecular["avi"] is not None or sequence["tf_hits"]:
         return True
     if any(

@@ -59,6 +59,7 @@ STAGES: tuple[str, ...] = (
     "m6",
 )
 _RESOLVED_CONFIG = "config.resolved.yaml"
+_MANIFEST = "manifest.json"
 _LAST_DRY_RUN_STAGE = "m1_pass1"
 # Lookups per second, for the time estimate of a dry run.
 _FAST_RATE = 20.0
@@ -219,19 +220,43 @@ def run_pipeline(
             for name in selected:
                 _run_stage(ctx, name, resume)
         finally:
-            extra = {"n_loci": _count_loci(run_dir), **bundle_info}
-            extra["backend"] = lookup.manifest_block(run_dir, cfg)
-            ctx.write_json("manifest.json", build_manifest(run_dir, cfg, extra))
+            _write_manifest(ctx, bundle_info)
         log.info("run %s finished", run_dir.name)
     return run_dir
+
+
+def _write_manifest(ctx: RunContext, known: Mapping[str, object]) -> None:
+    """Write ``manifest.json`` from the stage records; ``known`` holds further entries."""
+    from epispectra.m2 import lookup
+
+    extra = {"n_loci": _count_loci(ctx.run_dir), **known}
+    extra["backend"] = lookup.manifest_block(ctx.run_dir, ctx.cfg)
+    ctx.write_json(_MANIFEST, build_manifest(ctx.run_dir, ctx.cfg, extra))
+
+
+def _recorded_inputs(ctx: RunContext) -> dict[str, object]:
+    """The manifest entries of the input file and the bundle, as the run recorded them.
+
+    Both may have changed or gone since. They are those of the present manifest; without a
+    readable one the input hash is that of ``m0`` and the bundle version that of ``m5``.
+    """
+    known: dict[str, object] = {
+        "input": {"sha256": ctx.read_json("stages/m0.json")["input_hashes"]["sumstats"]},
+        "bundle_version": ctx.read_json("m5_theta.json")["bundle_version"],
+    }
+    names = ("input", "bundle_version", "bundle_doi", "theta_frozen_version")
+    with suppress(OSError, ValueError, KeyError, TypeError):
+        manifest = ctx.read_json(_MANIFEST)
+        known |= {name: manifest[name] for name in names}
+    return known
 
 
 def rebuild_reports(run_dir: Path) -> None:
     """Run only ``m6`` again, from the stage outputs that ``run_dir`` holds.
 
-    The config is ``config.resolved.yaml`` of the run. Only the outputs of ``m6`` and its
-    stage record change; the manifest and the log of the run stay as they are. Neither the
-    input file nor the bundle is read.
+    The config is ``config.resolved.yaml`` of the run. Only the outputs of ``m6``, its stage
+    record and the manifest change; the log of the run stays as it is. The reports need
+    neither the input file nor the bundle.
 
     ``UsageError`` is raised before anything is written or removed if the directory, the
     config or a file that the stage reads is missing or cannot be read.
@@ -256,9 +281,13 @@ def rebuild_reports(run_dir: Path) -> None:
             raise UsageError(f"{run_dir} lacks what a report is made from: {', '.join(missing)}")
         try:
             cards.load_inputs(ctx)
+            known = _recorded_inputs(ctx)
         except (OSError, ValueError, KeyError, PolarsError) as error:
             raise UsageError(f"{run_dir}: cannot read a stage output: {error}") from error
-        _run_stage(ctx, cards.STAGE, resume=False)
+        try:
+            _run_stage(ctx, cards.STAGE, resume=False)
+        finally:
+            _write_manifest(ctx, known)
 
 
 def dry_run_report(ctx: RunContext) -> dict[str, Any]:

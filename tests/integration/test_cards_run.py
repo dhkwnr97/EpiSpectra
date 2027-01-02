@@ -143,6 +143,9 @@ def test_terms_file_goes_when_it_is_no_longer_due(fake_cfg: Config, with_fake: F
     for name in ("m2_tracks", "m2_live"):
         empty = pl.read_parquet(rd / f"{name}.parquet").clear()
         empty.write_parquet(rd / f"{name}.parquet")
+    path = rd / "m2_backend.json"
+    block = json.loads(path.read_text(encoding="utf-8")) | {"name": "none"}
+    path.write_text(json.dumps(block), encoding="utf-8", newline="\n")
     rebuild_reports(rd)
     assert not (rd / _TERMS).exists()
     assert not any(AG_OUTPUT_NOTICE.encode() in data for data in _of_m6(rd).values())
@@ -155,8 +158,51 @@ def test_report_changes_only_what_m6_writes(fake_cfg: Config, with_fake: FakeBac
     shutil.rmtree(fake_cfg.reference.bundle)
     assert cli(["report", str(rd)]).exit_code == 0
     after = _files(rd)
-    assert {name for name in before if after.get(name) != before[name]} == {"stages/m6.json"}
+    assert {name for name in before if after.get(name) != before[name]} == {
+        "stages/m6.json", "manifest.json"
+    }
     assert set(after) == set(before)
+    old, new = (json.loads(files["manifest.json"]) for files in (before, after))
+    assert new["stages"].pop("m6") == _record(rd) != old["stages"].pop("m6")
+    assert new == old  # also the input hash and the bundle version, of files that are gone
+
+
+def test_manifest_describes_the_cards_of_a_report(
+    fake_cfg: Config, with_fake: FakeBackend, cli: Cli
+) -> None:
+    rd = run_pipeline(fake_cfg)
+    parquet = {p: p.read_bytes() for p in rd.glob("*.parquet")}
+    _edit_cards(rd, max_cards=1)
+    assert cli(["report", str(rd)]).exit_code == 0
+    manifest = json.loads((rd / "manifest.json").read_text(encoding="utf-8"))
+    assert manifest["stages"]["m6"] == _record(rd) and manifest["config"]["cards"]["max_cards"] == 1
+    assert manifest["stages"]["m6"]["outputs"] == {name: sha256_file(rd / name) for name in _of_m6(rd)}
+    assert {p: p.read_bytes() for p in rd.glob("*.parquet")} == parquet
+    (rd / "manifest.json").unlink()  # as after a run that was killed
+    rebuild_reports(rd)
+    again = json.loads((rd / "manifest.json").read_text(encoding="utf-8"))
+    assert again["stages"]["m6"] == _record(rd) and again["n_loci"] == manifest["n_loci"]
+    assert again["input"] == manifest["input"] and again["bundle_version"] == manifest["bundle_version"]
+
+
+def test_a_failed_report_is_in_the_manifest(
+    fake_cfg: Config, with_fake: FakeBackend, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rd = run_pipeline(fake_cfg)
+
+    def fail(*args: object) -> None:
+        raise OSError("disk full")
+
+    monkeypatch.setattr("epispectra.m6.render.render_summary", fail)
+    with pytest.raises(OSError, match="disk full"):
+        rebuild_reports(rd)
+    manifest = json.loads((rd / "manifest.json").read_text(encoding="utf-8"))
+    assert manifest["stages"]["m6"] == _record(rd) and _record(rd)["status"] == "failed"
+
+
+def test_track_storage_warning_needs_a_backend(offline_cfg: Config) -> None:
+    rd = run_pipeline(with_patch(offline_cfg, cards={"thresholds": {"strong": 0.95}}))
+    assert _record(rd)["warnings"] == []
 
 
 @pytest.mark.parametrize("damage", ["config", "table", "json", "record", "unreadable", "column", "bad_config"])

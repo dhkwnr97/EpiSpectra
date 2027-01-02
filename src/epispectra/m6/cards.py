@@ -91,6 +91,7 @@ _OTHER_SOURCES = {
         "m4_variant.parquet",
     ],
     "context.groups": ["m3_groups.json"],
+    "molecular.backend": ["m2_backend.json"],
     "molecular.judged_by": ["m2_backend.json", "m3_groups.json"],
     "stat.rank_uniform": ["m1_variants.parquet"],
 }
@@ -477,6 +478,7 @@ def build_card(variant_id: str, t: RunTables) -> dict[str, Any]:
         "molecular": {
             "source": ["m2_variant.parquet", "m2_tracks.parquet"],
             **_top_tracks(tracks, flip),
+            "backend": t.backend.get("name"),
             "avi": score["avi"],
             "ag_source": score["ag_source"],
             "ag_impact": impact,
@@ -552,7 +554,10 @@ def load_inputs(ctx: RunContext) -> tuple[RunTables, dict[str, dict[str, Any]]]:
 
 def _warnings(t: RunTables) -> list[str]:
     found: list[str] = []
-    if t.thresholds.strong < lookup.STRONG_STORE_QUANTILE:
+    if (
+        notice.has_backend(t.backend.get("name"))
+        and t.thresholds.strong < lookup.STRONG_STORE_QUANTILE
+    ):
         found.append(_TRACK_STORE_WARNING)
     if t.n_qualified > t.selected.height:
         found.append(

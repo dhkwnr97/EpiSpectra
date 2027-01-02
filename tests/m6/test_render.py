@@ -250,3 +250,13 @@ def test_reports_without_alphagenome_carry_no_notice(tables_no_backend: RunTable
     t = tables_no_backend
     for text in (render_summary(t, _cards(t), _manifest()), render_locus_report(t.loci["locus_id"][0], [], t)):
         assert AG_OUTPUT_NOTICE not in text and AG_MODIFICATION_NOTE not in text
+
+
+def test_reports_of_a_backend_run_without_any_score_carry_the_notice(tables: RunTables) -> None:
+    empty = pl.lit(None, pl.Float64)
+    change(tables, m2_variant=tables.m2_variant.with_columns(avi=empty, ag_impact=empty, backend_missing=True))
+    for text in (
+        render_summary(tables, [], _manifest()),
+        render_locus_report(tables.loci["locus_id"][0], [], tables),
+    ):
+        assert text.endswith(f"\n\n{AG_MODIFICATION_NOTE}\n\n{AG_OUTPUT_NOTICE}\n")

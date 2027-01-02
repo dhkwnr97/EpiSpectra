@@ -108,19 +108,12 @@ def render_card_md(card: Mapping[str, Any]) -> str:
     return _render("card.md.j2", card=card)
 
 
-def _notices(
-    cards: Sequence[Mapping[str, Any]], t: RunTables, variant_ids: pl.Series
-) -> dict[str, str | None]:
-    """The notice entries of a report on these candidates.
+def _notices(cards: Sequence[Mapping[str, Any]], t: RunTables) -> dict[str, str | None]:
+    """The notice entries of a report: due in every report of a run with a backend.
 
-    The notice is due if one of the cards needs it, or if a candidate has a score: the
-    reports show the prior terms that come from it.
+    The reports show the prior terms, and PIPs that depend on them.
     """
-    scored = t.m2_variant.filter(
-        pl.col("variant_id").is_in(variant_ids.implode()),
-        pl.col("avi").is_not_null() | pl.col("ag_impact").is_not_null(),
-    )
-    due = not scored.is_empty() or any(notice.needs_notice(card) for card in cards)
+    due = notice.has_backend(t.backend.get("name")) or any(map(notice.needs_notice, cards))
     return {
         "notice": notice.AG_OUTPUT_NOTICE if due else None,
         "modification_note": notice.AG_MODIFICATION_NOTE if due else None,
@@ -160,7 +153,7 @@ def render_locus_report(locus_id: str, cards: Sequence[Mapping[str, Any]], t: Ru
         shared=shared,
         class_note=CLASS_NOTE,
         flag_text=mechanism.FLAG_TEXT,
-        **_notices(cards, t, posterior["variant_id"]),
+        **_notices(cards, t),
     )
 
 
@@ -260,5 +253,5 @@ def render_summary(
             if name in stages
             for warning in stages[name]["warnings"]
         ],
-        **_notices(cards, t, t.m2_variant["variant_id"]),
+        **_notices(cards, t),
     )
