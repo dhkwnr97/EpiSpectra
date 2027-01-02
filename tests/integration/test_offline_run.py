@@ -287,7 +287,7 @@ def test_manifest_names_the_bundle(offline_cfg: Config) -> None:
 
 def test_lookup_backend_fails_before_any_stage(offline_cfg: Config) -> None:
     cfg = with_patch(offline_cfg, sequence={"backend": "atlas"})
-    with pytest.raises(UsageError, match="not available in this version"):
+    with pytest.raises(UsageError, match="ALPHAGENOME_API_KEY"):
         run_pipeline(cfg)
     assert not cfg.runtime.out_dir.exists()
 

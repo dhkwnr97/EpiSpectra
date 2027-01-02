@@ -29,6 +29,15 @@ def _seed_every_test() -> None:  # pyright: ignore[reportUnusedFunction]
     set_global_seed(SEED)
 
 
+@pytest.fixture(autouse=True)
+def _no_real_api_key(  # pyright: ignore[reportUnusedFunction]
+    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """No test but a ``live`` one sees the key of the person who runs it."""
+    if request.node.get_closest_marker("live") is None:
+        monkeypatch.delenv("ALPHAGENOME_API_KEY", raising=False)
+
+
 @pytest.fixture
 def tmp_data_root(tmp_path: Path) -> Path:
     """Disposable `epispectra_data/` root for tests that need on-disk paths."""

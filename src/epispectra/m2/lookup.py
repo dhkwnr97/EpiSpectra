@@ -32,7 +32,8 @@ from numpy.typing import NDArray
 from epispectra.bundle.manifest import identity_files
 from epispectra.bundle.reader import Bundle
 from epispectra.config import Config, config_hash
-from epispectra.m2.backend import SequenceBackend, TrackTable, VariantScores
+from epispectra.m2.atlas import AtlasBackend
+from epispectra.m2.backend import BackendAuthError, SequenceBackend, TrackTable, VariantScores
 from epispectra.m2.cache import LookupCache
 from epispectra.m2.transform import AgTransform, load_ag_transform
 from epispectra.pipeline import RunContext, UsageError
@@ -547,13 +548,19 @@ def _tracks_table(ids: list[str], kept: _Collected) -> pl.DataFrame:
 
 
 def make_backend(cfg: Config) -> SequenceBackend | None:
-    """The backend of ``sequence.backend``; None for "none".
+    """The backend of ``sequence.backend``; None for "none". Nothing is sent to a service.
 
-    Raises ``UsageError`` for a backend that this version has no adapter for. The
-    pipeline calls this before any stage, and the stage calls it again.
+    Raises ``UsageError`` if the backend cannot be had: this version has no adapter
+    for it, or the API key is not set. The pipeline calls this before any stage,
+    unless the run that it resumes has finished the lookups, and the stage calls it.
     """
     if cfg.sequence.backend == "none":
         return None
+    if cfg.sequence.backend == "atlas":
+        try:
+            return AtlasBackend.from_env(max_workers=cfg.sequence.max_workers)
+        except (BackendAuthError, ValueError) as error:  # no key, or max_workers below 1
+            raise UsageError(f'sequence.backend "atlas": {error}') from None
     raise UsageError(
         f'sequence.backend "{cfg.sequence.backend}" is not available in this version: '
         'set sequence.backend to "none", or use a dry run'

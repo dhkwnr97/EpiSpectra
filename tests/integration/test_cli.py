@@ -119,7 +119,7 @@ def test_failures_while_running_exit_with_1(
 ) -> None:
     lookup = with_patch(offline_cfg, sequence={"backend": "atlas"})
     res = cli(["run", str(write_yaml(tmp_path, lookup))])
-    assert res.exit_code == 2 and "not available in this version" in res.stderr
+    assert res.exit_code == 2 and "ALPHAGENOME_API_KEY" in res.stderr
     path = str(write_yaml(tmp_path, offline_cfg))
     res = cli(["run", path, "--resume"])
     assert res.exit_code == 1 and "no earlier run" in res.stderr

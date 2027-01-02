@@ -267,10 +267,10 @@ def test_context_max_with_all_groups_scores_from_every_track(
 def test_a_backend_without_adapter_exits_2_before_any_stage(
     fake_cfg: Config, cli, tmp_path: Path
 ) -> None:
-    for name in ("atlas", "live"):
+    for name, said in (("atlas", "ALPHAGENOME_API_KEY"), ("live", "not available in this version")):
         cfg = with_patch(fake_cfg, sequence={"backend": name})
         res = cli(["run", str(write_yaml(tmp_path, cfg))])
-        assert res.exit_code == 2 and "not available in this version" in res.stderr
+        assert res.exit_code == 2 and said in res.stderr
         assert not cfg.runtime.out_dir.exists() and not cfg.runtime.cache_dir.exists()
 
 

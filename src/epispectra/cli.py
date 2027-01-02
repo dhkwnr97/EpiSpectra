@@ -7,12 +7,15 @@ files, bundle or stage name). Results go to stdout, warnings and errors to stder
 from __future__ import annotations
 
 import dataclasses
+import importlib
 import json
 import logging
 import os
+import platform
 import re
 import sys
 from collections.abc import Mapping, Sequence
+from datetime import UTC, datetime
 from importlib import resources
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Literal, NoReturn
@@ -26,13 +29,24 @@ from epispectra.bundle import fetch
 from epispectra.bundle.download import FetchError
 from epispectra.bundle.manifest import MANIFEST_NAME, BundleError, verify_bundle
 from epispectra.bundle.reader import Bundle
-from epispectra.config import load_config
+from epispectra.config import Config, RuntimeConfig, load_config
 from epispectra.core.eb import LocusBatch
 from epispectra.m0.harmonize import too_many_strand_flipped
 from epispectra.m0.liftover import Lifter
 from epispectra.m0.refseq import RefGenome
-from epispectra.pipeline import STAGES, RunContext, UsageError, dry_run_report, run_pipeline
+from epispectra.m2.atlas import AtlasBackend, AtlasError, probe_lookups
+from epispectra.m2.backend import BackendAuthError
+from epispectra.m2.transform import load_ag_transform
+from epispectra.pipeline import (
+    STAGES,
+    THROUGHPUT_FILE,
+    RunContext,
+    UsageError,
+    dry_run_report,
+    run_pipeline,
+)
 from epispectra.provenance import API_KEY_ENV, redact
+from epispectra.schemas import atomic_path
 
 if TYPE_CHECKING:
     from epispectra.panel.fit import M0Counts
@@ -130,6 +144,193 @@ def run(
     except Exception as error:  # typer would print a traceback with local variables
         _fail(f"{type(error).__name__}: {error}", 1)
     typer.echo(str(run_dir))
+
+
+# The core dependencies, and the parts of the client that the Atlas backend loads.
+_CORE_MODULES = (
+    "numpy",
+    "scipy",
+    "polars",
+    "pyarrow",
+    "pydantic",
+    "yaml",
+    "typer",
+    "httpx",
+    "jinja2",
+    "zstandard",
+    "pyfaidx",
+    "pyliftover",
+    "alphagenome.atlas.atlas",
+    "alphagenome.data.genome",
+)
+_TRIAL_LOOKUPS = 20
+_TRIAL_START = 1_000_000  # on chr1; the SNVs are taken from the reference genome
+_ESTIMATED_LOOKUPS = (30_000, 60_000)
+_DEFAULT_GENOME = Path("reference/hg38.fa")  # where `bundle fetch --reference` puts it
+
+
+class _Report:
+    """The lines of ``doctor``; ``failed`` counts the checks that a run needs and lacks."""
+
+    def __init__(self) -> None:
+        self.failed = 0
+
+    def line(self, name: str, text: str, ok: bool = True) -> None:
+        self.failed += not ok
+        shown = redact(text, [os.environ.get(API_KEY_ENV, "")])
+        typer.echo(_printable(f"{name}: {'' if ok else 'FAIL '}{shown}"))
+
+    def file(self, name: str, path: Path) -> None:
+        found = path.is_file()
+        self.line(name, "found" if found else f"no such file: {path}", found)
+
+
+def _check_installation(report: _Report) -> None:
+    supported = (3, 11) <= sys.version_info[:2] < (3, 13)
+    needed = "" if supported else ", but 3.11 or 3.12 is needed"
+    report.line("Python", f"{platform.python_version()}{needed}", supported)
+    broken: list[str] = []
+    for name in _CORE_MODULES:
+        try:
+            importlib.import_module(name)
+        except Exception as error:  # also a broken binary, not only a missing package
+            broken.append(f"{name} ({type(error).__name__})")
+    report.line(
+        "Packages", f"cannot import {', '.join(broken)}" if broken else "all import", not broken
+    )
+
+
+def _check_files(report: _Report, cfg: Config) -> None:
+    """The bundle and the reference files that ``cfg`` names."""
+    root = cfg.reference.bundle
+    problems = verify_bundle(root, checksums=False)
+    report.line(
+        "Bundle",
+        f"{root}: {'; '.join(problems)}" if problems else "found, checksums not compared",
+        not problems,
+    )
+    try:
+        load_ag_transform(Bundle(root))
+        report.line("ag_transform.json", "ok")
+    except BundleError as error:
+        if cfg.sequence.backend == "none":
+            report.line("ag_transform.json", f"not usable; a backend needs it ({error})")
+        else:
+            report.line("ag_transform.json", str(error), ok=False)
+    report.file("Reference FASTA", cfg.reference.genome)
+    if cfg.input.build == "hg38" or cfg.reference.chain is None:  # a run reads none
+        report.line("Chain file", "not needed")
+    else:
+        report.file("Chain file", cfg.reference.chain)
+
+
+def _trial_snvs(genome: RefGenome) -> list[str]:
+    """SNVs at consecutive positions, with the REF of the reference genome."""
+    lengths = genome.lengths()
+    chrom = "chr1" if "chr1" in lengths else next(iter(lengths))
+    start = min(_TRIAL_START, lengths[chrom] // 2)
+    found: list[str] = []
+    for offset, ref in enumerate(genome.fetch(chrom, start, start + 10_000)):
+        if ref in "ACGT":
+            alt = "ACGT"[("ACGT".index(ref) + 1) % 4]
+            found.append(f"{chrom}:{start + offset + 1}:{ref}:{alt}")
+        if len(found) == _TRIAL_LOOKUPS:
+            break
+    return found
+
+
+def _trial_lookups(report: _Report, cfg: Config | None) -> None:
+    """Measure the lookup rate, say how long a run takes and keep the rate."""
+    name = "Trial lookups"
+    genome = _DEFAULT_GENOME if cfg is None else cfg.reference.genome
+    if not genome.is_file():
+        report.line(name, "not run: they take their variants from the reference genome")
+        return
+    workers = 10 if cfg is None else cfg.sequence.max_workers
+    try:
+        variants = _trial_snvs(RefGenome(genome))
+        backend = AtlasBackend.from_env(max_workers=workers)
+        probe = probe_lookups(backend, variants)
+    except (AtlasError, BackendAuthError) as error:  # their messages are this package's
+        report.line(name, str(error), ok=False)
+        return
+    except Exception as error:  # the text of another error may quote a request
+        report.line(name, type(error).__name__, ok=False)
+        return
+    rate = probe.variants_per_second
+    report.line(
+        name,
+        f"{probe.ok} of {len(variants)} found, {rate:.2f} variants/s with {workers} workers",
+    )
+    times = "; ".join(f"{n:,} lookups: {n / rate / 3600:.1f} h" for n in _ESTIMATED_LOOKUPS)
+    report.line("Estimated time", times)
+    path = (RuntimeConfig() if cfg is None else cfg.runtime).cache_dir / THROUGHPUT_FILE
+    kept = {
+        "variants_per_second": rate,
+        "variants": len(variants),
+        "max_workers": workers,
+        "measured": datetime.now(UTC).isoformat(),
+    }
+    try:
+        with atomic_path(path) as temporary:
+            temporary.write_text(json.dumps(kept) + "\n", encoding="utf-8", newline="\n")
+    except OSError as error:
+        report.line(THROUGHPUT_FILE, f"cannot write {path} ({type(error).__name__})", ok=False)
+    else:
+        report.line(THROUGHPUT_FILE, f"written to {path}")
+
+
+@app.command()
+def doctor(
+    config: Annotated[
+        Path | None,
+        typer.Argument(help="Config file; without it the bundle and reference are not checked."),
+    ] = None,
+    no_network: Annotated[
+        bool, typer.Option("--no-network", help="Do not send any trial lookup.")
+    ] = False,
+) -> None:
+    """Check the setup before a long run; exit 1 if something that it needs is missing."""
+    report = _Report()
+    _check_installation(report)
+    cfg = None
+    if config is None:
+        report.line("Config", "not given: bundle and reference files are not checked")
+    else:
+        try:
+            cfg = load_config(config)
+            report.line("Config", "ok")
+        except (OSError, ValueError, yaml.YAMLError) as error:
+            report.line("Config", f"{config}: {error}", ok=False)
+    if cfg is not None:
+        _check_files(report, cfg)
+    backend = "atlas" if cfg is None else cfg.sequence.backend
+    has_key = bool(os.environ.get(API_KEY_ENV))
+    report.line(
+        "API key",
+        "set" if has_key else f"not set (environment variable {API_KEY_ENV})",
+        has_key or backend == "none",
+    )
+    if backend == "live":
+        report.line("Backend", '"live" is not available in this version', ok=False)
+    else:
+        report.line("Backend", backend)
+    # `make_backend` names no AVI scorer, so the Atlas backend has no AVI score.
+    if cfg is not None and backend == "atlas" and cfg.prior.ag_source == "avi":
+        report.line(
+            "prior.ag_source",
+            '"avi", but this version takes no AVI score from the Atlas: '
+            "set prior.ag_source: context_max",
+            ok=False,
+        )
+    if no_network or backend != "atlas" or not has_key or (config is not None and cfg is None):
+        report.line("Trial lookups", "not run")
+    else:
+        _trial_lookups(report, cfg)
+    if report.failed:
+        typer.echo(f"{report.failed} check(s) failed")
+        raise typer.Exit(1)
+    typer.echo("All needed checks passed")
 
 
 @bundle_app.command("verify")

@@ -8,6 +8,7 @@ are module attributes all the same; ``_stage_tables`` is where a stage is regist
 import hashlib
 import json
 import logging
+import math
 import os
 import re
 import sys
@@ -59,6 +60,9 @@ _LAST_DRY_RUN_STAGE = "m1_pass1"
 # Lookups per second, for the time estimate of a dry run.
 _FAST_RATE = 20.0
 _SLOW_RATE = 1.5
+# In ``runtime.cache_dir``: the lookups per second that ``doctor`` measured, used
+# instead of the two rates above.
+THROUGHPUT_FILE = "throughput.json"
 
 
 class UsageError(ValueError):
@@ -182,9 +186,11 @@ def run_pipeline(
     # Imported here: the stage modules import this one.
     from epispectra.m2 import lookup
 
-    if not dry_run:
+    earlier = _find_run_dir(cfg) if resume else None
+    # A finished lookup stage is skipped, which needs neither a key nor the network.
+    if not dry_run and not (earlier and _has_finished(earlier, lookup.STAGE)):
         lookup.make_backend(cfg)  # a UsageError for a backend that cannot be had
-    run_dir = _find_run_dir(cfg) if resume else _make_run_dir(cfg)
+    run_dir = earlier or _make_run_dir(cfg)
     key = os.environ.get(API_KEY_ENV)
     secrets = (key,) if key else ()
     with _run_log(run_dir, secrets) as log:
@@ -209,14 +215,38 @@ def dry_run_report(ctx: RunContext) -> dict[str, Any]:
     variants = ctx.read("m1_variants.parquet", M1_VARIANTS)
     n_candidates = int(variants["is_candidate"].sum())
     lookups = 0 if ctx.cfg.sequence.backend == "none" else n_candidates
+    measured = _measured_rate(ctx.cfg.runtime.cache_dir)
     return {
         "n_loci": n_loci,
         "n_window_variants": variants.height,
         "n_candidates": n_candidates,
         "expected_lookups": lookups,
-        "hours_low": lookups / _FAST_RATE / 3600,
-        "hours_high": lookups / _SLOW_RATE / 3600,
+        "hours_low": lookups / (measured or _FAST_RATE) / 3600,
+        "hours_high": lookups / (measured or _SLOW_RATE) / 3600,
     }
+
+
+def _measured_rate(cache_dir: Path) -> float | None:
+    """The rate in ``THROUGHPUT_FILE``; None without a file that holds a positive number."""
+    try:
+        data: object = json.loads((cache_dir / THROUGHPUT_FILE).read_text(encoding="utf-8"))
+        rate = cast(dict[str, object], data)["variants_per_second"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    # type(), not isinstance(): true is an int to Python.
+    if type(rate) not in (int, float):
+        return None
+    number = float(cast(float, rate))
+    return number if math.isfinite(number) and number > 0 else None
+
+
+def _has_finished(run_dir: Path, stage: str) -> bool:
+    """Whether the run directory records that the stage succeeded."""
+    try:
+        record = json.loads((run_dir / "stages" / f"{stage}.json").read_text(encoding="utf-8"))
+        return record["status"] == "ok"
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
 
 
 def _select_stages(stages: Sequence[str] | None, dry_run: bool) -> list[str]:
@@ -237,6 +267,9 @@ def _check_inputs(cfg: Config) -> dict[str, object]:
     for key, path in files.items():
         if not path.is_file():
             raise UsageError(f"{key}: no such file: {path}")
+    # Imported here: the panel estimation, which imports this module, must not load M2.
+    from epispectra.m2.transform import load_ag_transform
+
     root = cfg.reference.bundle
     problems = verify_bundle(root, checksums=False)
     if problems:
@@ -246,6 +279,9 @@ def _check_inputs(cfg: Config) -> dict[str, object]:
         if cfg.context.groups != "auto":
             bundle.resolve_groups(cfg.context.groups)
         theta = bundle.theta_frozen()
+        # Only the lookups need it, so a bundle in general may lack it.
+        if cfg.sequence.backend != "none":
+            load_ag_transform(bundle)
     except BundleError as error:
         raise UsageError(f"reference.bundle: {error}") from error
     return {
