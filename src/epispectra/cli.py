@@ -508,7 +508,10 @@ def bundle_fetch(
         typer.Option(
             "--build-from-source",
             help="Also build the components that the bundle does not ship, from their "
-            "original sources. Without a record, the bundle already in --dest is completed.",
+            "original sources. Without a record, the bundle already in --dest is completed. "
+            "bundle fetch takes some file names for its own and overwrites or deletes such "
+            "files: <name>.part beside a bundle file in --dest, and hg38.download.gz, "
+            "hg38.download.fa and the .part files of its downloads in --reference-dest.",
         ),
     ] = False,
     work: Annotated[

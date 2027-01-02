@@ -4,13 +4,13 @@ version = "2.0.0"
 description = "Functionally informed fine-mapping with an evidence ledger and mechanism cards on top of AlphaGenome."
 readme = "README.md"
 requires-python = ">=3.11,<3.13"
-license = { text = "MIT" }
+license = "Apache-2.0"
+license-files = ["LICENSE"]
 authors = [{ name = "EpiSpectra contributors" }]
 keywords = ["genomics", "variant-interpretation", "conformal-prediction", "spectral", "alphagenome"]
 classifiers = [
     "Development Status :: 3 - Alpha",
     "Intended Audience :: Science/Research",
-    "License :: OSI Approved :: MIT License",
     "Operating System :: OS Independent",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
@@ -45,11 +45,16 @@ Documentation = "https://github.com/epispectra/epispectra/tree/main/docs"
 Issues = "https://github.com/epispectra/epispectra/issues"
 
 [build-system]
-requires = ["hatchling>=1.24"]
+# 1.27 is the first that writes the licence expression of PEP 639 by default.
+requires = ["hatchling>=1.27"]
 build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/epispectra"]
+
+[tool.hatch.build.targets.sdist]
+# Local folders that git does not track and .gitignore does not name.
+exclude = ["/.superpowers", "/.hypothesis"]
 
 [tool.ruff]
 line-length = 100

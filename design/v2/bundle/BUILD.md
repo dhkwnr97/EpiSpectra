@@ -38,7 +38,7 @@ uv run epispectra bundle verify WORK/bundle
 
 - `assemble` needs all other steps, `theta` included. Without `--only` all steps run.
 - Finished steps are skipped as long as nothing they depend on has changed, and an interrupted build continues when the command is given again. An earlier step that has become out of date has to run before a later one.
-- Each step records the polars, NumPy and zstd versions that wrote its files, and the recipe names them. An update of these libraries makes no step run again. If the steps do not agree, `assemble` stops and names the ones to run again with `--force`. An interrupted `signals` step starts from the beginning after an update.
+- Each step records the polars, NumPy and zstd versions that wrote its files, and the recipe names them. An update of these libraries makes no step run again. If the steps do not agree, `assemble` stops and names the ones to run again with `--force`. The recipe's `built_with` is read at `assemble` from the records of the steps, so a library that is upgraded after the last step and before `assemble` is not noticed. An interrupted `signals` step starts from the beginning after an update.
 - An assembled bundle is replaced only with `--force`; use it with `--only assemble`, because it repeats every selected step.
 - To ship other prior weights, put them at `WORK/stage/theta_frozen.json` and assemble again. The step `theta` never overwrites that file. Weights from a panel also need `WORK/stage/panel/panel_report.md` and `WORK/stage/panel/per_trait.tsv`; see `design/v2/panel/PANEL.md`.
 - Read `WORK/build.log` for the counts: rows dropped by reason, unmatched matrix columns and missing values.

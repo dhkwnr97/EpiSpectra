@@ -453,3 +453,15 @@ def test_a_panel_bundle_lists_and_holds_the_panel_files(tmp_path: Path, work_dir
 
 def test_prespecified_weights_need_no_panel(mini: MiniBundle) -> None:
     assert not (mini.root / "panel").exists() and verify_bundle(mini.root) == []
+
+
+def test_licences_say_that_the_biosample_tables_come_from_encode_metadata(
+    tmp_path: Path, work_dir: Path
+) -> None:
+    out = assemble(work_dir, tmp_path / "a", "2.0.0", _draft_sources(tmp_path))
+    text = " ".join((out / "LICENSES.md").read_text(encoding="utf-8").split())
+    assert (
+        "Files that no source is listed for were made by the EpiSpectra authors; "
+        "biosamples.parquet and groups.parquet among them are drafted from ENCODE "
+        "biosample metadata."
+    ) in text

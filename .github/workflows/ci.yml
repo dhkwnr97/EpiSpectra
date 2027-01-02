@@ -19,3 +19,25 @@ jobs:
       - run: uv run pytest -q -m "not live and not perf and not susie"
       - run: uv run ruff check .
       - run: uv run pyright
+  package:
+    # The built wheel, in an environment of its own that holds nothing of src/.
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.2
+        with:
+          python-version: "3.11"
+      - run: uv build
+      - run: |
+          wheel=$(echo dist/*.whl)
+          in_wheel() { uv run --isolated --no-project --with "$wheel" "$@"; }
+          in_wheel epispectra --help
+          in_wheel epispectra init "$RUNNER_TEMP/config.yaml"
+          in_wheel python scripts/v2/wheel_smoke.py

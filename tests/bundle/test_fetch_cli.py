@@ -5,6 +5,7 @@ from collections.abc import Sequence
 from pathlib import Path
 
 import pytest
+import typer
 from click.testing import Result
 from typer.testing import CliRunner
 
@@ -161,3 +162,18 @@ def test_pack(tmp_path: Path, mini: MiniBundle) -> None:
     (bundle / "local_files.json").write_text("{}", encoding="utf-8")
     refused = cli(["bundle", "pack", str(bundle), str(tmp_path / "o2")])
     assert refused.exit_code == 1 and "local_files.json" in refused.stderr
+
+
+def test_the_help_names_the_file_names_that_the_command_takes_for_its_own() -> None:
+    fetch = typer.main.get_command(app).commands["bundle"].commands["fetch"]  # pyright: ignore
+    (option,) = [p for p in fetch.params if "--build-from-source" in p.opts]
+    text = " ".join(option.help.split())
+    for part in (
+        "<name>.part",
+        "--dest",
+        "hg38.download.gz",
+        "hg38.download.fa",
+        "--reference-dest",
+    ):
+        assert part in text, part
+    assert "deletes" in text
