@@ -243,9 +243,10 @@ def test_distance_takes_protein_coding_genes_only(mini):
 
 def test_a_linked_gene_without_a_tss(mini):
     _set_links(mini, "chr1", [(500_000, 500_100, "ENSGMINI00001", 0, 0.5)])
-    pl.read_parquet(mini.root / "tss.parquet").filter(
+    path = mini.root / "tss.parquet"
+    pl.read_parquet(path.read_bytes()).filter(  # bytes: the same file is written below
         pl.col("gene_id") != "ENSGMINI00001"
-    ).write_parquet(mini.root / "tss.parquet")
+    ).write_parquet(path)
     row = _at(mini, 500_050)[0].row(0, named=True)
     assert row["distance_to_tss"] is None and row["gene_symbol"] == "MINI1"
     assert "ENSGMINI00001" not in _at(mini, 1_101)[0]["gene_id"].to_list()
@@ -376,7 +377,7 @@ def test_run_takes_the_groups_of_m3(tmp_path, mini):
 def test_run_without_a_kept_locus(tmp_path, mini):
     ctx = _context(tmp_path, mini, ["no_ccre"])
     ctx.write_json("m3_groups.json", {"groups": ["all"]})
-    empty = pl.read_parquet(ctx.path("m1_bf.parquet")).clear()
+    empty = pl.read_parquet(ctx.path("m1_bf.parquet").read_bytes()).clear()
     ctx.write("m1_bf.parquet", empty, empty.columns)
     record = run(ctx)
     assert record.status == "ok"

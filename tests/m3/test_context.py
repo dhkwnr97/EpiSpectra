@@ -150,7 +150,7 @@ def _blank(mini: MiniBundle, ccre_id: str, marks: Sequence[str]) -> None:
     idx = Bundle(mini.root).ccre().filter(ccre_id=ccre_id)["ccre_idx"].item()
     path = mini.root / "ccre_group_signal.parquet"
     here = pl.col("ccre_idx") == idx
-    pl.read_parquet(path).with_columns(
+    pl.read_parquet(path.read_bytes()).with_columns(  # bytes: the same file is written below
         pl.when(~here).then(f"q_{mark}").alias(f"q_{mark}") for mark in marks
     ).write_parquet(path)
 

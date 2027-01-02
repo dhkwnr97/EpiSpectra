@@ -292,7 +292,7 @@ def test_table_columns_and_types(mini, name):
 
 def test_columns_are_reordered_and_cast(mini):
     path = mini.root / "tss.parquet"
-    table = pl.read_parquet(path)
+    table = pl.read_parquet(path.read_bytes())  # bytes: the same file is written below
     table.select("strand", "pos", "chrom", "gene_id").with_columns(
         pl.col("pos").cast(pl.Int32), extra=pl.lit(1)
     ).write_parquet(path)
@@ -309,7 +309,7 @@ def test_unreadable_table_is_named(mini, content):
 
 def test_table_without_a_column_is_named(mini):
     path = mini.root / "genes.parquet"
-    pl.read_parquet(path).drop("strand").write_parquet(path)
+    pl.read_parquet(path.read_bytes()).drop("strand").write_parquet(path)
     with pytest.raises(BundleError, match=r"genes\.parquet"):
         Bundle(mini.root).genes()
 

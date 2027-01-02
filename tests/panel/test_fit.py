@@ -94,7 +94,9 @@ def test_holdout_chromosomes_enter_neither_batch(panel_inputs):
 
 def test_column_names_of_the_file(panel_inputs):
     path = panel_inputs["sumstats"]
-    pl.read_csv(path, separator="\t").rename({"beta": "effect"}).write_csv(path, separator="\t")
+    # Rewritten in place, so polars gets the bytes: Windows cannot write a file it has mapped.
+    table = pl.read_csv(path.read_bytes(), separator="\t")
+    table.rename({"beta": "effect"}).write_csv(path, separator="\t")
     tb = build_trait_batch(**panel_inputs, exclude_windows=[CONTROL], columns={"beta": "effect"})
     assert tb.batch.n_loci == 2
 
@@ -278,7 +280,7 @@ def test_report_without_a_check_and_with_missing_estimates(tmp_path):
 
 def test_batch_holds_what_harmonisation_counted(panel_inputs):
     path = panel_inputs["sumstats"]
-    table = pl.read_csv(path, separator="\t", infer_schema=False)
+    table = pl.read_csv(path.read_bytes(), separator="\t", infer_schema=False)  # rewritten below
     extra = pl.concat([
         table.head(2).with_columns(chromosome=pl.lit("X")),
         table.head(3).with_columns(effect_allele=pl.lit("<DEL>")),

@@ -148,7 +148,8 @@ def test_error_message_holds_no_api_key(
 def _shift_positions(cfg: Config) -> None:
     """Move every variant one base on, where the reference has another base."""
     path = cfg.input.sumstats
-    table = pl.read_csv(path, separator="\t", infer_schema=False)
+    # Rewritten in place, so polars gets the bytes: Windows cannot write a file it has mapped.
+    table = pl.read_csv(path.read_bytes(), separator="\t", infer_schema=False)
     moved = table.with_columns(pl.col("base_pair_location").cast(pl.Int64) + 1)
     moved.write_csv(path, separator="\t")
 

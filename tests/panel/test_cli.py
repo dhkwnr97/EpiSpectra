@@ -52,7 +52,9 @@ def args(tmp_path: Path, genome: RefGenome, mini: MiniBundle) -> dict[str, Path 
     sumstats.mkdir()
     write_sumstats(genome, sumstats / "a.tsv", seed=1)
     path = write_sumstats(genome, sumstats / "b.tsv", seed=2)
-    pl.read_csv(path, separator="\t").rename({"beta": "effect"}).write_csv(path, separator="\t")
+    # Rewritten in place, so polars gets the bytes: Windows cannot write a file it has mapped.
+    table = pl.read_csv(path.read_bytes(), separator="\t")
+    table.rename({"beta": "effect"}).write_csv(path, separator="\t")
     (sumstats / "b.yaml").write_text("columns:\n  beta: effect\n", encoding="utf-8")
     _write_traits(tmp_path / "traits.tsv")
     (tmp_path / "controls.tsv").write_text(
@@ -478,7 +480,7 @@ def test_the_traits_table_is_not_overwritten(
 def _edit_sumstats(args: dict[str, Path | str], *edits: pl.Expr) -> int:
     """Change columns of the file of trait a; returns its number of rows."""
     path = Path(args["--sumstats-dir"]) / "a.tsv"
-    table = pl.read_csv(path, separator="\t").with_columns(*edits)
+    table = pl.read_csv(path.read_bytes(), separator="\t").with_columns(*edits)  # see ``args``
     table.write_csv(path, separator="\t")
     return table.height
 
@@ -486,7 +488,7 @@ def _edit_sumstats(args: dict[str, Path | str], *edits: pl.Expr) -> int:
 def _complemented(args: dict[str, Path | str], share: float) -> int:
     """Report this share of the rows of a on the other strand; returns how many."""
     path = Path(args["--sumstats-dir"]) / "a.tsv"
-    table = pl.read_csv(path, separator="\t")
+    table = pl.read_csv(path.read_bytes(), separator="\t")  # rewritten below
     pair = pl.concat_str("effect_allele", "other_allele")
     usable = ~pair.is_in(["AT", "TA", "CG", "GC"])  # these cannot tell the strands apart
     count = int(share * table.height)
