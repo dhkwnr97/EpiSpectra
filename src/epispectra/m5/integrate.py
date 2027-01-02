@@ -71,30 +71,40 @@ def assemble_annotations(
     """``variant_id``, ``ANNOTATIONS`` and ``backend_missing``, in the order of ``candidates``.
 
     A candidate has no lookup value when there is no lookup table, or when the table has
-    no row or no score for it or calls it missing. Its ``backend_missing`` is then true
-    and both lookup annotations are 0.
+    no row or no score for it or calls it missing. Its ``backend_missing`` is then true,
+    and each lookup annotation is the median of that annotation over the candidates of
+    its locus that have a score, or 0 where none has. With a lookup table,
+    ``candidates`` needs ``locus_id``.
     """
-    table = with_local(candidates.select("variant_id"), local)
     if m2_variant is None:
+        table = with_local(candidates.select("variant_id"), local)
         table = table.with_columns(score=pl.lit(None, dtype=pl.Float64))
+        locus = None
     else:
+        table = with_local(candidates.select("locus_id", "variant_id"), local)
         found = m2_variant.filter(~pl.col("backend_missing"))
         table = table.join(
-            found.select("variant_id", pl.col("ag_impact").cast(pl.Float64).alias("score")),
+            found.select(
+                "variant_id", pl.col("ag_impact").cast(pl.Float64).fill_nan(None).alias("score")
+            ),
             on="variant_id",
             how="left",
             validate="m:1",
             maintain_order="left",
         )
-    return table.with_columns(
-        ag_impact=pl.col("score").fill_null(0.0),
-        backend_missing=pl.col("score").is_null(),
-    ).select(
+        locus = "locus_id"
+
+    def filled(value: pl.Expr) -> pl.Expr:
+        if locus is not None:
+            value = value.fill_null(value.median().over(locus))
+        return value.fill_null(0.0)
+
+    return table.select(
         "variant_id",
         *LOCAL,
-        "ag_impact",
-        (pl.col("ag_impact") * pl.col("ctx_active")).alias("ag_x_ctx"),
-        "backend_missing",
+        filled(pl.col("score")).alias("ag_impact"),
+        filled(pl.col("score") * pl.col("ctx_active")).alias("ag_x_ctx"),
+        backend_missing=pl.col("score").is_null(),
     )
 
 

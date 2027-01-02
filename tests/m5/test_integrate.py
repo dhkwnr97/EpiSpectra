@@ -111,13 +111,24 @@ def test_assemble_annotations_from_a_lookup_table():
     m2 = lookup_table(pl.Series(["c", "a", "b"]), [0.9, 0.4, 0.8]).with_columns(
         backend_missing=pl.col("variant_id") == "c"
     )
-    annot = assemble_annotations(pl.DataFrame({"variant_id": ids}), local, m2)
+    candidates = pl.DataFrame({"locus_id": ["x", "x", "x", "y"], "variant_id": ids})
+    annot = assemble_annotations(candidates, local, m2)
     assert annot["ctx_active"].to_list() == [0.25, 0.5, 1.0, 1.0]
-    assert annot["ag_impact"].to_list() == [0.4, 0.8, 0.0, 0.0]  # c says missing, d has no row
-    assert annot["ag_x_ctx"].to_list() == pytest.approx([0.1, 0.4, 0.0, 0.0])
+    # c says missing and takes the medians of a and b; d has no row and its locus no score.
+    assert annot["ag_impact"].to_list() == pytest.approx([0.4, 0.8, 0.6, 0.0])
+    assert annot["ag_x_ctx"].to_list() == pytest.approx([0.1, 0.4, 0.25, 0.0])
     assert annot["backend_missing"].to_list() == [False, False, True, True]
     with pytest.raises(ValueError, match="lack 1 variants"):
-        assemble_annotations(pl.DataFrame({"variant_id": ids}), local.slice(1), m2)
+        assemble_annotations(candidates, local.slice(1), m2)
+
+
+def test_a_nan_score_is_a_missing_score():
+    ids = ["a", "b", "c"]
+    local = pl.DataFrame({"variant_id": ids, "ctx_active": [1.0] * 3, "e2g_linked": [0] * 3, "coding_splice": [0] * 3})
+    m2 = lookup_table(pl.Series(ids), [0.2, math.nan, 0.6])
+    annot = assemble_annotations(pl.DataFrame({"locus_id": ["x"] * 3, "variant_id": ids}), local, m2)
+    assert annot["ag_impact"].to_list() == pytest.approx([0.2, 0.4, 0.6])
+    assert annot["backend_missing"].to_list() == [False, True, False]
 
 
 def test_order_rank_and_locus_summary(m5_inputs):
